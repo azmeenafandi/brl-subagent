@@ -158,13 +158,13 @@ Alongside `delegate_task`, the extension registers three companion tools for bac
 
 ### `stop_subagent`
 
-Stops the background work of a **dispatch** — a real abort, not a status flip.
+Stops the background work of a **dispatch** — a real abort of the live session, not just a status flip.
 
 | Parameter | Type | Description |
 |---|---|---|
 | `agent_id` | string | Agent ID of the background dispatch to stop (full id or a unique 8-character prefix) |
 
-**What it does:** resolves the id, expands it to the whole dispatch (the retries that continue the same work), and aborts every attempt of it that is still running — yours first, then its automatic transport retries in attempt order. Each abort is a real `session.abort()` (the pending `prompt()` resolves with `stopReason: "aborted"` rather than hanging), and partial work from a `gitMode: 'branch'` run is captured before the work branch is discarded.
+**What it does:** resolves the id, expands it to the whole dispatch (the retries that continue the same work), and aborts every attempt of it that is still running — yours first, then its automatic transport retries in attempt order. It aborts the live session where one exists (the pending `prompt()` resolves with `stopReason: "aborted"` rather than hanging); an attempt whose record is on disk but has no live session behind it is settled by its status alone. Partial work from a `gitMode: 'branch'` run is captured before the work branch is discarded.
 
 **Scope is `transport` only.** A background run that dies on a transport-class error is re-dispatched once automatically, as a different agent id under the same label — so stopping the id you were handed must also stop that retry. A retry you started yourself (`retryRunId`) is **not** stopped by a stop aimed at another attempt, because you deliberately started it; pass its own id to stop it. An attempt whose record does not say why it exists is *unknown*, and unknown is never stopped this way — it is reported instead.
 

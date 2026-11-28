@@ -988,3 +988,28 @@ describe("stop_subagent description (issue #616)", () => {
 		expect(stopTool.description).toContain("already-terminal dispatch is a no-op success");
 	});
 });
+
+describe("the README does not promise an abort where no session exists (N1, review 624)", () => {
+	it("qualifies the abort and keeps the section's shape", () => {
+		const readme = fs.readFileSync(path.join(__dirname, "..", "..", "README.md"), "utf8");
+		const lines = readme.split(/\r?\n/);
+		const start = lines.findIndex((line) => line.trim() === "### `stop_subagent`");
+		expect(start, "README must keep a `### `stop_subagent`` section").toBeGreaterThanOrEqual(0);
+		const section: string[] = [];
+		for (let i = start + 1; i < lines.length; i += 1) {
+			if (/^##\s/.test(lines[i])) break;
+			section.push(lines[i]);
+		}
+		const prose = section.join("\n");
+
+		// A record on disk with no live session gets a status flip and no abort
+		// (`stopAgent`'s `if (session)` guard), so "every stop is a real
+		// session.abort()" overpromises.
+		expect(prose).toContain("aborts the live session where one exists");
+		expect(prose).toContain("a real abort of the live session, not just a status flip");
+		expect(prose).not.toContain("Each abort is a real `session.abort()`");
+		// The section's shape survives the wording fix.
+		expect(prose).toContain("| `agent_id` |");
+		expect(prose).toContain("**Scope is `transport` only.**");
+	});
+});
