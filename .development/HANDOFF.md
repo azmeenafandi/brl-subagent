@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 518261f (2026-11-28)
+Verified: f949637 (2026-11-28)
 In flight: nothing
-Next action: #620 (open) — the guard is absent for background delegations; #616 landed at 518261f
+Next action: #620 (open) — the guard is absent for background delegations; front-door awaits the release call
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 
 ## Invariants
