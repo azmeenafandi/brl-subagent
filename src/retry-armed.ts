@@ -226,6 +226,9 @@ export function readArmedRetry(parentId: string): ArmedRetry | null {
  * outlived an arm whose spawn never reached the gate (the process died), so a
  * cancel on it describes a spawn that is gone. Preserving it would let a phantom
  * kill THIS retry at the gate, so the arm starts fresh instead (review 624, B1).
+ *
+ * An age that CANNOT be judged is IN-WINDOW (review 624, N-r2-4): honour the
+ * cancel rather than discard one that every other reader would still honour.
  */
 export function armRetry(input: {
 	parentId: string;
@@ -234,7 +237,7 @@ export function armRetry(input: {
 }): boolean {
 	const existing = readArmedRetry(input.parentId);
 	const age = existing ? armedAgeMs(existing) : null;
-	const inSpawnWindow = age !== null && age <= ARMED_RETRY_SPAWN_BOUND_MS;
+	const inSpawnWindow = age === null || age <= ARMED_RETRY_SPAWN_BOUND_MS;
 	if (existing && existing.attempt === input.attempt && inSpawnWindow) {
 		return writeArmed({ ...existing, armedAt: input.armedAt });
 	}

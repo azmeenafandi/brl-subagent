@@ -974,6 +974,21 @@ describe("the pre-report re-read keys on the marker, not the parent (N-r2-3, rev
 	});
 });
 
+describe("an unjudgeable age is in-window, never discarded (N-r2-4, review 624)", () => {
+	it("honours and preserves a cancel on a marker with an unparseable armedAt", () => {
+		const parent = freshId();
+		expect(armRetry({ parentId: parent, attempt: 2, armedAt: "not-a-timestamp" })).toBe(true);
+		expect(cancelArmedRetry(parent, 2)).toBe("cancelled");
+
+		// A re-arm must not un-cancel a stop that already reached it (the window is
+		// the age; an age that cannot be judged stays in-window).
+		expect(armRetry({ parentId: parent, attempt: 2, armedAt: "not-a-timestamp" })).toBe(true);
+		// Mutation killed: `age !== null && age <= SPAWN_BOUND` discards the cancel
+		// here while every other reader would still honour it.
+		expect(readArmedRetry(parent)?.cancelRequested).toBe(true);
+	});
+});
+
 describe("addressing: a unique prefix resolves, an ambiguous one stops nothing (F7)", () => {
 	it("resolves the 8-hex prefix the notices render", async () => {
 		const lone = freshId();
