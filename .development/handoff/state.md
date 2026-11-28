@@ -3,13 +3,17 @@
 The mechanical snapshot #607 moved out of the index. Read by `node scripts/handoff-verify.mjs` — every
 line below is a claim it recomputes, and a drift means the claim is wrong, never the checker.
 
-- **dev** @ `ff7b2e6` — **#621 fixed** (PR #622: the guard's reminder reaches the model); on top of #617 (`812b492`),
+- **dev** @ `518261f` — **#616 fixed** (PR #624 `stop_subagent` stops the dispatch; PR #623 the settle row carries
+  attempt and cause); on top of #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the
+  pi 1.7.0 SDK parity (`#611`).
   #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
-- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ ff7b2e6`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
+- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 518261f`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
 - **Board:** `#611`/`#610` closed, `#612` (`370774f`), `#614` (`7940302`), `#606` closed with all three units
-  delivered, `#615` closed by `#618` (`700fe07`), `#617` closed by `#619` (`812b492`), **`#621` closed by `#622` (`ff7b2e6`)**.
-  Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #616, #620.
-- **Suite:** 156 files / **3575** (3574 passed, 0 failed, 1 skipped) captured at `ff7b2e6` — measured on pi 1.7.0; typecheck clean; docs guards current (**63 modules**, **28 ADRs**). Sizes: `index.ts` 356; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,277; `session-manager.ts` 3,295; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,025; `agent-tools.ts` 332; `boot-recovery.ts` 376; `terminal-notifier.ts` 440; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `lib/handoff-claims.mjs` 1,378; `handoff-verify.mjs` 487. Sizes: `index.ts` 356; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,277; `session-manager.ts` 3,295; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,025; `agent-tools.ts` 332; `boot-recovery.ts` 376; `terminal-notifier.ts` 440; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `lib/handoff-claims.mjs` 1,378; `handoff-verify.mjs` 487.
+  delivered, `#615` closed by `#618` (`700fe07`), `#617` closed by `#619` (`812b492`), `#621` closed by `#622`
+  (`ff7b2e6`), **`#623` merged (`9c419b9`)** and **`#616` closed by `#624` (`518261f`)**.
+  Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #620.
+- **Suite:** 157 files / **3616** (3615 passed, 0 failed, 1 skipped) captured at `518261f` — measured on
+  pi 1.7.0; typecheck clean; docs guards current (**65 modules**, **28 ADRs**). Sizes: `index.ts` 367; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,493; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `lib/handoff-claims.mjs` 1,378; `handoff-verify.mjs` 487.
 
 ## Open items
 
@@ -61,9 +65,20 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   from `ff7b2e6`): the reminder is delivered to the model verbatim — before the fix the same checklist saw
   nothing. Reviewed `approve` by `openrouter/meta/muse-ember` (record sha256 `77d8c7dd…`, mutant re-run).
   Neither reached the classifier's verdicts; #620 is about the guard's reach.
-- **#616 remains open** (the next action): `stop_subagent` reports success on a *superseded* agent while its
-  transport retry runs on under the same label — the run that nearly gated a merge with an off-protocol
-  `approve-with-nits` record.
+- **Landed: #616 / PR #624** (`518261f`, tooling half #623 at `9c419b9`) — `stop_subagent` is dispatch-scoped:
+  prefix resolve → family expand → stop every live **automatic transport retry** + the named id, sequentially →
+  re-read each record before the word "Stopped". A manual retry is a scope filter, not an immunity (named, it
+  stops; unnamed, it is disclosed residue and the call still succeeds). Support: `retryCause` on the identity, a
+  durable armed-retry intent with the categorical rule **age may reclaim an intent, never a cancel**, and a
+  pre-prompt gate that also refuses to prompt a run whose own record is already terminal. Reviewed
+  `approve-with-nits` by `openrouter/meta/muse-ember` after **three** adversarial rounds — round 2 rejected the
+  first staleness design (an age bound is unsound: the arm→gate stretch waits behind the spawn queue and a
+  per-repo git lock). Record sha256 `f179ffe076d79f89…`; suite 157/3616 at the head; live probe in a separate
+  `pi` process (`-e` this tree) showed the dead-target stop reaching the live retry and a 20-minute-old cancel
+  still being honoured. **Carried minors:** `armRetry`'s fresh write can erase a pending cancel past the spawn
+  bound (latent, unreachable through its sole writer); the belt's message says "cancelled retry" for a
+  non-retry spawn. **Residual, deliberate:** a cancel whose spawn never materialises keeps that dispatch's
+  not-quiescent disclosure forever.
 - **Still carried from #614** (record, not fixed): the zero-decision regexes in `src/brief.ts` and
   `src/dispatch-header.ts` disagree (`none—why` accepted by one, refused by the other; neither matches the spec's
   `^none —\s*\S`); an `impl` template whose body self-declares its kind skips the render-time `params.brief`
