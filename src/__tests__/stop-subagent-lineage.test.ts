@@ -989,6 +989,50 @@ describe("an unjudgeable age is in-window, never discarded (N-r2-4, review 624)"
 	});
 });
 
+describe("the boot sweep reclaims rubbish no reader can consume (N-r2-2, review 624)", () => {
+	it("unlinks a marker whose parentId does not match its filename, and keeps a cancel", () => {
+		const dir = path.join(env.baseDir, "run-registry", "armed");
+		fs.mkdirSync(dir, { recursive: true });
+		const filenameId = freshId();
+		fs.writeFileSync(
+			path.join(dir, `${filenameId}.json`),
+			JSON.stringify({
+				parentId: freshId(),
+				attempt: 2,
+				cause: "transport",
+				armedAt: new Date().toISOString(),
+			}),
+		);
+		const cancelled = freshId();
+		expect(
+			armRetry({ parentId: cancelled, attempt: 2, armedAt: new Date().toISOString() }),
+		).toBe(true);
+		expect(cancelArmedRetry(cancelled, 2)).toBe("cancelled");
+		ageArmedMarker(cancelled, ARMED_RETRY_STALE_MS + 60_000);
+
+		// The mismatched file is unreachable by the `parentId`-keyed read, so no stop
+		// can ever consume it — and unlinking it drops no cancel this dispatch could
+		// still honour. The cancelled marker is rule (1): never reclaimed on age.
+		expect(sweepStaleArmedRetries()).toEqual({ scanned: 2, reclaimed: 1 });
+		expect(fs.existsSync(path.join(dir, `${filenameId}.json`))).toBe(false);
+		expect(fs.existsSync(armedFile(cancelled))).toBe(true);
+	});
+
+	it("leaves an unreadable file alone and never counts it as reclaimed", () => {
+		if (process.getuid?.() === 0) return; // root ignores the mode bits
+		const dir = path.join(env.baseDir, "run-registry", "armed");
+		fs.mkdirSync(dir, { recursive: true });
+		const unreadable = freshId();
+		const file = path.join(dir, `${unreadable}.json`);
+		fs.writeFileSync(file, "{}");
+		fs.chmodSync(file, 0o000);
+
+		expect(sweepStaleArmedRetries()).toEqual({ scanned: 1, reclaimed: 0 });
+		expect(fs.existsSync(file)).toBe(true);
+		fs.chmodSync(file, 0o600);
+	});
+});
+
 describe("addressing: a unique prefix resolves, an ambiguous one stops nothing (F7)", () => {
 	it("resolves the 8-hex prefix the notices render", async () => {
 		const lone = freshId();

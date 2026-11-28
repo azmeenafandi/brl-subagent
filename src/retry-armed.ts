@@ -184,12 +184,14 @@ function isStaleArmedRetry(retry: ArmedRetry): boolean {
 }
 
 /** Unlink a marker file. Best-effort: a failed unlink leaves it readable. */
-function reclaimArmed(file: string): void {
+function reclaimArmed(file: string): boolean {
 	try {
 		fs.unlinkSync(file);
+		return true;
 	} catch {
 		// ENOENT (already gone) and EACCES (cannot reclaim) both leave a marker that
 		// the next read judges stale again — no state is corrupted by failing here.
+		return false;
 	}
 }
 
@@ -303,6 +305,31 @@ export function clearArmedRetry(parentId: string, attempt?: number): boolean {
 }
 
 /**
+ * Is this file NOT a marker for the name it sits under? Total, and never throws.
+ *
+ * A file that cannot be parsed, does not have the marker shape, or names a
+ * different `parentId` can never be returned by `readArmedRetry(fileParentId)`:
+ * the path is derived from the id and the read additionally requires the parsed
+ * id to match. An UNREADABLE file (EACCES, a race with the unlink) is NOT orphan
+ * evidence — the sweep leaves what it cannot judge to the next boot.
+ */
+function isOrphanMarkerFile(fileParentId: string, file: string): boolean {
+	let text: string;
+	try {
+		text = fs.readFileSync(file, 'utf-8');
+	} catch {
+		return false;
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return true;
+	}
+	return !isArmedRetry(parsed) || parsed.parentId !== fileParentId;
+}
+
+/**
  * Issue #616 / review 624 (B1) — the BOOT SWEEP.
  *
  * Nothing outside a marker's own lifecycle clears it, so a process death between
@@ -313,6 +340,19 @@ export function clearArmedRetry(parentId: string, attempt?: number): boolean {
  *
  * Cheap by construction: one `readdir` of a directory that holds at most one
  * marker per in-flight retry, and the same total read every other caller uses.
+ *
+ * TWO KINDS OF RESIDUE (review 624 r2, N-r2-2):
+ *
+ *   - a MARKER whose own read judges it stale — reclaimed by the read itself;
+ *   - a FILE that is not a marker for the name it sits under (its `parentId`
+ *     names another run, or it does not parse into a marker at all). Every
+ *     reader is keyed by `parentId` and rejects the mismatch, so nothing can
+ *     ever consume it — it is rubbish that would otherwise be re-scanned on
+ *     every boot. Unlinking it drops no cancel any reader could honour.
+ *
+ * RULE (1) IS OBEYED: a well-formed, correctly-named marker with
+ * `cancelRequested === true` is never reclaimed here at any age — its gate may
+ * still be an unbounded wait away (see the module header).
  */
 export function sweepStaleArmedRetries(): {
 	scanned: number;
@@ -329,8 +369,13 @@ export function sweepStaleArmedRetries(): {
 	for (const file of files) {
 		if (!file.endsWith('.json')) continue;
 		const parentId = file.slice(0, -'.json'.length);
+		const full = path.join(armedDir(), file);
 		scanned += 1;
-		if (readArmedRetry(parentId) === null && !fs.existsSync(path.join(armedDir(), file))) {
+		if (isOrphanMarkerFile(parentId, full)) {
+			if (reclaimArmed(full)) reclaimed += 1;
+			continue;
+		}
+		if (readArmedRetry(parentId) === null && !fs.existsSync(full)) {
 			reclaimed += 1;
 		}
 	}
