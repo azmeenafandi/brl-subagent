@@ -3060,9 +3060,11 @@ export async function spawnBackgroundSession(
   //
   // THE SLIVER: between this check and the `session.prompt()` call the marker
   // can be cancelled by a racing stop and nothing here re-reads it. That window
-  // is unprotectable (it is two statements) and is stated in the PR body rather
-  // than papered over; a stop landing inside it falls back on the record, which
-  // exists from here on.
+  // is ATOMIC UNTIL THE FIRST `await` (the whole gate -> prompt path is hundreds
+  // of lines but zero awaits, so a racing stop in this process cannot interleave
+  // inside it) and is stated in the PR body rather than papered over; a stop
+  // landing before this check is honoured, and one landing after the prompt
+  // falls back on the record, which exists from here on.
   // ---------------------------------------------------------------------
   //
   // BOTH the check and the clear are gated on `retryCause === "transport"`: the
