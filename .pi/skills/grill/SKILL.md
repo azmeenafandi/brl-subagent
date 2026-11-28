@@ -106,7 +106,9 @@ What the prohibition covers, stated once so it cannot drift from the spec's fals
 2026-11-28): **code** — `src/`, `presets/`, and the tests that exercise them. A direct shell read of any of
 those is the failure condition, whatever the command looks like (`cat`, `sed`, `awk`, `git show`, an
 interpreter opening the path). `codegraph_explore` on those paths is sanctioned, as the paragraph above
-says. **Process docs are not code and are always allowed** — `HANDOFF.md`, `.development/**` state and
+says, but **bounded: at most 6 calls in the interval, `maxFiles` ≤ 2 per call, symbols named in the query** —
+a whole-interface sweep is not a targeted fact; the point is that your judgement runs on the design, not on
+implementation content already in context. **Process docs are not code and are always allowed** — `HANDOFF.md`, `.development/**` state and
 specs, `.pi/skills/**`, `briefs/**` — because the resume protocol requires them, and a rule that forbade
 them would forbid its own steps.
 

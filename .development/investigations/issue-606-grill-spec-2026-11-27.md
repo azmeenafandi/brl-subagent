@@ -272,9 +272,12 @@ conductor's transcript by any route**: `src/`, `presets/`, and the test files th
 **effect-based, not tool-name-based**: a call counts if its arguments cause repository code to be read — `read`,
 `grep`, `find`, `ls`, **and** `bash` running `cat`, `head`, `tail`, `sed`, `awk`, `git show`, `git diff`, `wc`, or an
 interpreter that opens one of those paths. Two exclusions, and only two: **subagent activity** (that is how facts
-were meant to arrive) and **non-repository sources** (network, the private scratch root). **One sanctioned route:**
-`codegraph_explore` retrieving symbols from `src/` is permitted — it is the grill skill's named route, and a targeted
-symbol answer is not the interviewer reading the implementation. **Process docs are always allowed** —
+were meant to arrive) and **non-repository sources** (network, the private scratch root). **One sanctioned route,
+bounded (r9):** `codegraph_explore` retrieving symbols from `src/` is permitted — it is the grill skill's named route —
+but the route is **capped: at most 6 calls per interval, and `maxFiles` ≤ 2 per call, with the symbols named in the
+query.** A whole-interface or whole-file sweep is not a targeted symbol fact and fails. The goal this serves is that
+the interview's judgement runs on the design, not on implementation content already in context; the cap is what makes
+the receipt support that claim rather than merely the absence of `cat`. **Process docs are always allowed** —
 `HANDOFF.md`, `.development/**` state and specifications, `.pi/skills/**`, `briefs/**` — because the resume protocol
 *mandates* them (`handoff-verify.mjs`, the state page, the grill skill itself), so a prohibition covering them would
 forbid its own required steps. A repository code file the conductor *authored* is still a repository code file —
@@ -292,6 +295,20 @@ with zero `src/` content read directly — while the same paragraph's interval i
 ritual it belongs to. Narrowed to code, with the grill skill's `codegraph_explore` route made explicit and the
 enumeration requirement added; the grill skill carries the same failure condition. The r7 receipt stands in the
 record exactly as produced, and the r8 re-issue is recorded beside it.
+
+**Amendment r8 → r9 (2026-11-28) — the sanctioned route bounded.** The r8 re-issue passed on the calls but named the
+hole it was passing through: `codegraph_explore` returns **verbatim on-disk source** ("treat each block as a Read you
+have already performed") and r8 placed no bound on it, so a conductor could import effectively all of `src/` through a
+handful of polite symbol queries with a formally clean audit. The route is now capped as above, and the enumeration is
+**evidence of what the conductor saw**, not proof that they avoided `cat`. **Binding from the next real want.** The
+receipt for the want that produced this amendment is recorded under r8, and its call shapes are listed there so the
+cap's cost is visible: of that session's five codegraph calls, two exceeded `maxFiles: 2` (4 and 3). It would fail r9.
+
+**Declared borderlines (r8 receipt, allowed under r9, named so the next auditor need not rediscover them).** A
+process-doc path that is *executable source* (`.pi/skills/worktree/jev-check.mjs` read with `sed`) is classified by
+location and is therefore launderable by any skill that vendors code. A tool the ritual names
+(`handoff-verify.mjs`) opens `src/` internally and only counts enter the transcript — allowed by this text's letter. And
+re-reading one's own session transcript opens a non-repository path that embeds verbatim source.
 
 Honest limit: a manual audit with two coverage counts,
 not a proof.
