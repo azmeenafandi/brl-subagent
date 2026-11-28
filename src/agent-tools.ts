@@ -463,7 +463,14 @@ async function runDispatchStop(
 	// `formatStopReport`'s own rule suppress the claim. A `gone` outcome (the retry
 	// became durable inside that interval) prints no line but still withholds the
 	// claim: the attempt was not in the plan, so the plan cannot vouch for it.
-	const plannedArmed = new Set(cancels.map((cancel) => cancel.armed.parentId));
+	// Review 624 r2 (N-r2-3): the dedup key is the MARKER's identity, not its
+	// parent. A `gone` outcome plus a re-plan can leave a marker for the same
+	// source at a NEW attempt (a second scheduleTransportRetry): keying on
+	// `parentId` alone would skip it and let the universal claim print over a
+	// retry that is about to prompt.
+	const armedKey = (marker: { parentId: string; attempt: number }): string =>
+		`${marker.parentId}:${marker.attempt}`;
+	const plannedArmed = new Set(cancels.map((cancel) => armedKey(cancel.armed)));
 	const planRecords = [
 		...(plan.target ? [plan.target] : []),
 		...plan.live,
@@ -472,12 +479,12 @@ async function runDispatchStop(
 		...plan.unknownCauseLive,
 	];
 	for (const marker of armedFor(planRecords)) {
-		if (plannedArmed.has(marker.parentId)) continue;
+		if (plannedArmed.has(armedKey(marker))) continue;
 		cancels.push({
 			armed: marker,
 			outcome: cancelArmedRetry(marker.parentId, marker.attempt),
 		});
-		plannedArmed.add(marker.parentId);
+		plannedArmed.add(armedKey(marker));
 	}
 
 	return formatStopReport({ plan, stopped, cancels });

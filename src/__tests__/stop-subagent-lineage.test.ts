@@ -947,6 +947,33 @@ describe("the gate refuses a run its own record already calls terminal (B1 belt,
 	});
 });
 
+describe("the pre-report re-read keys on the marker, not the parent (N-r2-3, review 624)", () => {
+	it("cancels a marker re-armed for the same parent at a new attempt", async () => {
+		const source = deadTransportSource();
+		expect(
+			armRetry({ parentId: source.sourceId, attempt: 2, armedAt: new Date().toISOString() }),
+		).toBe(true);
+		// The plan pass reads the source once (read #0) and cancels attempt 2. The
+		// seam then re-arms the SAME parent at attempt 3 exactly when the pre-report
+		// read (#1) happens — the shape a second `scheduleTransportRetry` produces.
+		lateArmSeam.parentId = source.sourceId;
+		lateArmSeam.attempt = 3;
+		lateArmSeam.armAfterReads = 1;
+
+		const result = await invoke(source.sourceId);
+
+		// Mutation killed: deduplicating the re-read on `parentId` alone skips this
+		// marker and the report prints the universal claim over a retry about to
+		// prompt.
+		expect(result.content[0].text).toContain(
+			`Cancelled transport retry for ${source.sourceId} (attempt 3, cause transport)`,
+		);
+		expect(result.content[0].text).not.toContain("Nothing of this dispatch");
+		expect(readArmedRetry(source.sourceId)?.attempt).toBe(3);
+		expect(readArmedRetry(source.sourceId)?.cancelRequested).toBe(true);
+	});
+});
+
 describe("addressing: a unique prefix resolves, an ambiguous one stops nothing (F7)", () => {
 	it("resolves the 8-hex prefix the notices render", async () => {
 		const lone = freshId();
