@@ -104,7 +104,15 @@ import initExtension from "../index";
 import { getAgent, spawnBackgroundSession } from "../session-manager";
 import { listInflightRuns, registerInflightRun } from "../run-registry";
 import { newDispatchIdentity } from "../recovery-engine";
-import { armRetry, cancelArmedRetry, clearArmedRetry, readArmedRetry } from "../retry-armed";
+import {
+	ARMED_RETRY_SPAWN_BOUND_MS,
+	ARMED_RETRY_STALE_MS,
+	armRetry,
+	cancelArmedRetry,
+	clearArmedRetry,
+	readArmedRetry,
+	sweepStaleArmedRetries,
+} from "../retry-armed";
 import { isSubagentRunShape, CANCELLED_RETRY_MESSAGE, type SubagentRun } from "../types";
 import { createTempEnv } from "./fixtures/temp-lifecycle";
 
@@ -261,6 +269,16 @@ function writeRetry(
 
 async function invoke(agentId: string): Promise<ToolResult> {
 	return stopTool.execute("call-616", { agent_id: agentId }, undefined, undefined, {});
+}
+
+/** The marker file's own path — reclaim is proved on the filesystem, not in memory. */
+function armedFile(id: string): string {
+	return path.join(env.baseDir, "run-registry", "armed", `${id}.json`);
+}
+
+/** An `armedAt` stamp `ageMs` in the past. */
+function stampAged(ageMs: number): string {
+	return new Date(Date.now() - ageMs).toISOString();
 }
 
 /** Spawn a REAL background run and return its agent id (the live attempt). */
@@ -580,6 +598,121 @@ describe("the armed-retry marker closes the spawn window (F5, Q3)", () => {
 	});
 });
 
+describe("a stale armed marker is a phantom, never a cancel (B1, review 624)", () => {
+	it("prints no cancel line for a marker past the stale bound, and allows the universal claim", async () => {
+		const source = deadTransportSource();
+		expect(
+			armRetry({
+				parentId: source.sourceId,
+				attempt: 2,
+				armedAt: stampAged(ARMED_RETRY_STALE_MS + 60_000),
+			}),
+		).toBe(true);
+
+		const result = await invoke(source.sourceId);
+
+		// Mutation killed: treating every marker as live (no staleness at all) would
+		// cancel a retry that cannot exist and suppress the claim FOREVER.
+		expect(result.content[0].text).not.toContain("Cancelled transport retry");
+		expect(result.content[0].text).toContain(
+			`Nothing of this dispatch (${source.dispatchId}) is running.`,
+		);
+		expect(result.isError).toBeFalsy();
+		// Reclaimed on read, not left to mislead the next stop.
+		expect(fs.existsSync(armedFile(source.sourceId))).toBe(false);
+	});
+
+	it("still honours a marker one second old", async () => {
+		const source = deadTransportSource();
+		expect(
+			armRetry({ parentId: source.sourceId, attempt: 2, armedAt: stampAged(1_000) }),
+		).toBe(true);
+
+		const result = await invoke(source.sourceId);
+
+		expect(result.content[0].text).toContain(
+			`Cancelled transport retry for ${source.sourceId} (attempt 2, cause transport) before it prompted`,
+		);
+		expect(result.content[0].text).not.toContain("Nothing of this dispatch");
+		expect(readArmedRetry(source.sourceId)?.cancelRequested).toBe(true);
+	});
+
+	it("does not reclaim a marker still inside the spawn prefix, even with a terminal parent", async () => {
+		const source = deadTransportSource();
+		// The parent (the failed attempt 1) is terminal, but the marker is younger
+		// than the spawn bound: it may describe a spawn that is genuinely in flight.
+		expect(
+			armRetry({
+				parentId: source.sourceId,
+				attempt: 2,
+				armedAt: stampAged(Math.floor(ARMED_RETRY_SPAWN_BOUND_MS / 2)),
+			}),
+		).toBe(true);
+
+		const result = await invoke(source.sourceId);
+
+		expect(result.content[0].text).toContain("Cancelled transport retry");
+		expect(readArmedRetry(source.sourceId)?.cancelRequested).toBe(true);
+	});
+
+	it("reclaims a marker past the spawn bound whose parent record is already terminal", async () => {
+		const source = deadTransportSource();
+		expect(
+			armRetry({
+				parentId: source.sourceId,
+				attempt: 2,
+				armedAt: stampAged(ARMED_RETRY_SPAWN_BOUND_MS + 30_000),
+			}),
+		).toBe(true);
+
+		const result = await invoke(source.sourceId);
+
+		// Mutation killed: an age-only predicate (or no probe at all) keeps this
+		// phantom for the full stale bound instead of the spawn-prefix bound.
+		expect(result.content[0].text).not.toContain("Cancelled transport retry");
+		expect(result.content[0].text).toContain("Nothing of this dispatch");
+		expect(fs.existsSync(armedFile(source.sourceId))).toBe(false);
+	});
+
+	it("keeps a marker past the spawn bound whose parent record is still live", () => {
+		const lone = freshId();
+		writeAgent(lone, { status: "running", attempt: 1 });
+		expect(
+			armRetry({
+				parentId: lone,
+				attempt: 2,
+				armedAt: stampAged(ARMED_RETRY_SPAWN_BOUND_MS + 30_000),
+			}),
+		).toBe(true);
+
+		// The accelerator needs a TERMINAL parent: a live one could still have a
+		// spawn in flight, so the marker is honoured (here, and in the stop report
+		// one test up). Mutation killed: an age-only rule past the spawn bound —
+		// dropping the `isParentTerminal` probe — reclaims this marker.
+		expect(readArmedRetry(lone)).not.toBeNull();
+		expect(cancelArmedRetry(lone, 2)).toBe("cancelled");
+	});
+
+	it("a marker too old to be this spawn's never cancels the next one", () => {
+		const parent = freshId();
+		expect(
+			armRetry({
+				parentId: parent,
+				attempt: 2,
+				armedAt: stampAged(ARMED_RETRY_SPAWN_BOUND_MS + 30_000),
+			}),
+		).toBe(true);
+		expect(cancelArmedRetry(parent, 2)).toBe("cancelled");
+
+		// A fresh arm means a fresh spawn: a cancel requested for a spawn that
+		// never reached the gate (the process died) must not kill THIS one.
+		expect(armRetry({ parentId: parent, attempt: 2, armedAt: new Date().toISOString() })).toBe(
+			true,
+		);
+		expect(readArmedRetry(parent)?.cancelRequested).toBeFalsy();
+	});
+});
+
 describe("addressing: a unique prefix resolves, an ambiguous one stops nothing (F7)", () => {
 	it("resolves the 8-hex prefix the notices render", async () => {
 		const lone = freshId();
@@ -703,6 +836,27 @@ describe("a single live agent keeps the documented stop shape (F10)", () => {
 // ---------------------------------------------------------------------------
 
 describe("armed-marker primitives", () => {
+	it("reclaims only the stale markers at the boot sweep, and keeps fresh ones", () => {
+		const stale = freshId();
+		const fresh = freshId();
+		expect(
+			armRetry({
+				parentId: stale,
+				attempt: 2,
+				armedAt: stampAged(ARMED_RETRY_STALE_MS + 60_000),
+			}),
+		).toBe(true);
+		expect(
+			armRetry({ parentId: fresh, attempt: 2, armedAt: new Date().toISOString() }),
+		).toBe(true);
+
+		// Mutation killed: no sweep at all leaves the phantom on disk until the
+		// dispatch is next stopped (and every read of it is paid for then).
+		expect(sweepStaleArmedRetries()).toEqual({ scanned: 2, reclaimed: 1 });
+		expect(fs.existsSync(armedFile(stale))).toBe(false);
+		expect(fs.existsSync(armedFile(fresh))).toBe(true);
+	});
+
 	it("reports three cancel outcomes and never throws", () => {
 		const parent = freshId();
 		expect(cancelArmedRetry(parent, 2)).toBe("gone");

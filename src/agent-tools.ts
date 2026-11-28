@@ -373,10 +373,24 @@ async function runDispatchStop(
 	const agent = getAgent(agentId);
 	if (!agent) return { text: `Agent ${rawId} not found`, isError: true };
 
+	// Review 624 (B1): a marker is STALE when it is too old to be an intent about a
+	// spawn still on its way. The age rules live in `retry-armed` (they must serve
+	// the gate and the cancel without a store handle); the terminal-parent
+	// accelerator needs the agent store, which is here. A stale marker is reclaimed
+	// by the read, so it never produces a cancel line and never suppresses the
+	// claim — which is exactly what a marker left by a process that died between
+	// the arm write and the spawn used to do, forever.
+	const armedCtx = {
+		isParentTerminal: (id: string) => {
+			const record = readAgentRecordFromDisk(id).record;
+			return record !== null && isTerminalAgentStatusValue(record.status);
+		},
+	};
+
 	const armedFor = (family: Array<{ id: string }>) => {
 		const ids = new Set<string>([agentId, ...family.map((record) => record.id)]);
 		return [...ids]
-			.map((id) => readArmedRetry(id))
+			.map((id) => readArmedRetry(id, armedCtx))
 			.filter((marker): marker is NonNullable<typeof marker> => marker !== null);
 	};
 
@@ -394,7 +408,10 @@ async function runDispatchStop(
 		outcome: Awaited<ReturnType<typeof cancelArmedRetry>>;
 	}> = [];
 	for (const marker of plan.armed) {
-		cancels.push({ armed: marker, outcome: cancelArmedRetry(marker.parentId, marker.attempt) });
+		cancels.push({
+			armed: marker,
+			outcome: cancelArmedRetry(marker.parentId, marker.attempt, armedCtx),
+		});
 	}
 
 	// A cancel that found NO marker means the retry became durable between the read
