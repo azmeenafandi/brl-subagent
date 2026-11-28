@@ -263,16 +263,31 @@ Coverage is reconciled in two counts — *turns containing a `?`* (all of which 
 extracted) and *questions extracted* (≥ that count) — because a turn-level count is what r3 correctly rejected. Each
 question is then classified by the checkable rule *"answerable by a command or read of the repo/environment ⇒ fact ⇒
 fail"*. **And the prohibition is two-sided**, because the issue names two. Over the interval *the want is stated → the plan
-is persisted* — bounded by **transcript entry ids**, never by memory — no repository file content may enter the
-conductor's transcript **by any route**. The predicate is **effect-based, not tool-name-based**: a call counts if its
-arguments cause repository content to be read — `read`, `grep`, `find`, `ls`, **and** `bash` running `cat`, `head`,
-`tail`, `sed`, `awk`, `git show`, `git diff`, `wc`, or an interpreter that opens a repo path. Two exclusions, and only
-two: **subagent activity** (that is how facts were meant to arrive) and **non-repository sources** (network, the
-private scratch root). A repository file the conductor *authored* is still a repository file — authorship is **not**
-an exemption, and r6's wording wrongly implied one. The measured counter-example this rule exists for:
-`git show HEAD:src/router.ts | head -5` prints repository code with no prohibited tool name, and **must** fail the
-receipt. **Either** predicate failing fails the receipt — a session that asks no fact questions but reads the code
-directly still fails.
+is persisted* — bounded by **transcript entry ids**, never by memory — **no repository CODE may enter the
+conductor's transcript by any route**: `src/`, `presets/`, and the test files that exercise them. The predicate is
+**effect-based, not tool-name-based**: a call counts if its arguments cause repository code to be read — `read`,
+`grep`, `find`, `ls`, **and** `bash` running `cat`, `head`, `tail`, `sed`, `awk`, `git show`, `git diff`, `wc`, or an
+interpreter that opens one of those paths. Two exclusions, and only two: **subagent activity** (that is how facts
+were meant to arrive) and **non-repository sources** (network, the private scratch root). **One sanctioned route:**
+`codegraph_explore` retrieving symbols from `src/` is permitted — it is the grill skill's named route, and a targeted
+symbol answer is not the interviewer reading the implementation. **Process docs are always allowed** —
+`HANDOFF.md`, `.development/**` state and specifications, `.pi/skills/**`, `briefs/**` — because the resume protocol
+*mandates* them (`handoff-verify.mjs`, the state page, the grill skill itself), so a prohibition covering them would
+forbid its own required steps. A repository code file the conductor *authored* is still a repository code file —
+authorship is **not** an exemption, and r6's wording wrongly implied one. The measured counter-example this rule
+exists for: `git show HEAD:src/router.ts | head -5` prints repository code with no prohibited tool name, and **must**
+fail the receipt. **Either** predicate failing fails the receipt — a session that asks no fact questions but reads the
+code directly still fails. **The tightening:** a receipt under this text enumerates every sanctioned-route call inside
+the interval with the symbols it retrieved, and a direct shell read of `src/`, `presets/` or a test file is the
+failure condition, whether or not the command looks like a read.
+
+**Amendment r7 → r8 (2026-11-28).** r7 required "no repository file content … by any route". The first receipt (b)
+run under it returned **FAIL** on a session whose only repository reads were process docs and `codegraph_explore`,
+with zero `src/` content read directly — while the same paragraph's interval instructions require the conductor to run
+`handoff-verify.mjs` and read `HANDOFF.md`, `state.md` and the grill skill. The superseded text therefore forbade the
+ritual it belongs to. Narrowed to code, with the grill skill's `codegraph_explore` route made explicit and the
+enumeration requirement added; the grill skill carries the same failure condition. The r7 receipt stands in the
+record exactly as produced, and the r8 re-issue is recorded beside it.
 
 Honest limit: a manual audit with two coverage counts,
 not a proof.

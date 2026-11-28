@@ -102,6 +102,14 @@ Authorship is not an exemption: a file you wrote is still a file the interview w
 read. Two exclusions and only two: subagent activity (that is how facts were meant to arrive) and
 non-repository sources (network, the private scratch root).
 
+What the prohibition covers, stated once so it cannot drift from the spec's falsifier (b) (#606 r8,
+2026-11-28): **code** — `src/`, `presets/`, and the tests that exercise them. A direct shell read of any of
+those is the failure condition, whatever the command looks like (`cat`, `sed`, `awk`, `git show`, an
+interpreter opening the path). `codegraph_explore` on those paths is sanctioned, as the paragraph above
+says. **Process docs are not code and are always allowed** — `HANDOFF.md`, `.development/**` state and
+specs, `.pi/skills/**`, `briefs/**` — because the resume protocol requires them, and a rule that forbade
+them would forbid its own steps.
+
 ## Where this sits
 
 - **Before** a code-writing dispatch: grill → brief → `dispatch: impl` + `brief: <slug>` → the gate.
