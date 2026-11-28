@@ -3,16 +3,16 @@
 The mechanical snapshot #607 moved out of the index. Read by `node scripts/handoff-verify.mjs` — every
 line below is a claim it recomputes, and a drift means the claim is wrong, never the checker.
 
-- **dev** @ `e18050d` — **#616 fixed** (PR #624 `stop_subagent` stops the dispatch; PR #623 the settle row carries
+- **dev** @ `23faf70` — **#616 fixed** (PR #624 `stop_subagent` stops the dispatch; PR #623 the settle row carries
   attempt and cause); on top of #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the
   pi 1.7.0 SDK parity (`#611`).
   #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
-- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ e18050d`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
+- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 23faf70`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
 - **Board:** `#611`/`#610` closed, `#612` (`370774f`), `#614` (`7940302`), `#606` closed with all three units
   delivered, `#615` closed by `#618` (`700fe07`), `#617` closed by `#619` (`812b492`), `#621` closed by `#622`
   (`ff7b2e6`), **`#623` merged (`9c419b9`)** and **`#616` closed by `#624` (`518261f`)**.
   Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #620, #625, #626.
-- **Suite:** 157 files / **3616** (3615 passed, 0 failed, 1 skipped) captured at `e18050d` — measured on
+- **Suite:** 157 files / **3616** (3615 passed, 0 failed, 1 skipped) captured at `23faf70` — measured on
   pi 1.7.0; typecheck clean; docs guards current (**65 modules**, **28 ADRs**). Sizes: `index.ts` 367; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,493; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `lib/handoff-claims.mjs` 1,378; `handoff-verify.mjs` 487.
 
 ## Open items
@@ -104,6 +104,13 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   mechanical; #599/#602/#603 carried as still-recurring. **Sweep:** five, tagged in the close row. **Release:**
   the maintainer's call — no version named, nothing released, and the dev checkout's `/reload` (which activates the
   merged code and interrupts background agents) is still the maintainer's to make.
+
+- **Landed: #613 (dependabot)** — `vitest` 5.1.0 → 5.1.1, **lockfile only** (`package.json` stays `^5.0.0`), merged `e9b737a` after a
+  conductor record (`approve`, C2, `recheck-613`). The PR was **79 commits behind `dev`**, so its green CI ran 150 files / 3450
+  tests and proved nothing about what lands; the verification was the *merge result* — `origin/dev` merged into the head in a
+  scratch worktree with an isolated `npm ci` → vitest 5.1.1, `tsc` clean, 157 files / 3616, parity with the baseline. Engines and
+  peer floor unchanged in both versions; no `@vitest/coverage-v8` or `@vitest/ui` installed, so no paired-version drift. Recorded
+  as a post-close friction finding that the cockpit's install was still 5.1.0 when the first capture ran (stale-input class, #626).
 
 - **Filed separately:** the `noJev` guard accepts exponent-form numbers (`1e+21`, `1e-7`) through the real coercion
   path — a shipped-code defect, not a Unit 1 deliverable.
