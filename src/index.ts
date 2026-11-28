@@ -287,6 +287,17 @@ export default function (pi: ExtensionAPI) {
 		// records interrupted BEFORE anything else touches their worktrees.
 		await performBootRecovery();
 
+		// Issue #616 / review 624 (B1): reclaim the armed-retry markers a conductor
+		// left behind when it died between an arm write and the retry's spawn. No
+		// run-shaped reader enumerates `armed/` (that is what keeps an intent from
+		// rendering as a run row), so nothing else would ever notice them, and a
+		// stale marker makes every later stop of its dispatch cancel a phantom.
+		{
+			const { sweepStaleArmedRetries } = await import("./retry-armed");
+			const swept = sweepStaleArmedRetries();
+			if (swept.reclaimed > 0) log.info("Reclaimed stale armed-retry markers", swept);
+		}
+
 		// Issue #466 (ADR 0026 D2/D5): reconcile the durable head-state records —
 		// the ONE step allowed to move git at boot, and only for a record whose
 		// owner it has proved dead.
