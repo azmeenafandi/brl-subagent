@@ -3073,16 +3073,32 @@ export async function spawnBackgroundSession(
   // must neither consume another retry's cancel nor clear its intent.
   const armedRetrySource =
     params.resumeOf && params.retryCause === 'transport' ? params.resumeOf : undefined;
-  if (armedRetrySource && isRetryCancelRequested(armedRetrySource, attempt)) {
-    clearArmedRetry(armedRetrySource, attempt);
-    settleCancelledRetry();
-    return agent;
-  }
+  const markerCancelled = !!armedRetrySource && isRetryCancelRequested(armedRetrySource, attempt);
+  // ---------------------------------------------------------------------
+  // Review 624 r2 (B1, THE BELT): a stop that landed between this run's record
+  // write (above) and this gate could only FLIP THE RECORD — `session.abort()`
+  // is a no-op on a session with no active run (the SDK aborts `activeRun`
+  // only), and this run has not prompted yet. The stretch in between is not
+  // small: the spawn queue and, for gitMode 'branch', another run's repository
+  // lock can hold it for minutes, and the age rule above deliberately never
+  // reclaims a cancel, so it cannot cover this case. The record can, and needs
+  // no marker: if our OWN agent is already terminal, the prompt must not be
+  // issued.
+  //
+  // Together with the marker check this settles the whole post-record /
+  // pre-prompt stretch: before the marker clear the cancel is honoured here,
+  // after it the cancel reaches the record and is caught by this line.
+  // ---------------------------------------------------------------------
+  const stoppedBeforePrompt = isTerminalAgentStatus(agent.status);
   // Past this line the retry IS addressable by its own id — the agent record and
   // the registry entry are durable — so the intent marker has done its job and
   // must go. Otherwise a later stop would keep disclosing an "armed" retry that
   // is in fact a normal running record.
   if (armedRetrySource) clearArmedRetry(armedRetrySource, attempt);
+  if (markerCancelled || stoppedBeforePrompt) {
+    settleCancelledRetry();
+    return agent;
+  }
 
   // Issue #453 (ADR 0023, decision 1): ONE owner. This function arms the run's
   // deadline on EVERY path — the explicit timeout when there is one, else the

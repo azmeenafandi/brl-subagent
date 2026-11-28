@@ -125,6 +125,31 @@ vi.mock("../retry-armed", async (importOriginal) => {
 	};
 });
 
+/**
+ * Git, stubbed for the ONE test that needs the per-repo branch lock (B1's belt):
+ * the `await prev` on `gitBranchLocks` is the only post-record wait in the spawn
+ * path, so it is the only place a stop can interleave between the record write
+ * and the pre-prompt gate. Partial mock — every other export stays real, and a
+ * non-branch spawn never reaches any of these.
+ */
+vi.mock("../git", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../git")>();
+	return {
+		...actual,
+		getRepoRoot: () => undefined,
+		getCurrentBranch: () => "brl-subagent-testbr0001",
+		getHeadState: () => ({ sha: "base-sha", detached: false, branch: "main" }),
+		newWorkBranchName: () => "brl-subagent-testbr0001",
+		createWorkBranch: () => ({ ok: true, branch: "brl-subagent-testbr0001" }),
+		captureDiff: () => ({ ok: true, diff: "" }),
+		captureWorkingDiff: () => "",
+		restoreHead: () => ({ ok: true }),
+		deleteBranch: () => ({ ok: true }),
+		hasUncommittedChanges: () => false,
+		commitAll: () => ({ ok: true }),
+	};
+});
+
 vi.mock("../runner", () => ({
 	runSubagent: vi.fn(),
 	cleanupTempDirs: vi.fn().mockResolvedValue(0),
@@ -135,7 +160,7 @@ vi.mock("../runner", () => ({
 }));
 
 import initExtension from "../index";
-import { getAgent, spawnBackgroundSession } from "../session-manager";
+import { getAgent, spawnBackgroundSession, stopAgent } from "../session-manager";
 import { listInflightRuns, registerInflightRun } from "../run-registry";
 import { newDispatchIdentity } from "../recovery-engine";
 import {
@@ -317,6 +342,34 @@ function armedFile(id: string): string {
 /** An `armedAt` stamp `ageMs` in the past. */
 function stampAged(ageMs: number): string {
 	return new Date(Date.now() - ageMs).toISOString();
+}
+
+/** Poll with the event loop (a blocked spawn owns the microtask queue). */
+async function waitUntil(predicate: () => boolean, what: string): Promise<void> {
+	const deadline = Date.now() + 5_000;
+	while (!predicate()) {
+		if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+}
+
+/** The id of the record that appeared in the agent store besides `known`. */
+async function waitForNewRecord(known: Set<string>, what: string): Promise<string> {
+	let found: string | undefined;
+	await waitUntil(() => {
+		let files: string[] = [];
+		try {
+			files = fs.readdirSync(env.storageDir);
+		} catch {
+			return false;
+		}
+		found = files
+			.filter((file) => file.endsWith(".json"))
+			.map((file) => file.slice(0, -".json".length))
+			.find((candidate) => !known.has(candidate));
+		return found !== undefined;
+	}, what);
+	return found as string;
 }
 
 /**
@@ -824,6 +877,73 @@ describe("age reclaims an INTENT, never a CANCEL (B1, review 624 r2)", () => {
 		// age, never a cancel.
 		expect(sweepStaleArmedRetries()).toEqual({ scanned: 1, reclaimed: 0 });
 		expect(fs.existsSync(armedFile(parent))).toBe(true);
+	});
+});
+
+describe("the gate refuses a run its own record already calls terminal (B1 belt, review 624 r2)", () => {
+	it("never prompts the retry a stop caught between its record write and the gate", async () => {
+		const source = deadTransportSource();
+		// A branch-mode run that HOLDS the repository's git lock. That `await prev`
+		// (and the process-wide spawn queue) is the one post-record wait in the spawn
+		// path, so it is where a stop can interleave between the retry's record and
+		// its gate.
+		let releaseLockHolder!: () => void;
+		const heldPrompt = new Promise<void>((resolve) => {
+			releaseLockHolder = resolve;
+		});
+		piMock.session.prompt.mockImplementationOnce(() => heldPrompt);
+		const holderId = await spawnLive({ gitMode: "branch", dispatchId: freshId(), attempt: 1 });
+
+		// The retry queues behind the holder — AFTER its own record is durable.
+		const retrySpawn = spawnBackgroundSession(
+			{
+				appendEntry: (entry: { type: string; data: unknown }) => appendedEntries.push(entry),
+			} as never,
+			{
+				cwd: env.testCwd,
+				modelRegistry: { find: () => ({ provider: "test", id: "model" }) },
+				getSystemPrompt: () => "SYSTEM",
+			} as never,
+			{
+				task: "retry the review",
+				description: "retry",
+				model: "test/model",
+				thinkingLevel: "medium",
+				cwd: env.testCwd,
+				gitMode: "branch",
+				dispatchId: source.dispatchId,
+				resumeOf: source.sourceId,
+				attempt: 2,
+				retryCause: "transport",
+			} as never,
+		);
+
+		const retryId = await waitForNewRecord(
+			new Set([source.sourceId, holderId]),
+			"the retry's agent record",
+		);
+		// The stop lands in the pre-gate stretch. `session.abort()` is a NO-OP on a
+		// session with no active run (the SDK aborts `activeRun` only), so the record
+		// flip is the ONLY evidence a stop leaves here.
+		await stopAgent(retryId);
+		expect(getAgent(retryId)?.status).toBe("stopped");
+
+		releaseLockHolder();
+		await retrySpawn;
+		await waitUntil(
+			() => {
+				const status = getAgent(holderId)?.status;
+				return status === "completed" || status === "failed" || status === "stopped";
+			},
+			"the lock holder to settle",
+		);
+
+		// Mutation killed: dropping the record-status check at the gate prompts the
+		// retry — the run the stop already reported as stopped starts anyway.
+		expect(piMock.session.prompt).toHaveBeenCalledTimes(1); // the holder only
+		expect(getAgent(retryId)?.status).toBe("stopped");
+		expect(getAgent(retryId)?.error).toBe(CANCELLED_RETRY_MESSAGE);
+		expect(getAgent(retryId)?.completedAt).toBeTypeOf("number");
 	});
 });
 
