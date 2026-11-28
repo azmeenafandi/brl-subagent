@@ -91,6 +91,40 @@ vi.mock("@earendil-works/pi-tui", () => {
 	return { Container, SelectList, Spacer, Text, Markdown };
 });
 
+/**
+ * The later-arm SEAM (F5, review 624). `runDispatchStop` reads the armed markers
+ * once at plan time and — after the fix — once more immediately before it prints
+ * the report. That second read is the only way to see a marker an `armRetry`
+ * wrote in between, and no production hook exists for "between the plan and the
+ * report". This wrapper therefore arms a marker on the (n+1)th `readArmedRetry`
+ * call, where `n` is the number of reads the plan pass makes. Pass-through in
+ * every other respect, and inert unless a test sets `armAfterReads`.
+ */
+const lateArmSeam = vi.hoisted(() => ({
+	armAfterReads: null as number | null,
+	reads: 0,
+	parentId: "",
+	attempt: 2,
+}));
+
+vi.mock("../retry-armed", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../retry-armed")>();
+	return {
+		...actual,
+		readArmedRetry: (parentId: string, ctx?: Parameters<typeof actual.readArmedRetry>[1]) => {
+			if (lateArmSeam.armAfterReads !== null && lateArmSeam.reads === lateArmSeam.armAfterReads) {
+				actual.armRetry({
+					parentId: lateArmSeam.parentId,
+					attempt: lateArmSeam.attempt,
+					armedAt: new Date().toISOString(),
+				});
+			}
+			lateArmSeam.reads += 1;
+			return actual.readArmedRetry(parentId, ctx);
+		},
+	};
+});
+
 vi.mock("../runner", () => ({
 	runSubagent: vi.fn(),
 	cleanupTempDirs: vi.fn().mockResolvedValue(0),
@@ -181,6 +215,10 @@ function restoreWritable(): void {
 beforeEach(() => {
 	env.setUp();
 	appendedEntries.length = 0;
+	lateArmSeam.armAfterReads = null;
+	lateArmSeam.reads = 0;
+	lateArmSeam.parentId = "";
+	lateArmSeam.attempt = 2;
 	piMock.session.prompt.mockReset();
 	piMock.session.prompt.mockReturnValue(new Promise(() => {}));
 	piMock.session.abort.mockClear();
@@ -832,6 +870,30 @@ describe("a persisted terminal record outranks the registry's running view (F4, 
 		expect(result.content[0].text).toContain(
 			`Nothing of this dispatch (${source.dispatchId}) is running.`,
 		);
+		expect(result.isError).toBeFalsy();
+	});
+});
+
+describe("the report re-reads the markers before it claims anything (F5, review 624)", () => {
+	it("never claims quiescence over a marker armed between the plan and the report", async () => {
+		const source = deadTransportSource();
+		// The plan pass reads ONE id (the requested source; the family is empty), so
+		// the seam fires on the second read — the pre-report one the fix adds.
+		lateArmSeam.parentId = source.sourceId;
+		lateArmSeam.attempt = 2;
+		lateArmSeam.armAfterReads = 1;
+
+		const result = await invoke(source.sourceId);
+
+		// Mutation killed: reporting from the plan-time read alone prints
+		// "Nothing of this dispatch … is running" while a retry is about to prompt.
+		expect(result.content[0].text).not.toContain("Nothing of this dispatch");
+		expect(result.content[0].text).toContain(
+			`Cancelled transport retry for ${source.sourceId} (attempt 2, cause transport)`,
+		);
+		// The cancel reached the marker the seam wrote, not a phantom of our own.
+		expect(fs.existsSync(armedFile(source.sourceId))).toBe(true);
+		expect(readArmedRetry(source.sourceId)?.cancelRequested).toBe(true);
 		expect(result.isError).toBeFalsy();
 	});
 });

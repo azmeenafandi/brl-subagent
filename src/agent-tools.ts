@@ -461,5 +461,29 @@ async function runDispatchStop(
 		});
 	}
 
+	// Review 624 (F5): the markers were read BEFORE the stops above. An `armRetry`
+	// that lands between that read and this line would otherwise let the report
+	// claim quiescence over a retry that is about to prompt. Re-read ONCE, fold
+	// every marker not already accounted for in as a cancel, and let
+	// `formatStopReport`'s own rule suppress the claim. A `gone` outcome (the retry
+	// became durable inside that interval) prints no line but still withholds the
+	// claim: the attempt was not in the plan, so the plan cannot vouch for it.
+	const plannedArmed = new Set(cancels.map((cancel) => cancel.armed.parentId));
+	const planRecords = [
+		...(plan.target ? [plan.target] : []),
+		...plan.live,
+		...plan.terminalFamily,
+		...plan.outOfScopeLive,
+		...plan.unknownCauseLive,
+	];
+	for (const marker of armedFor(planRecords)) {
+		if (plannedArmed.has(marker.parentId)) continue;
+		cancels.push({
+			armed: marker,
+			outcome: cancelArmedRetry(marker.parentId, marker.attempt, armedCtx),
+		});
+		plannedArmed.add(marker.parentId);
+	}
+
 	return formatStopReport({ plan, stopped, cancels });
 }
