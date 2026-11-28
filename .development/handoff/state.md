@@ -3,16 +3,16 @@
 The mechanical snapshot #607 moved out of the index. Read by `node scripts/handoff-verify.mjs` — every
 line below is a claim it recomputes, and a drift means the claim is wrong, never the checker.
 
-- **dev** @ `eb85255` — **#616 fixed** (PR #624 `stop_subagent` stops the dispatch; PR #623 the settle row carries
+- **dev** @ `e18050d` — **#616 fixed** (PR #624 `stop_subagent` stops the dispatch; PR #623 the settle row carries
   attempt and cause); on top of #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the
   pi 1.7.0 SDK parity (`#611`).
   #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
-- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ eb85255`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
+- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ e18050d`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
 - **Board:** `#611`/`#610` closed, `#612` (`370774f`), `#614` (`7940302`), `#606` closed with all three units
   delivered, `#615` closed by `#618` (`700fe07`), `#617` closed by `#619` (`812b492`), `#621` closed by `#622`
   (`ff7b2e6`), **`#623` merged (`9c419b9`)** and **`#616` closed by `#624` (`518261f`)**.
-  Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #620.
-- **Suite:** 157 files / **3616** (3615 passed, 0 failed, 1 skipped) captured at `eb85255` — measured on
+  Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #620, #625, #626.
+- **Suite:** 157 files / **3616** (3615 passed, 0 failed, 1 skipped) captured at `e18050d` — measured on
   pi 1.7.0; typecheck clean; docs guards current (**65 modules**, **28 ADRs**). Sizes: `index.ts` 367; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,493; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `lib/handoff-claims.mjs` 1,378; `handoff-verify.mjs` 487.
 
 ## Open items
@@ -91,23 +91,19 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   unreachable — corrected in `026ef8d`. Spec: `.development/investigations/deps-pi-1.7.0-spec-2026-11-28.md`.
   **Any worktree prepped before the bump must be re-prepped with `--force-isolated`.**
 
-- **Cycle `front-door` (open — **boundary-complete, awaiting the release call**).** #609 merged (plan-critic preset
-  at `medium`); #606 **Unit 1** merged (`370774f`, `approve-with-nits`); Unit 2 closed against #607 (`14aef6e`);
-  Unit 3 merged (`7940302`, `#614`) — the older note here said Unit 3 remained, which the page's own landed list
-  contradicted. **Both falsifier receipts were run on 2026-11-28** and each found a defect in its own recipe:
-  **(a)** `14 impl · 10 signed · 3 escaped · 1 refused · 0 excluded (flag absent)` over `370774f` →
-  2026-11-28T15:05:21Z, produced by a script (`~/.cache/brl-subagent/receipt-606a.py`, sha256 `402d90ce…`), not a
-  tally; it proved the recipe's stated source (`Background agent spawned`) **omits the foreground spawn shape** and
-  would have hidden two of the three escapes — amended r8 (`2fa461d`). Its limits, stated: a `gate-fired` inference
-  in place of a session-start record; 3 transport-retry re-spawns counted as signed because each was re-validated.
-  **(b)** r7 **FAIL** (the text forbade `HANDOFF.md`/`state.md`/the grill skill — the ritual's own required steps),
-  r8 **PASS** (29 calls, 0 code-reads, 5 sanctioned codegraph calls enumerated, 9 question-turns → 10 questions, 0
-  fact), then r8's own re-issue named its hole: the sanctioned route was unbounded and returns verbatim source, so
-  r9 caps it (`ea04a7a`, `f949637`) — **binding from the next want**, because two of this session's five codegraph
-  calls exceed the cap (4 and 3) and it would fail r9. Three borderlines declared in the spec (executable source
-  under a process-doc path; `handoff-verify.mjs` reading `src/` for counts; own-transcript re-read embedding source).
-  **Remaining: the Unit 1 release checkpoint** — the maintainer's call; a `/reload` activates the merged code in the
-  dev install and interrupts background agents.
+- **Cycle `front-door` — CLOSED 2026-11-28** (opened 2026-11-27T12:30Z, the previous close's instant; closed
+  2026-11-28T15:35Z). Close row: `.development/FRICTION_LOG.md` (2026-11-28, `process`). Units: **#609** plan-critic
+  preset; **#606 Unit 1** (`370774f`) the front door — grill, signed brief, `dispatch:` header, three outcomes;
+  **Unit 2** closed against #607 (`14aef6e`); **Unit 3** (`7940302`) the vocabulary mechanism. Adjacent and
+  recorded with it in Unreleased: #616 the stop contract (`9c419b9`, `518261f`), #617/#621 the guard. **Both
+  falsifier receipts ran** and each found a defect in its own recipe — (a) `14 impl · 10 signed · 3 escaped · 1
+  refused · 0 excluded`, proving the stated spawn source omits the foreground shape (`2fa461d`); (b) r7 FAIL → r8
+  PASS → r9 capped (`ea04a7a`, `f949637`), binding from the next want. **Metrics** (`.development/METRICS.md`):
+  54 dispatches (10 fg / 44 bg) · 61 spawns · Δ 7 vs allowance 8 · 51 done / 10 failed (83.6%) · 9 transport deaths,
+  7 retried, 2 died again · 32 polling · 3 steers / 2 stops. **Rule 11:** **#626** and **#625**, both P0 and both
+  mechanical; #599/#602/#603 carried as still-recurring. **Sweep:** five, tagged in the close row. **Release:**
+  the maintainer's call — no version named, nothing released, and the dev checkout's `/reload` (which activates the
+  merged code and interrupts background agents) is still the maintainer's to make.
 
 - **Filed separately:** the `noJev` guard accepts exponent-form numbers (`1e+21`, `1e-7`) through the real coercion
   path — a shipped-code defect, not a Unit 1 deliverable.
