@@ -792,6 +792,50 @@ describe("a truncated lineage scan is disclosed, never claimed quiet (F8, Q7)", 
 	});
 });
 
+describe("a persisted terminal record outranks the registry's running view (F4, review 624)", () => {
+	it("reports the terminal no-op, never Stopped agent, for residue outside the scan window", async () => {
+		const source = deadTransportSource();
+		const retryId = freshId();
+		// The retry's record is TERMINAL, and its mtime is outside the 7-day scan
+		// window — the crash-residue shape where a registry entry outlives it.
+		writeAgent(
+			retryId,
+			{
+				status: "completed",
+				attempt: 2,
+				dispatchId: source.dispatchId,
+				resumeOf: source.sourceId,
+				retryCause: "transport",
+			},
+			new Date(Date.now() - 8 * 24 * 60 * 60 * 1000),
+		);
+		expect(
+			registerInflightRun({
+				id: retryId,
+				kind: "background",
+				attempt: 2,
+				dispatchId: source.dispatchId,
+				retryCause: "transport",
+				startedAt: new Date(STARTED).toISOString(),
+			}),
+		).toBe(true);
+
+		const result = await invoke(source.sourceId);
+
+		// Mutation killed: folding the registry in as `running` without consulting
+		// the persisted record stops an already-dead attempt and prints "Stopped".
+		expect(result.content[0].text).not.toContain("Stopped agent");
+		expect(piMock.session.abort).not.toHaveBeenCalled();
+		expect(result.content[0].text).toContain(
+			`Agent ${source.sourceId} is already failed (attempt 1, cause unknown) — nothing stopped.`,
+		);
+		expect(result.content[0].text).toContain(
+			`Nothing of this dispatch (${source.dispatchId}) is running.`,
+		);
+		expect(result.isError).toBeFalsy();
+	});
+});
+
 describe("the verdict is the store's, not the primitive's return value (F2)", () => {
 	it("refuses the word Stopped when the record never reaches a terminal status", async () => {
 		const lone = freshId();

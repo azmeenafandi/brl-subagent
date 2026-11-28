@@ -1213,12 +1213,33 @@ function identityFromRegistry(run: InflightRun): RetryRecordIdentity | null {
   if (startedAt === null) return null;
   return {
     id: run.id,
+    // The registry has no status field: an entry being present IS the claim that
+    // the run is in flight. Review 624 (F4): that claim is the WEAKEST one in the
+    // family and is only used when no persisted record exists — see the fold in
+    // `findRetryLineage`.
     status: 'running',
     startedAt,
     attempt: run.attempt ?? 1,
     ...(run.dispatchId ? { dispatchId: run.dispatchId } : {}),
     ...(run.retryCause ? { retryCause: run.retryCause } : {}),
   };
+}
+
+/**
+ * The persisted identity for `id`, read OUTSIDE the shallow scan window.
+ *
+ * Review 624 (F4): `readRecentAgentIdentities` is bounded (7-day mtime window,
+ * 200-record cap), so a record can be absent from it while its registry entry
+ * survives — the crash-residue shape. One targeted read per registry entry (a
+ * handful at most, never a scan) makes "the persisted record wins" independent
+ * of that window. A record whose embedded id disagrees with its file name is not
+ * this run's record and is ignored.
+ */
+function persistedIdentityFor(id: string): RetryRecordIdentity | null {
+  const file = agentRecordPath(id);
+  if (!file) return null;
+  const persisted = readAgentIdentity(file);
+  return persisted && persisted.id === id ? persisted : null;
 }
 
 /**
@@ -1249,9 +1270,15 @@ export function findRetryLineage(id: string, source?: BackgroundAgent | null): R
 
   const registry = safeListInflightRuns();
   for (const run of registry) {
-    const identity = identityFromRegistry(run);
-    // A persisted record is authoritative over the registry's "running" view.
-    if (identity && !byId.has(identity.id)) byId.set(identity.id, identity);
+    if (byId.has(run.id)) continue;
+    // Review 624 (F4): a PERSISTED record is authoritative over the registry's
+    // hardcoded `running` — even when the record fell outside the shallow scan
+    // (its 7-day window or its 200-record cap). Without this, crash residue (a
+    // registry entry outliving a terminal record) planned the terminal attempt as
+    // live, `stopAgent` returned it unchanged, and the report printed
+    // "Stopped agent …" for an attempt that was already dead.
+    const identity = persistedIdentityFor(run.id) ?? identityFromRegistry(run);
+    if (identity) byId.set(identity.id, identity);
   }
 
   const all = [...byId.values()];
