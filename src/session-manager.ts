@@ -3058,13 +3058,14 @@ export async function spawnBackgroundSession(
   // inherited through `newDispatchIdentity`), not by our own id — our id is the
   // thing the marker had to be written without.
   //
-  // THE SLIVER: between this check and the `session.prompt()` call the marker
-  // can be cancelled by a racing stop and nothing here re-reads it. That window
-  // is ATOMIC UNTIL THE FIRST `await` (the whole gate -> prompt path is hundreds
-  // of lines but zero awaits, so a racing stop in this process cannot interleave
-  // inside it) and is stated in the PR body rather than papered over; a stop
-  // landing before this check is honoured, and one landing after the prompt
-  // falls back on the record, which exists from here on.
+  // THE SLIVER, AFTER review 624 r2: TWO checks cover the whole gate -> prompt
+  // path. A stop landing before the marker check is honoured by it; one landing
+  // after it but before the prompt can only flip the RECORD (see the belt below)
+  // and is caught by the status read. What remains between that read and the
+  // `session.prompt()` call is ATOMIC UNTIL THE FIRST `await` (the rest of the
+  // path is hundreds of lines but zero awaits, so a racing stop in this process
+  // cannot interleave inside it); a stop landing after the prompt falls back on
+  // the record and the live session.
   // ---------------------------------------------------------------------
   //
   // BOTH the check and the clear are gated on `retryCause === "transport"`: the
