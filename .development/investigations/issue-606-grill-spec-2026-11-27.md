@@ -251,7 +251,11 @@ not see this, so it is the review record's job to say the receipts were read.
 | **escaped** | spawned with `brief: none — <reason>`; the reason is surfaced as a warning **and** present in the payload |
 
 **Receipt.** Source: the spawn events in `.pi/subagent-logs/brl-subagent.log` plus the refusal entries in the same
-window. Denominator: every spawn event whose dispatch cwd had the flag **on**, plus every refusal. The line reads
+window. **Both spawn shapes count** — a background `Background agent spawned`, and a foreground `Starting subagent process`
+(which carries `cwd` itself; the background one must recover it from the run record). The first receipt under r8 measured
+this: the background shape alone would have hidden **two of its three escapes**, because those were foreground dispatches.
+The background spawn's pre-announcement warning (`… spawned with approvalMode 'writes'`) is the same event and is deduped,
+never counted twice. Denominator: every spawn event whose dispatch cwd had the flag **on**, plus every refusal. The line reads
 `N impl · N signed · N escaped · N refused`, and separately reports `M dispatches excluded (flag absent)`. Two limits
 are stated, not hidden: a code-writing task **declared** as another kind is trusted (the declaration is the contract,
 not a guess), and a flag-absent cwd is out of scope by the flag's own fail-open contract. The receipt may never claim
