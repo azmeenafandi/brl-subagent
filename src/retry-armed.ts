@@ -34,6 +34,23 @@
  * registry's own discipline. Every reader is total: a missing, unreadable or
  * malformed marker reads as "nothing armed" and never throws — the failure mode
  * is the pre-#616 window, not a broken stop.
+ *
+ * THE AGE RULE (review 624 r2, B1): **age may reclaim an INTENT, never a
+ * CANCEL.** An UNCLAIMED marker past `ARMED_RETRY_STALE_MS` is crash residue and
+ * is reclaimed on read (and by the boot sweep); a marker whose
+ * `cancelRequested === true` is NEVER stale and is never unlinked by age, in any
+ * reader. The stretch between the arm and the pre-prompt gate is NOT bounded —
+ * the spawn waits in the process-wide spawn queue, and a `gitMode: 'branch'`
+ * retry waits on another run's repository lock, bound only by that run's
+ * lifetime — so a cancel can still have its gate coming arbitrarily far away.
+ * Reclaiming it on age would silently lose a live stop, which is the failure this
+ * issue exists to prevent.
+ *
+ * THE ACCEPTED RESIDUAL (stated, not papered over): a cancel whose spawn never
+ * materialises — the process died after the cancel write, before the gate — stays
+ * on disk forever, and every later stop of that dispatch keeps the "not claimed
+ * quiescent" disclosure. A permanent false NOT-QUIESCENT is acceptable; a false
+ * QUIESCENT is the bug this issue exists for.
  */
 
 import * as fs from 'node:fs';
@@ -48,24 +65,23 @@ import { ensureOwnerOnlyDir } from './store-permissions';
 export type ArmedRetryCause = 'transport';
 
 /**
- * Issue #616 / review 624 (B1) — the SPAWN-PREFIX BOUND.
+ * Issue #616 / review 624 (B1) — the RE-ARM BOUND.
  *
- * A marker exists for the window between `armRetry` and the spawn's pre-prompt
- * gate. Reaching that gate costs one dynamic import and a handful of sync
- * filesystem reads (`resolveRetryParams`, the retained-session stat, the
- * acceptance write) — MEASURED WELL UNDER ONE SECOND, with no model call in
- * between. 120 s is therefore ~2 orders of magnitude of slack over the prefix:
- * enough for a loaded machine or a slow filesystem, far too short for a live
- * spawn to still be arriving.
+ * The ONE thing this bound decides is whether a SECOND arm for the same source
+ * may inherit a cancel from the previous one. Inside it, a re-arm PRESERVES the
+ * cancel (a second `scheduleTransportRetry` must not un-cancel a stop that
+ * already reached the dispatch). Beyond it the previous arm describes a spawn
+ * that never made it (the process died between arm and gate), so a cancel on it
+ * belongs to a spawn that is gone — preserving it would let a phantom kill the
+ * retry this arm is about to start.
  *
- * Beyond it a marker cannot describe a spawn in flight, so it may be reclaimed
- * EARLY when the source's record is already terminal (the common residue of a
- * process that died between arm and spawn).
+ * It is NOT a staleness bound: no reader reclaims a marker on this age, and age
+ * never reclaims a cancel at all (see `ARMED_RETRY_STALE_MS`).
  */
 export const ARMED_RETRY_SPAWN_BOUND_MS = 120_000;
 
 /**
- * Issue #616 / review 624 (B1) — the HARD STALE BOUND.
+ * Issue #616 / review 624 (B1) — the UNCLAIMED-MARKER STALE BOUND.
  *
  * Nothing clears a marker when the process dies between the arm write and the
  * spawn, and no run-shaped reader enumerates `armed/` (that is what keeps an
@@ -73,27 +89,17 @@ export const ARMED_RETRY_SPAWN_BOUND_MS = 120_000;
  * makes every later stop of that dispatch print "Cancelled transport retry …"
  * for a retry that will never exist, and suppress the universal claim forever.
  *
- * 600 s is ~3 orders of magnitude over the measured spawn prefix (see
- * `ARMED_RETRY_SPAWN_BOUND_MS`), so a marker this old cannot be about a spawn
- * that is still on its way even when the source's record cannot be read to
- * confirm it. A stale marker is RECLAIMED on read, never merely ignored.
+ * AGE RECLAIMS AN INTENT, NEVER A CANCEL. This bound applies ONLY to a marker
+ * with no `cancelRequested` (see the module header). A CANCELLED marker is never
+ * stale at any age — in the gate, in the stop's cancel, and in the boot sweep —
+ * because its gate can still be an unbounded wait away.
+ *
+ * THE ACCEPTED RESIDUAL: a cancel whose spawn never materialises stays on disk
+ * indefinitely and keeps its dispatch's "not claimed quiescent" disclosure. The
+ * safe direction is deliberate: a false not-quiescent is survivable, a false
+ * quiescent is not.
  */
 export const ARMED_RETRY_STALE_MS = 600_000;
-
-/**
- * How to judge a marker's age. Both fields are optional so the readers stay
- * total and the module stays free of `session-manager` (which imports this one):
- *
- *   - `nowMs` — the clock, so one call and its tests share a single reading.
- *   - `isParentTerminal` — a TOTAL lookup answering true only when the persisted
- *     record for the given id exists AND is terminal. Only consulted in the
- *     band between the spawn bound and the hard stale bound, and never able to
- *     make a marker look FRESHER than it is.
- */
-export interface ArmedReadContext {
-	nowMs?: number;
-	isParentTerminal?: (parentId: string) => boolean;
-}
 
 /** One durable "a transport retry is being started for this run" intent. */
 export interface ArmedRetry {
@@ -152,33 +158,32 @@ function writeArmed(retry: ArmedRetry): boolean {
 }
 
 /** The marker's age in ms, or `null` when its stamp cannot be read. */
-function armedAgeMs(retry: ArmedRetry, nowMs: number): number | null {
+function armedAgeMs(retry: ArmedRetry): number | null {
 	const armedAt = Date.parse(retry.armedAt);
 	if (!Number.isFinite(armedAt)) return null;
-	return nowMs - armedAt;
+	return Date.now() - armedAt;
 }
 
 /**
- * Is this marker too old to be an intent about a spawn still on its way?
+ * Is this marker an unclaimed intent old enough to be crash residue?
  *
- * TOTAL and CHEAP: one parse of a stamp already in memory, plus (only inside the
- * narrow band) one record lookup the caller supplies. An unjudgeable stamp (a
- * rolled-back clock, a corrupt `armedAt`) is NOT stale — the conservative side is
- * to honour an intent we cannot date, and the hard bound also stops that from
- * being permanent for every marker whose stamp parses.
+ * RULE (1), review 624 r2: a CANCEL is never stale — its spawn's gate can still
+ * be waiting behind the spawn queue or another run's repository lock, so an age
+ * bound would silently drop a live stop. Only an UNCLAIMED marker is judged, and
+ * only by age.
+ *
+ * TOTAL and CHEAP: one parse of a stamp already in memory. An unjudgeable stamp
+ * (a rolled-back clock, a corrupt `armedAt`) is NOT stale — the conservative
+ * side is to honour an intent we cannot date (review 624, N-r2-4).
  */
-function isStaleArmedRetry(retry: ArmedRetry, ctx: ArmedReadContext): boolean {
-	const nowMs = ctx.nowMs ?? Date.now();
-	const age = armedAgeMs(retry, nowMs);
+function isStaleArmedRetry(retry: ArmedRetry): boolean {
+	if (retry.cancelRequested === true) return false;
+	const age = armedAgeMs(retry);
 	if (age === null) return false;
-	if (age > ARMED_RETRY_STALE_MS) return true;
-	if (age > ARMED_RETRY_SPAWN_BOUND_MS) {
-		return ctx.isParentTerminal?.(retry.parentId) === true;
-	}
-	return false;
+	return age > ARMED_RETRY_STALE_MS;
 }
 
-/** Drop a marker whose intent has expired. Best-effort: a failed unlink leaves it readable. */
+/** Unlink a marker file. Best-effort: a failed unlink leaves it readable. */
 function reclaimArmed(file: string): void {
 	try {
 		fs.unlinkSync(file);
@@ -189,7 +194,7 @@ function reclaimArmed(file: string): void {
 }
 
 /** Read one marker. Total: absent/unreadable/malformed all read as `null`. */
-export function readArmedRetry(parentId: string, ctx: ArmedReadContext = {}): ArmedRetry | null {
+export function readArmedRetry(parentId: string): ArmedRetry | null {
 	const file = armedPath(parentId);
 	if (!file) return null;
 	let parsed: unknown;
@@ -204,7 +209,8 @@ export function readArmedRetry(parentId: string, ctx: ArmedReadContext = {}): Ar
 	if (parsed.parentId !== parentId) return null;
 	// Review 624 (B1): reclaim on read. A stale marker must not be honoured by
 	// ANY reader — the gate, the cancel and the stop report all come through here.
-	if (isStaleArmedRetry(parsed, ctx)) {
+	// A cancel is never stale (rule 1), so this can only drop an unclaimed intent.
+	if (isStaleArmedRetry(parsed)) {
 		reclaimArmed(file);
 		return null;
 	}
@@ -212,11 +218,11 @@ export function readArmedRetry(parentId: string, ctx: ArmedReadContext = {}): Ar
 }
 
 /**
- * Arm `attempt` for `parentId`. Idempotent WITHIN THE SPAWN BOUND: re-arming an
+ * Arm `attempt` for `parentId`. Idempotent WITHIN THE RE-ARM BOUND: re-arming an
  * already-armed retry refreshes the stamp but PRESERVES a cancel that is already
  * requested (a second arming must not un-cancel a stop that already reached it).
  *
- * BEYOND the spawn bound the previous marker cannot be about this spawn: it
+ * BEYOND the re-arm bound the previous marker cannot be about this spawn: it
  * outlived an arm whose spawn never reached the gate (the process died), so a
  * cancel on it describes a spawn that is gone. Preserving it would let a phantom
  * kill THIS retry at the gate, so the arm starts fresh instead (review 624, B1).
@@ -227,7 +233,7 @@ export function armRetry(input: {
 	armedAt: string;
 }): boolean {
 	const existing = readArmedRetry(input.parentId);
-	const age = existing ? armedAgeMs(existing, Date.now()) : null;
+	const age = existing ? armedAgeMs(existing) : null;
 	const inSpawnWindow = age !== null && age <= ARMED_RETRY_SPAWN_BOUND_MS;
 	if (existing && existing.attempt === input.attempt && inSpawnWindow) {
 		return writeArmed({ ...existing, armedAt: input.armedAt });
@@ -251,14 +257,11 @@ export function armRetry(input: {
 export type CancelOutcome = 'cancelled' | 'gone' | 'failed';
 
 /** Request the cancel on an armed retry. Never throws. */
-export function cancelArmedRetry(
-	parentId: string,
-	attempt: number,
-	ctx: ArmedReadContext = {},
-): CancelOutcome {
-	// Reclaim-on-read applies here too (B1): a stale marker is `gone` for every
-	// attempt, and is unlinked rather than left to mislead the next reader.
-	const existing = readArmedRetry(parentId, ctx);
+export function cancelArmedRetry(parentId: string, attempt: number): CancelOutcome {
+	// Reclaim-on-read applies here too (B1): an unclaimed marker past the stale
+	// bound is `gone` for every attempt, and is unlinked rather than left to
+	// mislead the next reader. A CANCEL is never stale (rule 1).
+	const existing = readArmedRetry(parentId);
 	// A marker for a DIFFERENT attempt is not this retry's intent: treat it as
 	// gone for this attempt (the gate compares attempts too, so no cancel leaks).
 	if (!existing || existing.attempt !== attempt) return 'gone';
@@ -307,10 +310,8 @@ export function clearArmedRetry(parentId: string, attempt?: number): boolean {
  *
  * Cheap by construction: one `readdir` of a directory that holds at most one
  * marker per in-flight retry, and the same total read every other caller uses.
- * The caller may supply `isParentTerminal` (the spawn-prefix accelerator);
- * without it the hard stale bound alone decides, so boot needs no store handle.
  */
-export function sweepStaleArmedRetries(ctx: ArmedReadContext = {}): {
+export function sweepStaleArmedRetries(): {
 	scanned: number;
 	reclaimed: number;
 } {
@@ -326,7 +327,7 @@ export function sweepStaleArmedRetries(ctx: ArmedReadContext = {}): {
 		if (!file.endsWith('.json')) continue;
 		const parentId = file.slice(0, -'.json'.length);
 		scanned += 1;
-		if (readArmedRetry(parentId, ctx) === null && !fs.existsSync(path.join(armedDir(), file))) {
+		if (readArmedRetry(parentId) === null && !fs.existsSync(path.join(armedDir(), file))) {
 			reclaimed += 1;
 		}
 	}

@@ -373,24 +373,19 @@ async function runDispatchStop(
 	const agent = getAgent(agentId);
 	if (!agent) return { text: `Agent ${rawId} not found`, isError: true };
 
-	// Review 624 (B1): a marker is STALE when it is too old to be an intent about a
-	// spawn still on its way. The age rules live in `retry-armed` (they must serve
-	// the gate and the cancel without a store handle); the terminal-parent
-	// accelerator needs the agent store, which is here. A stale marker is reclaimed
-	// by the read, so it never produces a cancel line and never suppresses the
-	// claim — which is exactly what a marker left by a process that died between
-	// the arm write and the spawn used to do, forever.
-	const armedCtx = {
-		isParentTerminal: (id: string) => {
-			const record = readAgentRecordFromDisk(id).record;
-			return record !== null && isTerminalAgentStatusValue(record.status);
-		},
-	};
-
+	// Review 624 (B1): a marker is STALE when it is an UNCLAIMED intent too old
+	// to be about a spawn still on its way. The rule lives in `retry-armed` so
+	// every reader — this cancel, the gate, the boot sweep — makes the SAME
+	// judgement (review 624 r2: the terminal-parent accelerator is gone; a
+	// parent's terminality proves nothing about whether this dispatch's spawn is
+	// still queued behind another run). A stale marker is reclaimed by the read,
+	// so it never produces a cancel line and never suppresses the claim — which is
+	// exactly what a marker left by a process that died between the arm write and
+	// the spawn used to do, forever. A CANCELLED marker is never stale at any age.
 	const armedFor = (family: Array<{ id: string }>) => {
 		const ids = new Set<string>([agentId, ...family.map((record) => record.id)]);
 		return [...ids]
-			.map((id) => readArmedRetry(id, armedCtx))
+			.map((id) => readArmedRetry(id))
 			.filter((marker): marker is NonNullable<typeof marker> => marker !== null);
 	};
 
@@ -410,7 +405,7 @@ async function runDispatchStop(
 	for (const marker of plan.armed) {
 		cancels.push({
 			armed: marker,
-			outcome: cancelArmedRetry(marker.parentId, marker.attempt, armedCtx),
+			outcome: cancelArmedRetry(marker.parentId, marker.attempt),
 		});
 	}
 
@@ -480,7 +475,7 @@ async function runDispatchStop(
 		if (plannedArmed.has(marker.parentId)) continue;
 		cancels.push({
 			armed: marker,
-			outcome: cancelArmedRetry(marker.parentId, marker.attempt, armedCtx),
+			outcome: cancelArmedRetry(marker.parentId, marker.attempt),
 		});
 		plannedArmed.add(marker.parentId);
 	}

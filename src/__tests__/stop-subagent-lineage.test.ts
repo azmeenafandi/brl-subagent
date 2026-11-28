@@ -111,7 +111,7 @@ vi.mock("../retry-armed", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../retry-armed")>();
 	return {
 		...actual,
-		readArmedRetry: (parentId: string, ctx?: Parameters<typeof actual.readArmedRetry>[1]) => {
+		readArmedRetry: (parentId: string) => {
 			if (lateArmSeam.armAfterReads !== null && lateArmSeam.reads === lateArmSeam.armAfterReads) {
 				actual.armRetry({
 					parentId: lateArmSeam.parentId,
@@ -120,7 +120,7 @@ vi.mock("../retry-armed", async (importOriginal) => {
 				});
 			}
 			lateArmSeam.reads += 1;
-			return actual.readArmedRetry(parentId, ctx);
+			return actual.readArmedRetry(parentId);
 		},
 	};
 });
@@ -317,6 +317,18 @@ function armedFile(id: string): string {
 /** An `armedAt` stamp `ageMs` in the past. */
 function stampAged(ageMs: number): string {
 	return new Date(Date.now() - ageMs).toISOString();
+}
+
+/**
+ * Age an ARMED marker without sleeping. The age rule reads `armedAt`, not the
+ * file's mtime, so a direct rewrite is the only way to test "time passed after
+ * the CANCELLED write" — arming with a stale stamp would be reclaimed by the
+ * very read that arms it (that is the unclaimed-intent path, tested separately).
+ */
+function ageArmedMarker(id: string, ageMs: number): void {
+	const file = armedFile(id);
+	const marker = JSON.parse(fs.readFileSync(file, "utf-8")) as Record<string, unknown>;
+	fs.writeFileSync(file, JSON.stringify({ ...marker, armedAt: stampAged(ageMs) }, null, 2));
 }
 
 /** Spawn a REAL background run and return its agent id (the live attempt). */
@@ -693,8 +705,14 @@ describe("a stale armed marker is a phantom, never a cancel (B1, review 624)", (
 		expect(readArmedRetry(source.sourceId)?.cancelRequested).toBe(true);
 	});
 
-	it("reclaims a marker past the spawn bound whose parent record is already terminal", async () => {
+	it("keeps an UNCLAIMED marker past the spawn bound whose parent record is already terminal", async () => {
 		const source = deadTransportSource();
+		// The parent (the failed attempt 1) is terminal. That used to justify an
+		// EARLY reclaim (the review's "terminal-parent accelerator"); it is gone,
+		// because the parent's terminality proves nothing about whether this
+		// dispatch's spawn is still on its way (the spawn queue and the per-repo git
+		// lock can hold it for minutes). Age alone decides, and only at the stale
+		// bound.
 		expect(
 			armRetry({
 				parentId: source.sourceId,
@@ -705,11 +723,11 @@ describe("a stale armed marker is a phantom, never a cancel (B1, review 624)", (
 
 		const result = await invoke(source.sourceId);
 
-		// Mutation killed: an age-only predicate (or no probe at all) keeps this
-		// phantom for the full stale bound instead of the spawn-prefix bound.
-		expect(result.content[0].text).not.toContain("Cancelled transport retry");
-		expect(result.content[0].text).toContain("Nothing of this dispatch");
-		expect(fs.existsSync(armedFile(source.sourceId))).toBe(false);
+		// Mutation killed: reinstating a terminal-parent reclaim drops a cancel the
+		// gate may still be waiting for.
+		expect(result.content[0].text).toContain("Cancelled transport retry");
+		expect(result.content[0].text).not.toContain("Nothing of this dispatch");
+		expect(fs.existsSync(armedFile(source.sourceId))).toBe(true);
 	});
 
 	it("keeps a marker past the spawn bound whose parent record is still live", () => {
@@ -723,10 +741,9 @@ describe("a stale armed marker is a phantom, never a cancel (B1, review 624)", (
 			}),
 		).toBe(true);
 
-		// The accelerator needs a TERMINAL parent: a live one could still have a
-		// spawn in flight, so the marker is honoured (here, and in the stop report
-		// one test up). Mutation killed: an age-only rule past the spawn bound —
-		// dropping the `isParentTerminal` probe — reclaims this marker.
+		// No terminal-parent accelerator exists any more (review 624 r2): age alone
+		// reclaims, and only past the stale bound. Mutation killed: reclaiming this
+		// on age keeps a phantom that suppresses the dispatch's claim for good.
 		expect(readArmedRetry(lone)).not.toBeNull();
 		expect(cancelArmedRetry(lone, 2)).toBe("cancelled");
 	});
@@ -748,6 +765,65 @@ describe("a stale armed marker is a phantom, never a cancel (B1, review 624)", (
 			true,
 		);
 		expect(readArmedRetry(parent)?.cancelRequested).toBeFalsy();
+	});
+});
+
+describe("age reclaims an INTENT, never a CANCEL (B1, review 624 r2)", () => {
+	it("honours, keeps and reports a cancel far past the stale bound", async () => {
+		const source = deadTransportSource();
+		expect(
+			armRetry({
+				parentId: source.sourceId,
+				attempt: 2,
+				armedAt: new Date().toISOString(),
+			}),
+		).toBe(true);
+		expect(cancelArmedRetry(source.sourceId, 2)).toBe("cancelled");
+		// The stop landed, then the retry's spawn sat in the queue / on another
+		// run's repository lock for 11 minutes — far past the stale bound.
+		ageArmedMarker(source.sourceId, ARMED_RETRY_STALE_MS + 60_000);
+
+		const result = await invoke(source.sourceId);
+
+		// Mutation killed: an age-only reclaim (isStaleArmedRetry ignoring
+		// `cancelRequested`) unlinks this marker, prints no cancel line and lets the
+		// universal claim cover a dispatch whose gate may still be waiting behind
+		// the spawn queue or another run's repository lock.
+		expect(result.content[0].text).toContain(
+			`Cancelled transport retry for ${source.sourceId} (attempt 2, cause transport)`,
+		);
+		expect(result.content[0].text).not.toContain("Nothing of this dispatch");
+		expect(fs.existsSync(armedFile(source.sourceId))).toBe(true);
+		expect(readArmedRetry(source.sourceId)?.cancelRequested).toBe(true);
+	});
+
+	it("honours a cancel whose age cannot be judged at all", async () => {
+		const source = deadTransportSource();
+		expect(
+			armRetry({ parentId: source.sourceId, attempt: 2, armedAt: "not-a-timestamp" }),
+		).toBe(true);
+		expect(cancelArmedRetry(source.sourceId, 2)).toBe("cancelled");
+
+		const result = await invoke(source.sourceId);
+
+		// An unjudgeable age is IN-WINDOW everywhere (N-r2-4): honour, never discard.
+		expect(result.content[0].text).toContain("Cancelled transport retry");
+		expect(result.content[0].text).not.toContain("Nothing of this dispatch");
+		expect(fs.existsSync(armedFile(source.sourceId))).toBe(true);
+	});
+
+	it("never sweeps a cancel, however old", () => {
+		const parent = freshId();
+		expect(
+			armRetry({ parentId: parent, attempt: 2, armedAt: new Date().toISOString() }),
+		).toBe(true);
+		expect(cancelArmedRetry(parent, 2)).toBe("cancelled");
+		ageArmedMarker(parent, ARMED_RETRY_STALE_MS + 60_000);
+
+		// The boot sweep obeys rule (1) too: it may reclaim an unclaimed intent on
+		// age, never a cancel.
+		expect(sweepStaleArmedRetries()).toEqual({ scanned: 1, reclaimed: 0 });
+		expect(fs.existsSync(armedFile(parent))).toBe(true);
 	});
 });
 
