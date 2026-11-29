@@ -71,6 +71,20 @@ At cycle end, ALL FOUR run — they share one cadence:
      handoff rather than trusting the number.
    - A codemode `tasks:` fan-out is not statically parseable; it surfaces as a loud
      under-count (the safe direction) rather than a silent pass.
+   - **A spawn that is not a dispatch is ACKNOWLEDGED, never guessed at (#632).** A conductor
+     live probe whose own session was never saved (`pi -ne -e <tree> --no-session`) leaves its
+     `delegate_task` call in no session log while the child's spawn is in the extension log —
+     so the correct reconcile refuses a window that is right. Say which start it is:
+     `--reconcile-exception <n> --reason "<why>"` raises the under-count bound by `n`, prints
+     `ACKNOWLEDGED — Δ <d> exceeds the allowance <a> by <n>: <reason>`, and records the same
+     line as an HTML comment above the table header, so the table stays contiguous (a comment
+     between rows would end the table) and the exception lives in the artifact and not only in a
+     terminal (the shape of `.pi/jev-dispatch-exceptions.txt` plus
+     `jev-check --exceptions`). The reason is **mandatory** — either flag alone is exit 2 — and
+     the exception **never** covers the over-count branch (a counted dispatch that produced no
+     spawn is a real gap). The plain run stays the default; prefer the probe recipe's saved
+     session (see `references/local-development.md`) so the dispatch is counted and the
+     exception is the last resort rather than a habit.
 
    The #336 incident (a time-suffixed bound counted 22 dispatches against 68 logged spawns)
    is now a loud failure, not a judgment call. The parser is itself guarded: run
