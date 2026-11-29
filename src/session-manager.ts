@@ -63,6 +63,7 @@ import { ensureOwnerOnlyDir, repairOwnerOnlyFiles } from './store-permissions';
 import { writeFileAtomicSync } from './atomic-write';
 import { buildEngineeringBarSection } from './engineering-bar';
 import { prepareRunScratch, markSettled } from './scratch-spawn';
+import { readRequiredGuard, resolveGuardPath, verifyGuardLoaded } from './background-guard';
 import { clearArmedRetry, isRetryCancelRequested } from './retry-armed';
 
 const log = createLogger('brl-subagent');
@@ -1804,6 +1805,16 @@ export async function spawnBackgroundSession(
   // composes the shell env from `process.env` at command time, which a per-run
   // value cannot vary without race). The directory and the record's
   // `scratchDir` are this surface's whole carrier.
+  //
+  // Issue #620: the conductor's required background guard is RESOLVED AND
+  // CONTAINED here — before the scratch seam, before the SDK is imported, and
+  // therefore before any agent record or run entry can exist. The resolution
+  // root is `ctx.cwd` (the CONDUCTOR's project), never `params.cwd` — the child's
+  // directory is model-chosen, so a guard resolved against it would be a guard
+  // the model chooses. A missing, escaping or malformed guard throws here and
+  // the pipeline's existing catch renders it as an ordinary spawn failure.
+  const guardName = readRequiredGuard(ctx.cwd);
+  const guardPath = guardName === null ? null : resolveGuardPath(ctx.cwd, guardName);
   const scratch = prepareRunScratch(id, { log });
   if (!scratch.ok) {
     throw new Error(`scratch root unavailable (${scratch.code}): ${scratch.message}`);
@@ -1901,6 +1912,12 @@ export async function spawnBackgroundSession(
   // deliberate security choice: background sessions have no trust prompt, so
   // nothing is imported from anywhere — the prompt is fully specified by the
   // caller. Users needing skills/extensions should use foreground delegation.
+  //
+  // Issue #620 is the ONE exception, and it is not a discovery path: the
+  // conductor's project NAMED a guard in its own manifest, `resolveGuardPath`
+  // turned that name into one absolute, contained, realpathed file, and no key
+  // at all is added otherwise. F5: a relative entry would resolve against the
+  // loader's cwd — the CHILD's — so the entry is absolute by construction.
   const loader = new DefaultResourceLoader({
     cwd: effectiveCwd,
     agentDir,
@@ -1908,8 +1925,22 @@ export async function spawnBackgroundSession(
     ...(sections.length ? { appendSystemPrompt: sections } : {}),
     noExtensions: true,
     noSkills: true,
+    ...(guardPath === null ? {} : { additionalExtensionPaths: [guardPath] }),
   });
   await loader.reload();
+  // Issue #620: loading is not registration (F9: `reload()` never throws). The
+  // named guard is verified BEFORE createAgentSession, so an absent, errored or
+  // handler-less guard refuses the spawn rather than producing a run that looks
+  // guarded and is not. A refusal here throws before any agent record.
+  if (guardPath !== null) {
+    verifyGuardLoaded(loader, guardPath);
+    log.info("Background guard verified", {
+      agentId: id,
+      guard: guardName,
+      path: guardPath,
+      handlers: ["tool_call", "before_agent_start"],
+    });
+  }
   const resourceLoader: InstanceType<typeof DefaultResourceLoader> = loader;
   
   // Create the session — honor the resolved tool restrictions so the

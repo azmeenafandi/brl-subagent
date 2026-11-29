@@ -25,7 +25,8 @@
     ]
   },
   "brl-subagent": {
-    "processChecks": true
+    "processChecks": true,
+    "backgroundGuard": "worktree-guard"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

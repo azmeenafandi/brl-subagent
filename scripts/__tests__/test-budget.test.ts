@@ -929,7 +929,10 @@ describe("main — the two streams and the exit codes", () => {
 		// Re-pointed by #616: `retry-armed.ts` + `stop-lineage.ts`, both reached by
 		// `stop-subagent-lineage.test.ts` (the suite boots the tool and reads the marker),
 		// so the floor follows the tree 63 → 65 — the same rule, never a relaxed floor.
-		expect(/\bsrc (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["65", "65"]);
+		// Re-pointed by #620: `background-guard.ts`, reached by `background-guard.test.ts`
+		// (both the resolver's unit rows and the real-loader spawn rows import it), so the
+		// floor follows the tree 65 → 66 — the same rule, never a relaxed floor.
+		expect(/\bsrc (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["66", "66"]);
 		// Re-pointed by #591: `scripts/require-executed.mjs` is a new source module, and the floor is
 		// "every module reachable" — its test imports it, so 14 becomes 15 rather than the floor relaxing.
 		// Re-pointed by #606 (Unit 1): `verify-dispatch-header.mjs` joins the scripts surface and its test

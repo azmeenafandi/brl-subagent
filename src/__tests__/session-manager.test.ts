@@ -48,6 +48,11 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
 		constructor(options: Record<string, unknown>) {
 			this.options = options;
 		}
+		// Issue #620: `spawnBackgroundSession` reads `getExtensions()` back after
+		// `reload()` to verify a named guard registered its handlers (reload never
+		// throws — failures land here). Default: nothing loaded, no errors, so every
+		// existing test sees the same loader it always did.
+		getExtensions = () => ({ extensions: [], errors: [] });
 	}
 	return {
 		getAgentDir: () => "/tmp/brl-test-agentdir",
