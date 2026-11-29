@@ -3,8 +3,8 @@
 The mechanical snapshot #607 moved out of the index. Read by `node scripts/handoff-verify.mjs` — every
 line below is a claim it recomputes, and a drift means the claim is wrong, never the checker.
 
-- **dev** @ `52230cd` — **#620 fixed** (PR #627 `52230cd`: a background delegation carries the conductor-named guard, verified by handler registration before any record; the guard's subject is the conductor's repository; `.pi/extensions/**` is protected; ADR 0029); on top of #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
-- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 52230cd`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
+- **dev** @ `c7846a7` — **#620 fixed** (PR #627 `52230cd`: a background delegation carries the conductor-named guard, verified by handler registration before any record; the guard's subject is the conductor's repository; `.pi/extensions/**` is protected; ADR 0029); on top of #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
+- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ c7846a7`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
 - **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#628` filed** (process checks read from the child's cwd for background delegations).
   Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #625, #626, #628.
 - **Suite:** 158 files / **3675** (3674 passed, 0 failed, 1 skipped) captured at `c7846a7` — measured on
