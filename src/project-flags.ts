@@ -1,6 +1,7 @@
 // Purpose: The single reader for the project-local `brl-subagent` umbrella flags (issue #415).
 /**
- * The umbrella project-local flag: `{"brl-subagent": {"processChecks": true}}`.
+ * The umbrella project-local flags: `{"brl-subagent": {"processChecks": true}}` and
+ * `{"brl-subagent": {"backgroundGuard": "worktree-guard"}}`.
  *
  * `processChecks` gates OUR process mechanisms — the Jev dispatch-line check
  * (#407/#412), rule 2's durable-shape auto-switch (#412), and the
@@ -21,6 +22,12 @@
  * The manifest read is the project's OWN `package.json` — tracked, so it exists
  * in every worktree (worktrees share the repo's manifest), unlike a gitignored
  * marker under `.pi/`.
+ *
+ * `backgroundGuard` (#620, ADR 0029) joined the same section and therefore the
+ * same reader: a second manifest reader is exactly what the ratchet below
+ * forbids, and the guard opt-in belongs beside the process checks it completes.
+ * It is a NAME, not a path — resolution and containment live in
+ * `background-guard.ts`, so the manifest can never carry a traversable path.
  */
 
 import { readFileSync } from "node:fs";
@@ -31,7 +38,7 @@ import { join } from "node:path";
  * A third field is a new mechanism, and a new mechanism needs its own ADR and
  * its own line in this whitelist (the ratchet enforces both directions).
  */
-export const PROCESS_CHECK_KEYS = ["processChecks"] as const;
+export const PROCESS_CHECK_KEYS = ["processChecks", "backgroundGuard"] as const;
 
 /**
  * Whether the project at `cwd` opted into our process checks. Fail-open in
@@ -47,6 +54,36 @@ export function readProcessChecks(cwd: string | undefined): boolean {
 		return manifest?.["brl-subagent"]?.processChecks === true;
 	} catch {
 		return false;
+	}
+}
+
+/**
+ * The NAME of the guard this project requires a background delegation to carry
+ * (#620), or `null` when the project names none. The string is trimmed and is
+ * returned verbatim — including the sentinel `"none"`, which the caller folds
+ * to "off" — because the sentinel's meaning is the resolver's, not the
+ * reader's (one reader, one job).
+ *
+ * Fail-open like `readProcessChecks`: no cwd, no manifest, unreadable manifest,
+ * malformed JSON, a non-object section, or a non-string/blank field all read as
+ * `null` — a project's packaging mistake must never reject a dispatch.
+ *
+ * A name is NOT a path: `background-guard.ts` validates it as one component and
+ * resolves it under the project root, so this reader has no traversal surface
+ * to get wrong.
+ */
+export function readBackgroundGuard(cwd: string | undefined): string | null {
+	if (cwd === undefined || cwd === "") return null;
+	try {
+		const manifest = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as {
+			"brl-subagent"?: { backgroundGuard?: unknown };
+		};
+		const named = manifest?.["brl-subagent"]?.backgroundGuard;
+		if (typeof named !== "string") return null;
+		const trimmed = named.trim();
+		return trimmed === "" ? null : trimmed;
+	} catch {
+		return null;
 	}
 }
 

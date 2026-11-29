@@ -14,9 +14,15 @@
  *
  * DURABLE vs SCRATCH (#617, brief `worktree-guard-durability`). A checkout tree is DURABLE
  * when a write there is a lasting change to the project, and SCRATCH when it is the
- * throwaway place rule #5 sends you. Durability is SCOPED to the session's repository
- * (Q12 = A): identity is only ever evaluated for trees of the ONE repository the session's cwd
- * resolves to, because the clauses below are also true of repositories that are not ours.
+ * throwaway place rule #5 sends you. Durability is SCOPED to ONE repository (#620, ADR 0029):
+ * the PROTECTED repository, resolved once at load from this module's own location — the
+ * conductor's repository, which a background delegation passes in explicitly because the
+ * child's `ctx.cwd` is model-chosen (#620 F1/F2: a child in a linked worktree wrote the
+ * cockpit's `src/` by absolute path, and a child pointed at an unrelated project wrote this
+ * repository's `src/`). The session's own repository is NOT the subject: the rule belongs to
+ * THIS repository, so applying it to a foreign checkout would be the over-reach #620 Q12
+ * rejected. Identity is therefore only ever evaluated for trees of the protected repository,
+ * because the clauses below are also true of repositories that are not ours.
  *
  * Identity is resolved PER TREE, walking up from the target for `.git`, with no subprocess:
  *   a. `.git` is a DIRECTORY → the main worktree of the session's repository → durable;
@@ -34,20 +40,19 @@
  * our business: a temp `git init` inside a scratch worktree is a main worktree (a), and an
  * unrelated repository whose default branch is `main` answers (b) — so the guard would refuse a
  * fixture repo or a foreign checkout, the same false-positive class #617 removes. "Durable"
- * means a lasting change to THIS project, so it needs THIS project's identity: the SESSION's
- * repository is resolved once per classification — walk up from the session's cwd for `.git`; a
- * directory is the common gitdir, a `gitdir:` file is resolved (relative to the tree) and then
- * `<gitdir>/commondir` (relative to the gitdir) names the common dir, else the gitdir itself;
- * both sides canonicalized with `realpath`. A tree is durable iff its common gitdir is the
- * session's AND clause a, b or c holds. A session whose own repository cannot be resolved (no
- * `.git` above cwd, unreadable metadata) is BLIND, so it fails closed with its own message
- * (Q2/Q12) — never a silent allow.
+ * means a lasting change to THIS project, so it needs THIS project's identity: the PROTECTED
+ * repository is resolved ONCE, at load, from the guard's own module location (`import.meta.url`
+ * → walk up for `.git` → read the common gitdir through the helpers below), falling back to
+ * `process.cwd()` only when the module URL is unusable — never from `ctx.cwd`, which is the
+ * model's to choose. Both sides are canonicalized with `realpath`. A tree is durable iff its
+ * common gitdir is the protected repository's AND clause a, b or c holds. An unresolvable
+ * protected repository makes the guard BLIND, so it fails closed with its own message (Q2/Q12)
  *
  * A target is protected iff ANY tree above its REAL path is durable IN THAT SCOPE — so the
  * cockpit's `src/` stays refused from a linked-worktree session (the structural clause, in
  * scope), our real main worktree stays refused from a worktree, and a `.git` planted inside the
  * cockpit cannot launder it (Q5). A foreign repository elsewhere, or nested in a scratch
- * worktree, is durable only through a durable ancestor of the SESSION's repository — which is
+ * worktree, is durable only through a durable ancestor of the PROTECTED repository — which is
  * none, so it is allowed. Symlinks are resolved to the path that actually gets written (F5),
  * and metadata that cannot be read or parsed fails CLOSED with its own message, so "the guard is
  * blind" never reads as "you broke a rule" (Q2). No repository above the PATH → not protected
@@ -55,21 +60,27 @@
  * trees nest (F6).
  *
  * Whitelist (deliberate, per #83 design): .development/, README.md, package.json,
- * package-lock.json, .pi/ (so the guard can't block its own updates or the sync-extension
- * ritual), .github/, templates/, sync-extension.sh — evaluated on the DURABLE tree's
- * repo-relative path (Q7: the surface did not widen).
+ * package-lock.json, .pi/ (so the guard can't block the sync-extension ritual), .github/,
+ * templates/, sync-extension.sh — evaluated on the DURABLE tree's repo-relative path (Q7: the
+ * surface did not widen). ONE narrowing (#620 Q16): `.pi/extensions/**` is PROTECTED even though
+ * `.pi/` is whitelisted — a guard cannot enforce a rule that lets the agent rewrite the guard
+ * itself (F14).
  *
  * COVERAGE BOUNDARY: `bash` is checked for package-manager installs only (#106/#215); a
  * src/ write smuggled through a shell is not inspected, and a shell parser would be a new
- * false-positive surface (Q11). This is a tripwire for the habitual path, not a sandbox.
+ * false-positive surface (Q11). This is a tripwire for the habitual path, not a sandbox — the
+ * registration-time handler check in `src/background-guard.ts` verifies the tripwire is ARMED,
+ * it does not turn it into one.
  */
 
 import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
+import { fileURLToPath } from "url";
 
 // Repo root = the directory containing this extension's parent chain.
 // Extension runs with cwd = the project root when auto-discovered. Used by the install
-// heuristic's advice only — the classifier below resolves per target (issue #617).
+// heuristic's advice only — the classifier below resolves the protected repository from THIS
+// MODULE'S OWN LOCATION (#620), never from a cwd.
 const REPO_ROOT = process.cwd();
 const WORKTREE_ROOT = resolve(REPO_ROOT, ".."); // sibling worktrees the install scan looks at
 
@@ -137,6 +148,13 @@ const WHITELIST_PREFIXES = [
 	"sync-extension.sh",
 ];
 const PROTECTED_DIRS = ["src/", "presets/"];
+/**
+ * Protected even though an enclosing prefix is whitelisted (#620 Q16): the guard's own source
+ * lives under `.pi/`, so leaving `.pi/extensions/` writable would let a model edit the rule it is
+ * being judged by (F14). A hash pin in `package.json` would live in the same model-writable file
+ * and therefore mean nothing; narrowing the surface is the only honest version.
+ */
+const PROTECTED_INSIDE_WHITELIST = [".pi/extensions/"];
 
 /** Checkout basenames that are durable wherever they sit — the cockpit survives detach and a branch switch (F4). */
 export const DURABLE_CHECKOUT_NAMES = ["brl-subagent", "brl-subagent-dev"];
@@ -302,35 +320,69 @@ function walkStart(realPath: string): string {
 }
 
 function ruleViolation(target: string): string {
-	return `worktree-guard: ${target} is under src/ or presets/ and must only be changed through a worktree (rule #5). Create a worktree: git worktree add -b fix/... ../brl-subagent-<branch> dev, then work there.`;
+	return `worktree-guard: ${target} is under src/, presets/ or .pi/extensions/ of a durable checkout and must only be changed through a worktree (rule #5). Create a worktree: git worktree add -b fix/... ../brl-subagent-<branch> dev, then work there.`;
 }
 
 /** The classifier's answer: refusal and its message travel together, so no caller invents one from `null`. */
 type Verdict = { protected: false } | { protected: true; message: string };
 
 /**
- * The SESSION's repository: the common gitdir of the nearest checkout at or above the session's cwd.
- * Resolved once per classification, and the scope every durability clause is read in (Q12) — a tree
- * elsewhere answering clause a, b or c is somebody else's checkout, not ours. A session with no
- * repository above its cwd, or with metadata that cannot be read, is unresolvable, and the caller
- * fails CLOSED on that (Q2): "the guard cannot tell" must never read as "allowed".
+ * The directory this module was loaded from, or `null` when the module URL is unusable (a
+ * bundler that strips `import.meta`, a non-`file:` URL). The ONLY use is locating the protected
+ * repository, so the caller's fallback is `process.cwd()`.
  */
-function sessionCommonGitDir(cwd: string): { dir: string | null; error: string | null } {
-	const sessionRoots = findTreeRoots(cwd);
-	if (sessionRoots.length === 0) {
-		return { dir: null, error: `no repository above the session directory ${cwd}` };
+function moduleDirectory(): string | null {
+	try {
+		const url = import.meta.url;
+		if (typeof url !== "string" || !url.startsWith("file:")) return null;
+		return dirname(fileURLToPath(url));
+	} catch {
+		return null;
 	}
-	const session = resolveTreeIdentity(sessionRoots[0]);
-	if (session.error !== null) return { dir: null, error: session.error };
-	if (session.commonGitDir === null) {
-		return { dir: null, error: `the session's repository at ${sessionRoots[0]} has no common gitdir` };
-	}
-	return { dir: session.commonGitDir, error: null };
 }
 
-/** A tree is durable FOR THIS SESSION iff it is the same repository and carries clause a, b or c (Q12). */
-function isDurableForSession(tree: TreeIdentity, sessionCommon: string): boolean {
-	return tree.clause !== null && tree.commonGitDir === sessionCommon;
+/**
+ * The PROTECTED repository: the common gitdir of the checkout this module lives in, plus that
+ * checkout's root (used only to name it in the reminder).
+ *
+ * Resolved ONCE, at load, from the guard's own location — never from `ctx.cwd`, which belongs to
+ * the session the guard is judging (#620: a background child's cwd is model-chosen, so a scope
+ * derived from it is a scope the model chooses). The common gitdir, not the root, is the
+ * identity: every worktree of one repository answers the same value, so a guard loaded from a
+ * linked worktree still protects the repository.
+ *
+ * `null` when the module URL is unusable AND `process.cwd()` resolves to no repository, or when
+ * the metadata cannot be read: the classifier then fails closed on every target (Q2).
+ */
+function resolveProtectedRepo(): { root: string; commonGitDir: string } | null {
+	const from = moduleDirectory() ?? process.cwd();
+	const root = findTreeRoots(from)[0];
+	if (root === undefined) return null;
+	const tree = resolveTreeIdentity(root);
+	if (tree.error !== null || tree.commonGitDir === null) return null;
+	return { root, commonGitDir: tree.commonGitDir };
+}
+
+/** The repository this guard protects — see `resolveProtectedRepo`. Exported so tests pin the resolution. */
+export const PROTECTED_REPO = resolveProtectedRepo();
+
+/**
+ * The common gitdir of the repository a directory belongs to, or the reason it cannot be read.
+ * Used for ONE comparison — whether the reminder's "THIS repository" is the protected one — so it
+ * is not a scope: it decides wording, never enforcement (Q18).
+ */
+function repositoryCommonGitDir(cwd: string): { dir: string | null; error: string | null } {
+	const roots = findTreeRoots(cwd);
+	if (roots.length === 0) return { dir: null, error: `no repository above ${cwd}` };
+	const tree = resolveTreeIdentity(roots[0]);
+	if (tree.error !== null) return { dir: null, error: tree.error };
+	if (tree.commonGitDir === null) return { dir: null, error: `the repository at ${roots[0]} has no common gitdir` };
+	return { dir: tree.commonGitDir, error: null };
+}
+
+/** A tree is durable IN THE PROTECTED SCOPE iff it is that repository and carries clause a, b or c. */
+function isDurableInScope(tree: TreeIdentity, protectedCommon: string): boolean {
+	return tree.clause !== null && tree.commonGitDir === protectedCommon;
 }
 
 /** Fail-closed refusal: the guard could not evaluate rule #5, which is not the same as a violation (Q2). */
@@ -342,16 +394,17 @@ function unclassifiable(target: string, reason: string): Verdict {
 }
 
 /**
- * Classify one write target. `cwd` is the SESSION's directory: a relative target means
- * relative to the session, not to the extension's own checkout (#617's whole failure), and the
- * session's repository is the scope durability is judged in (Q12).
+ * Classify one write target against the PROTECTED repository. TWO INPUTS, ONE PREDICATE (#620):
+ * `sessionCwd` only anchors a RELATIVE target (relative to the session, not to this extension's
+ * checkout — #617's whole failure); `protectedRepo` is the conductor's common gitdir and is the
+ * ONLY scope durability is judged in. A session whose own repository differs — or does not exist
+ * — cannot move the subject: the protected repository is the subject, always.
  */
-function classifyTarget(target: string, cwd: string): Verdict {
-	const real = realTargetPath(isAbsolute(target) ? resolve(target) : resolve(cwd, target));
-	// The scope comes FIRST: without the session's repository, nothing below can be called durable.
-	const session = sessionCommonGitDir(cwd);
-	if (session.dir === null) {
-		return unclassifiable(target, session.error ?? `cannot resolve the session's repository from ${cwd}`);
+export function classifyTarget(target: string, sessionCwd: string, protectedRepo: string | null): Verdict {
+	const real = realTargetPath(isAbsolute(target) ? resolve(target) : resolve(sessionCwd, target));
+	// The scope comes FIRST: without the protected repository, nothing below can be called durable.
+	if (protectedRepo === null) {
+		return unclassifiable(target, "the protected repository could not be resolved from the guard's own location");
 	}
 	let unclassifiableReason: string | null = null;
 	for (const root of findTreeRoots(walkStart(real))) {
@@ -360,12 +413,16 @@ function classifyTarget(target: string, cwd: string): Verdict {
 			unclassifiableReason = tree.error;
 			continue;
 		}
-		if (!isDurableForSession(tree, session.dir)) continue;
+		if (!isDurableInScope(tree, protectedRepo)) continue;
 		// The whitelist is written in repo-relative terms, so it is read against the DURABLE
 		// tree this target sits in — never against the absolute path (rule #9: a raw absolute
 		// path would miss `.pi/` and then the `/presets/` substring test would wrongly catch
 		// `.pi/brl-subagent/presets/…`).
 		const rel = relative(root, real).split(sep).join("/");
+		// #620 Q16: the narrowing is evaluated BEFORE the whitelist, or `.pi/` would swallow it.
+		if (PROTECTED_INSIDE_WHITELIST.some((p) => rel.startsWith(p))) {
+			return { protected: true, message: ruleViolation(target) };
+		}
 		if (WHITELIST_PREFIXES.some((w) => rel.startsWith(w))) continue;
 		if (PROTECTED_DIRS.some((d) => rel.startsWith(d) || rel.includes("/" + d))) {
 			return { protected: true, message: ruleViolation(target) };
@@ -376,12 +433,20 @@ function classifyTarget(target: string, cwd: string): Verdict {
 }
 
 /**
- * True when a write/edit to `target` must be refused. Exported as the predicate the matrix
- * asks directly; the hook refuses on `true`. Defaults to the extension's own cwd, which is
- * the session cwd for an auto-discovered extension (the hook passes `ctx.cwd`).
+ * True when a write/edit to `target` must be refused. Exported as the predicate the matrix asks
+ * directly; the hook refuses on `true`.
+ *
+ * Both inputs are injectable so the matrix can hold one fixed and vary the other — the property
+ * #620 exists to prove (a child's cwd cannot move the protected subject). Defaults: the
+ * module-resolved protected repository and `process.cwd()`.
  */
-export function isPathProtected(target: string, cwd: string = process.cwd()): boolean {
-	return classifyTarget(target, cwd).protected;
+export function isPathProtected(
+	target: string,
+	options: { sessionCwd?: string; protectedRepo?: string | null } = {},
+): boolean {
+	const sessionCwd = options.sessionCwd ?? process.cwd();
+	const protectedRepo = options.protectedRepo === undefined ? (PROTECTED_REPO?.commonGitDir ?? null) : options.protectedRepo;
+	return classifyTarget(target, sessionCwd, protectedRepo).protected;
 }
 
 function extractTargets(toolName: string, input: Record<string, unknown>): string[] {
@@ -404,6 +469,9 @@ function extractTargets(toolName: string, input: Record<string, unknown>): strin
 export default function initWorktreeGuard(pi: {
 	on: (event: string, handler: (event: any, ctx: any) => unknown) => void;
 }) {
+	// The factory RAN, so the guard is live in this process: record it before wiring anything, so
+	// the conductor's start-up warning can tell "loaded" from "silently absent" (#620 Q14).
+	recordLoadedGuard();
 	pi.on("tool_call", async (event: any, ctx: any) => {
 		if (!event || typeof event.toolName !== "string") return;
 		// The session's directory, not this extension's: a relative target is relative to
@@ -441,23 +509,73 @@ export default function initWorktreeGuard(pi: {
 		}
 
 		for (const t of extractTargets(event.toolName, event.input ?? {})) {
-			const verdict = classifyTarget(t, sessionCwd);
+			// ONE predicate, TWO inputs (#620): the session anchors a relative target; the
+			// module-resolved protected repository is the ONLY scope. `ctx.cwd` never becomes
+			// the subject — that was the whole hole.
+			const verdict = classifyTarget(t, sessionCwd, PROTECTED_REPO?.commonGitDir ?? null);
 			if (verdict.protected) return { block: true, reason: verdict.message };
 		}
 	});
 
-	pi.on("before_agent_start", async (_event: any, _ctx: any) => {
+	pi.on("before_agent_start", async (_event: any, ctx: any) => {
 		// Reminder only — the tool_call block is the enforcement. The shape is pi's documented
 		// message OBJECT (docs/extensions.md), not a bare string: a string is accepted and then
 		// silently dropped (customType/content undefined → an empty custom entry, #621).
 		// display: false — the text targets the model, not the human (docs/message-types.md).
+		//
+		// #620 Q18: "THIS repository" is only true when the session's repository IS the
+		// protected one. A child pointed at a foreign checkout gets the same sentence plus one
+		// naming the protected root, because an unqualified "THIS" would misstate the subject.
+		const sessionCwd = typeof ctx?.cwd === "string" && ctx.cwd !== "" ? ctx.cwd : process.cwd();
+		const sameRepository =
+			PROTECTED_REPO !== null && repositoryCommonGitDir(sessionCwd).dir === PROTECTED_REPO.commonGitDir;
 		return {
 			message: {
 				customType: "worktree-guard",
-				content:
-					"[worktree-guard] Remember: ALL changes to src/ or presets/ go through a SCRATCH worktree — a linked worktree on a branch that is not main/dev (git worktree add -b fix/... <path> dev). DURABLE checkouts of THIS repository are refused: its main worktree, any of its checkouts on main or dev, and any of its checkouts named brl-subagent or brl-subagent-dev. Whitelisted in a durable checkout: .development/, README.md, package.json, package-lock.json, .pi/, .github/, templates/, sync-extension.sh.",
+				content: sameRepository ? REMINDER : `${REMINDER}${foreignReminder(PROTECTED_REPO)}`,
 				display: false,
 			},
 		};
 	});
+}
+
+/**
+ * The reminder's existing sentence, byte-identical for a same-repository session (#620 F7): the
+ * sentence is the contract #621 pinned, so it is a constant the matrix compares against rather
+ * than a template that could drift by a character.
+ */
+export const REMINDER =
+	"[worktree-guard] Remember: ALL changes to src/ or presets/ go through a SCRATCH worktree — a linked worktree on a branch that is not main/dev (git worktree add -b fix/... <path> dev). DURABLE checkouts of THIS repository are refused: its main worktree, any of its checkouts on main or dev, and any of its checkouts named brl-subagent or brl-subagent-dev. Whitelisted in a durable checkout: .development/, README.md, package.json, package-lock.json, .pi/, .github/, templates/, sync-extension.sh.";
+
+/**
+ * The one sentence a FOREIGN session adds (#620 Q18): it keeps the policy sentence above and
+ * names the protected root, so "THIS repository" in it is never read as the model's own.
+ */
+export function foreignReminder(protectedRepo: { root: string; commonGitDir: string } | null): string {
+	if (protectedRepo === null) {
+		return " This session's own repository is not the protected repository, and the protected repository could not be resolved from the guard's own location — writes are judged fail-closed.";
+	}
+	return ` This session's own repository is NOT the protected repository: the policy above belongs to ${protectedRepo.root} (git dir ${protectedRepo.commonGitDir}), and the durable checkouts of THAT repository are refused from this session too.`;
+}
+
+// The loaded-guard marker (#620 Q14): a process-level Set of guard directory basenames, the ONE
+// channel from a loaded extension back to the conductor's start-up warning. The conductor side
+// reads the same key in src/background-guard.ts — the literal is the contract between a shipped
+// module and non-shipped process tooling, so it is documented on both sides rather than imported
+// across that boundary.
+const LOADED_GUARDS_SYMBOL = Symbol.for("brl-subagent.loaded-guards");
+
+/** Register this guard as loaded. A marker failure must never take the guard down (sensor, not fault). */
+function recordLoadedGuard(): void {
+	const dir = moduleDirectory();
+	if (dir === null) return;
+	try {
+		const global = globalThis as Record<symbol, unknown>;
+		const existing = global[LOADED_GUARDS_SYMBOL];
+		const marker = existing instanceof Set ? (existing as Set<string>) : new Set<string>();
+		marker.add(basename(dir));
+		global[LOADED_GUARDS_SYMBOL] = marker;
+	} catch {
+		/* the marker is a warning channel, never a hard dependency */
+	}
 }
