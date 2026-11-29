@@ -1,45 +1,50 @@
 /**
- * The worktree-guard's classification matrix (issue #617, brief `worktree-guard-durability`).
+ * The worktree-guard's classification matrix (issue #617, brief `worktree-guard-durability`;
+ * re-subjected to the PROTECTED repository by issue #620, brief `background-guard`).
  *
- * WHY THIS FILE EXISTS. The guard decides whether a `write`/`edit` may touch `src/` or `presets/`, and it
- * decided it from `process.cwd()` — so a session whose cwd is its own linked worktree refused every
- * sanctioned `src/` write (rule #5 blocked the one place that obeys rule #5), while the same session could
- * still write the COCKPIT's `src/` by absolute path. Nothing ran this predicate in CI: the old
- * `guard.test.cjs` held the install-heuristic checks and was wired to nothing (brief F10). This suite is
- * that file's port plus ONE CASE PER FALSIFIER F1–F12 of the brief, so a classifier regression fails here
- * instead of surfacing as friction inside a dispatch.
+ * WHY THIS FILE EXISTS. The guard decides whether a `write`/`edit` may touch `src/` or
+ * `presets/`, and it decided it from `process.cwd()` — so a session whose cwd is its own linked
+ * worktree refused every sanctioned `src/` write (rule #5 blocked the one place that obeys rule
+ * #5), while the same session could still write the COCKPIT's `src/` by absolute path.
  *
- * SCOPED DURABILITY (Q12 = A, post-grill 2026-11-28). Identity clauses are evaluated only for trees of the
- * SESSION's repository — the one whose common gitdir the session's cwd resolves to. A foreign repository
- * (a temp `git init`, a contributor's unrelated clone) is durable only through a durable ANCESTOR in that
- * same scope, so the rows below that hold a foreign repo are written twice: once from this repository's
- * session (allowed) and once from the foreign repo's own session (its own structural clause).
+ * WHAT #620 CHANGED ABOUT THE SUBJECT. The scope used to be "the repository of the session's
+ * cwd". A background delegation has no such anchor — its `ctx.cwd` is model-chosen — so a child
+ * pointed at a worktree wrote the cockpit's `src/`, and a child pointed at an unrelated project
+ * wrote this repository's `src/`. The subject is now the CONDUCTOR's repository, resolved once
+ * from the guard's own module location and handed to the predicate as `protectedRepo`. A
+ * session's own repository no longer decides anything; it only anchors a RELATIVE target.
  *
- * WHAT A ROW CLAIMS: that the guard's `tool_call` handler, given this session cwd and this target, blocks
- * or does not block — the refusal REASON is asserted only where the brief distinguishes two of them
- * (F11's `could not classify …` must never read as a rule violation). The handler is the real one:
- * `initWorktreeGuard` runs with a fake `pi` that captures what it registered, so the rows exercise the
- * shipped wiring, not a re-implementation.
+ * HOW A ROW READS. `attempt(target, sessionCwd, protectedRepo)` — the three inputs the predicate
+ * takes, one cell of the matrix. `PROTECTED` is the fixture project's common gitdir, so rows and
+ * their intent are unchanged wherever the old subject coincided with the new one. The rows that
+ * used to claim "this FOREIGN repo is durable in its own session" now say what they always
+ * meant: when the protected repository IS that repo, its structural clause still refuses —
+ * witnessed by passing that repo's common gitdir as the scope. From `PROTECTED`, the same tree is
+ * somebody else's checkout and is allowed.
  *
- * WHY REAL REPOSITORIES. The classifier reads `.git` and `HEAD` (no subprocess) and its answer depends on
- * the layout: a main worktree's `.git` is a directory, a linked worktree's is a `gitdir:` file — absolute
- * or relative — with `commondir`, and a detached HEAD is a bare sha. Faking those in memory would test the
- * fake. Each layout is therefore a real `git init` / `git worktree add` fixture, built once in `beforeAll`
- * under one `mkdtemp` directory.
+ * WHY REAL REPOSITORIES. The classifier reads `.git` and `HEAD` (no subprocess) and its answer
+ * depends on the layout: a main worktree's `.git` is a directory, a linked worktree's is a
+ * `gitdir:` file — absolute or relative — with `commondir`, and a detached HEAD is a bare sha.
+ * Faking those in memory would test the fake. Each layout is therefore a real `git init` /
+ * `git worktree add` fixture, built once in `beforeAll` under one `mkdtemp` directory.
  *
- * HERMETICITY: the fixture base is `mkdtemp(join(tmpdir(), …))` and is removed in `afterAll`; nothing is
- * written inside the repository. Git runs with `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` at `/dev/null` and
- * an explicit identity, so a developer's git config (signing, hooks, templates) cannot change a fixture's
- * shape and no command can reach a network.
+ * HERMETICITY: the fixture base is `mkdtemp(join(tmpdir(), …))` and is removed in `afterAll`;
+ * nothing is written inside the repository. Git runs with `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM`
+ * at `/dev/null` and an explicit identity, so a developer's git config (signing, hooks, templates)
+ * cannot change a fixture's shape and no command can reach a network.
  */
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import initWorktreeGuard, {
 	DURABLE_CHECKOUT_NAMES,
+	PROTECTED_REPO,
+	REMINDER,
 	blockReason,
+	classifyTarget,
+	foreignReminder,
 	isInstallCommand,
 	isPathProtected,
 	resolveTreeIdentity,
@@ -88,9 +93,9 @@ function addWorktree(
 
 /** The fixture trees. Named once, assigned in `beforeAll`, read by the rows. */
 let base = "";
-/** A tree with no `.git` above it at all — the scratch-root answer (F10), and an unresolvable session. */
+/** A tree with no `.git` above it at all — the scratch-root answer (F10), and an unanchored session. */
 let plain = "";
-/** A FOREIGN repository (`git init` on branch `main`) outside the session's repository (Q12). */
+/** A FOREIGN repository (`git init` on branch `main`) outside the project's repository. */
 let foreignOutside = "";
 /** The project's MAIN worktree: `.git` is a directory, branch `feature/main-branch` (F7). */
 let primary = "";
@@ -117,11 +122,18 @@ let brokenGit = "";
 let missingGitdir = "";
 let unreadableGit = "";
 
+/**
+ * The PROTECTED repository for every row that is about the fixture project: its common gitdir.
+ * Resolved from the main worktree, exactly as the extension resolves its own — every worktree of
+ * the project must answer the same value, and a later test pins that.
+ */
+let PROTECTED = "";
+
 beforeAll(() => {
 	base = mkdtempSync(join(tmpdir(), "guard-617-"));
 	plain = join(base, "plain");
 	mkdirSync(join(plain, "no-repo", "src"), { recursive: true });
-	// Q12: a repository that is not ours, on the branch an unscoped branch clause would call durable.
+	// A repository that is not the project, on the branch an unscoped branch clause would call durable.
 	foreignOutside = join(base, "foreign", "git-init-main");
 	initRepo(foreignOutside, "main");
 
@@ -188,6 +200,9 @@ beforeAll(() => {
 	symlinkSync(join(cockpit, ".pi", "tool.ts"), join(cockpit, "alias.ts"));
 	symlinkSync(join(scratch, "missing.ts"), join(cockpit, "src", "dangling.ts"));
 	symlinkSync(join(cockpit, "src", "missing.ts"), join(scratch, "dangling.ts"));
+
+	PROTECTED = resolveTreeIdentity(primary).commonGitDir ?? "";
+	if (PROTECTED === "") throw new Error("the fixture project has no common gitdir");
 });
 
 afterAll(() => {
@@ -204,31 +219,34 @@ initWorktreeGuard({
 
 type Decision = { block: boolean; reason: string };
 
-/** Drive the shipped `tool_call` handler as a `write` of `target` in a session whose cwd is `sessionCwd`. */
-async function attempt(target: string, sessionCwd: string): Promise<Decision> {
-	const handler = handlers.get("tool_call");
-	if (handler === undefined) throw new Error("the extension registered no tool_call handler");
-	const result = (await handler({ toolName: "write", input: { path: target } }, { cwd: sessionCwd })) as
-		| { block?: boolean; reason?: string }
-		| undefined;
-	if (result?.block === true) return { block: true, reason: String(result.reason ?? "") };
-	return { block: false, reason: "" };
+/**
+ * One cell of the matrix: classify `target` for a session at `sessionCwd` in the scope
+ * `protectedRepo`. The predicate is called DIRECTLY — it is the subject these rows are about —
+ * while the shipped `tool_call` handler is exercised separately below, so a handler that stops
+ * calling the predicate cannot pass as a matrix row.
+ */
+function attempt(target: string, sessionCwd: string, protectedRepo: string | null = PROTECTED): Decision {
+	const verdict = classifyTarget(target, sessionCwd, protectedRepo);
+	return verdict.protected ? { block: true, reason: verdict.message } : { block: false, reason: "" };
 }
 
-async function expectAllowed(target: string, sessionCwd: string): Promise<void> {
-	const decision = await attempt(target, sessionCwd);
-	expect(decision.block, `expected ALLOWED: ${target} (cwd ${sessionCwd}) got: ${decision.reason}`).toBe(false);
+function expectAllowed(target: string, sessionCwd: string, protectedRepo: string | null = PROTECTED): void {
+	const decision = attempt(target, sessionCwd, protectedRepo);
+	expect(
+		decision.block,
+		`expected ALLOWED: ${target} (cwd ${sessionCwd}, scope ${protectedRepo}) got: ${decision.reason}`,
+	).toBe(false);
 }
 
-async function expectRefused(target: string, sessionCwd: string): Promise<void> {
-	const decision = await attempt(target, sessionCwd);
-	expect(decision.block, `expected REFUSED: ${target} (cwd ${sessionCwd})`).toBe(true);
+function expectRefused(target: string, sessionCwd: string, protectedRepo: string | null = PROTECTED): void {
+	const decision = attempt(target, sessionCwd, protectedRepo);
+	expect(decision.block, `expected REFUSED: ${target} (cwd ${sessionCwd}, scope ${protectedRepo})`).toBe(true);
 	expect(decision.reason).toContain("must only be changed through a worktree");
 }
 
 /** F11's message must be distinguishable from a rule violation, or "the guard is blind" reads as "you broke a rule". */
-async function expectUnclassified(target: string, sessionCwd: string): Promise<void> {
-	const decision = await attempt(target, sessionCwd);
+function expectUnclassified(target: string, sessionCwd: string, protectedRepo: string | null = PROTECTED): void {
+	const decision = attempt(target, sessionCwd, protectedRepo);
 	expect(decision.block, `an unclassifiable target must fail closed: ${target}`).toBe(true);
 	expect(decision.reason).toMatch(/could not classify/);
 	expect(decision.reason).toContain(target);
@@ -258,139 +276,233 @@ describe("the extension module (the old jiti load check, reproduced by a direct 
 		expect(custom.display).toBe(false);
 		expect(content).not.toContain("../brl-subagent-<branch>");
 	});
+
+	// The marker's refcount pin lives in src/__tests__/background-guard.test.ts, the suite
+	// that owns the conductor side of that contract.
+});
+
+describe("#620 — the module resolves its OWN protected repository, never the session's", () => {
+	it("PROTECTED_REPO is a real checkout of this repository, resolved from the module location", () => {
+		expect(PROTECTED_REPO).not.toBeNull();
+		const own = PROTECTED_REPO as { root: string; commonGitDir: string };
+		// The module lives in `<repo>/.pi/extensions/worktree-guard/index.ts`, so the walk finds a
+		// checkout whose root contains it and whose identity is that checkout's repository.
+		expect(resolve(own.root)).toBe(own.root);
+		expect(own.commonGitDir).toMatch(/\.git$/);
+		expect(resolveTreeIdentity(own.root).commonGitDir).toBe(own.commonGitDir);
+	});
+
+	it("the shipped handler refuses a durable checkout's src/ from a session cwd that is NOT ours (F2)", async () => {
+		const handler = handlers.get("tool_call");
+		expect(handler).toBeDefined();
+		// The durable checkout of the protected repository: the tree whose `.git` IS the common
+		// gitdir (clause a). This test's own checkout is a linked worktree on a feature branch, so
+		// its own src/ is legitimately writable — F1 of the foreground path — and proves nothing.
+		const durable = dirname((PROTECTED_REPO as { commonGitDir: string }).commonGitDir);
+		// `ctx.cwd` here is an unrelated directory: under the session-scoped rule this write was
+		// allowed, which is falsifier 2 of the brief.
+		const result = (await handler?.(
+			{ toolName: "write", input: { path: join(durable, "src", "tui.ts") } },
+			{ cwd: plain },
+		)) as { block?: boolean; reason?: string } | undefined;
+		expect(result?.block).toBe(true);
+		expect(result?.reason).toContain("must only be changed through a worktree");
+	});
+
+	it("a child cwd in an unrelated directory cannot change the protected subject", async () => {
+		const handler = handlers.get("tool_call");
+		const target = join(cockpit, "src", "tui.ts");
+		const fromPlain = (await handler?.({ toolName: "write", input: { path: target } }, { cwd: plain })) as
+			| { block?: boolean }
+			| undefined;
+		const fromScratch = (await handler?.({ toolName: "write", input: { path: target } }, { cwd: scratch })) as
+			| { block?: boolean }
+			| undefined;
+		// The fixture cockpit is not THIS repository's, so both are allowed — the point of the row
+		// is that the two answers are the same, i.e. the cwd contributed nothing.
+		expect(fromPlain?.block ?? false).toBe(fromScratch?.block ?? false);
+	});
 });
 
 describe("F1/F2 — a scratch worktree may change its own protected surface", () => {
-	it("F1/F2: relative src/, relative presets/ and the worktree's absolute src/ are all allowed", async () => {
-		await expectAllowed("src/tui.ts", scratch);
-		await expectAllowed("presets/dev-agent.md", scratch);
-		await expectAllowed(join(scratch, "src", "tui.ts"), scratch);
+	it("F1/F2: relative src/, relative presets/ and the worktree's absolute src/ are all allowed", () => {
+		expectAllowed("src/tui.ts", scratch);
+		expectAllowed("presets/dev-agent.md", scratch);
+		expectAllowed(join(scratch, "src", "tui.ts"), scratch);
 	});
 });
 
 describe("F3/F4 — the cockpit's src/ is refused from a worktree session", () => {
-	it("F3/F4: an absolute cockpit src/ path and ../brl-subagent-dev/src/… are refused", async () => {
-		await expectRefused(join(cockpit, "src", "tui.ts"), scratch);
-		await expectRefused("../brl-subagent-dev/src/tui.ts", scratch);
+	it("F3/F4: an absolute cockpit src/ path and ../brl-subagent-dev/src/… are refused", () => {
+		expectRefused(join(cockpit, "src", "tui.ts"), scratch);
+		expectRefused("../brl-subagent-dev/src/tui.ts", scratch);
 	});
 });
 
 describe("F5 — a durable checkout may not change its own protected surface, and keeps its whitelist", () => {
-	it("F5: the cockpit refuses its own src/ and presets/, and allows .pi/ and .development/", async () => {
-		await expectRefused("src/tui.ts", cockpit);
-		await expectRefused(join(cockpit, "src", "tui.ts"), cockpit);
-		await expectRefused("presets/dev-agent.md", cockpit);
-		await expectAllowed(".pi/extensions/worktree-guard/index.ts", cockpit);
-		await expectAllowed(".development/handoff/state.md", cockpit);
+	it("F5: the cockpit refuses its own src/ and presets/, and allows .development/ and .pi/skills/", () => {
+		expectRefused("src/tui.ts", cockpit);
+		expectRefused(join(cockpit, "src", "tui.ts"), cockpit);
+		expectRefused("presets/dev-agent.md", cockpit);
+		expectAllowed(".development/handoff/state.md", cockpit);
+		// #620 Q16: `.pi/` is still whitelisted EXCEPT the guard's own directory.
+		expectAllowed(".pi/skills/worktree/SKILL.md", cockpit);
+	});
+
+	it("#620 Q16: `.pi/extensions/**` is protected — the guard cannot let the agent rewrite the guard", () => {
+		expectRefused(".pi/extensions/worktree-guard/index.ts", cockpit);
+		expectRefused(join(cockpit, ".pi", "extensions", "worktree-guard", "index.ts"), cockpit);
+		expectRefused(".pi/extensions/some-other-guard/index.ts", cockpit);
+		// The narrowing is one directory, not `.pi/`: a vendor tree under `.pi/` stays allowed.
+		expectAllowed(".pi/vendor/extensions/notes.ts", cockpit);
 	});
 });
 
-describe("F6 — the name clause survives a detached or switched cockpit", () => {
-	it("F6: a detached cockpit, a cockpit switched to feature/x, and a cockpit on dev under another name are refused", async () => {
-		await expectRefused("src/tui.ts", detachedCockpit);
-		await expectRefused(join(detachedCockpit, "src", "tui.ts"), detachedCockpit);
-		await expectRefused("src/tui.ts", switchedCockpit);
-		await expectRefused("src/tui.ts", otherNameOnDev);
+describe("F6 — the name clause survives a detached or switched cockpit, in ITS OWN scope", () => {
+	it("F6: a detached cockpit, a cockpit switched to feature/x, and a cockpit on dev under another name are refused in their own repository", () => {
+		for (const tree of [detachedCockpit, switchedCockpit, otherNameOnDev]) {
+			expectRefused("src/tui.ts", tree, resolveTreeIdentity(tree).commonGitDir as string);
+		}
+	});
+
+	it("#620: from the project's scope those trees are somebody else's checkout — allowed", () => {
+		for (const tree of [detachedCockpit, switchedCockpit, otherNameOnDev]) {
+			expectAllowed(join(tree, "src", "tui.ts"), scratch);
+		}
 	});
 });
 
 describe("F7 — the structural clause: a main worktree is durable on any branch", () => {
-	it("F7: the main worktree's src/ is refused, absolutely and relatively", async () => {
-		await expectRefused("src/tui.ts", primary);
-		await expectRefused(join(primary, "src", "tui.ts"), primary);
+	it("F7: the main worktree's src/ is refused, absolutely and relatively", () => {
+		expectRefused("src/tui.ts", primary);
+		expectRefused(join(primary, "src", "tui.ts"), primary);
 	});
 
-	it("F7: the linked worktree on main is durable through the branch, read from a RELATIVE gitdir", async () => {
+	it("F7: the linked worktree on main is durable through the branch, read from a RELATIVE gitdir", () => {
 		expect(readFileSync(join(relativeGitdir, ".git"), "utf8")).toMatch(/^gitdir: [^/]/);
-		await expectRefused("src/tui.ts", relativeGitdir);
+		expectRefused("src/tui.ts", relativeGitdir);
 	});
 });
 
 describe("F8 — the decision follows the bytes that get written", () => {
-	it("F8: symlinks resolve (leaf and directory), a whitelisted alias is allowed, and a dangling leaf keeps its own location", async () => {
-		await expectRefused("leaf.ts", scratch);
-		await expectRefused(join(scratch, "leaf.ts"), scratch);
-		await expectRefused("linkdir/tui.ts", scratch);
-		await expectAllowed("alias.ts", cockpit);
-		await expectRefused(join(cockpit, "src", "dangling.ts"), cockpit);
-		await expectAllowed(join(scratch, "dangling.ts"), scratch);
+	it("F8: symlinks resolve (leaf and directory), a whitelisted alias is allowed, and a dangling leaf keeps its own location", () => {
+		expectRefused("leaf.ts", scratch);
+		expectRefused(join(scratch, "leaf.ts"), scratch);
+		expectRefused("linkdir/tui.ts", scratch);
+		expectAllowed("alias.ts", cockpit);
+		expectRefused(join(cockpit, "src", "dangling.ts"), cockpit);
+		expectAllowed(join(scratch, "dangling.ts"), scratch);
 	});
 });
 
 describe("F9 — a nested repository cannot launder and cannot spoil", () => {
-	it("F9: a nested repo inside a scratch worktree is allowed, inside the cockpit it is refused", async () => {
-		await expectAllowed(join(nestedInScratch, "src", "fixture.ts"), scratch);
-		await expectAllowed("src/fixture.ts", nestedInScratch);
-		await expectRefused(join(nestedInCockpit, "src", "fixture.ts"), cockpit);
-		await expectRefused(join(nestedInCockpit, "src", "fixture.ts"), scratch);
+	it("F9: a nested repo inside a scratch worktree is allowed, inside the cockpit it is refused", () => {
+		expectAllowed(join(nestedInScratch, "src", "fixture.ts"), scratch);
+		expectAllowed("src/fixture.ts", nestedInScratch);
+		expectRefused(join(nestedInCockpit, "src", "fixture.ts"), cockpit);
+		expectRefused(join(nestedInCockpit, "src", "fixture.ts"), scratch);
 	});
 
-	// CHANGED MEANING (Q12 = A), recorded rather than wished away: the durable ancestor must belong to the
-	// SESSION's repository. A session whose cwd is inside the planted repo is foreign to the cockpit, so its
-	// own `src/` is allowed — the row above is the one Q5 asks for (a session in OUR repo cannot launder).
-	it("F9/Q12: a session inside the planted repo itself is foreign to the cockpit, so its src/ is allowed", async () => {
-		await expectAllowed(join(nestedInCockpit, "src", "fixture.ts"), nestedInCockpit);
+	// The planted repo belongs to another repository, so a session inside it cannot launder the
+	// cockpit either: the durable ANCESTOR (the cockpit) decides, whichever cwd the session has.
+	it("F9: a session inside the planted repo is still judged by the protected ancestor", () => {
+		expectRefused(join(nestedInCockpit, "src", "fixture.ts"), nestedInCockpit);
 	});
 
-	// CHANGED MEANING (Q12 = A): the old F9 boundary — a nested `git init` is a main worktree, so it is
-	// durable wherever it sits — WAS the unscoped structural clause, and it refused a fixture repo that a
-	// scratch worktree legitimately owns. Scoped, the `git init` is durable in its OWN session only.
-	it("F9/Q12 boundary: a nested `git init` is allowed from a scratch-worktree session, refused from its own", async () => {
-		await expectAllowed(join(plainInitInScratch, "src", "fixture.ts"), scratch);
-		await expectRefused("src/fixture.ts", plainInitInScratch);
+	// The old F9 boundary said "a nested `git init` is a main worktree, so it is durable wherever it
+	// sits". Scoped, it is durable in ITS own repository — which is the row here — and foreign
+	// elsewhere.
+	it("F9 boundary: a nested `git init` is refused in its own scope and allowed under ours", () => {
+		expectRefused("src/fixture.ts", plainInitInScratch, resolveTreeIdentity(plainInitInScratch).commonGitDir as string);
+		expectAllowed(join(plainInitInScratch, "src", "fixture.ts"), scratch);
 	});
 });
 
-describe("Q12 — durability is scoped to the SESSION's repository", () => {
-	it("Q12: a foreign repo on branch main OUTSIDE the session's repository is allowed", async () => {
-		await expectAllowed(join(foreignOutside, "src", "tui.ts"), scratch);
-		await expectAllowed(join(foreignOutside, "src", "tui.ts"), cockpit);
-		await expectAllowed(join(foreignOutside, "presets", "dev-agent.md"), scratch);
+describe("Q12/#620 — durability is scoped to the PROTECTED repository", () => {
+	it("a foreign repo on branch main OUTSIDE the protected repository is allowed", () => {
+		expectAllowed(join(foreignOutside, "src", "tui.ts"), scratch);
+		expectAllowed(join(foreignOutside, "src", "tui.ts"), cockpit);
+		expectAllowed(join(foreignOutside, "presets", "dev-agent.md"), scratch);
 	});
 
-	it("Q12: a session whose cwd IS that foreign repo refuses its own src/ — the structural clause, in scope", async () => {
-		await expectRefused("src/tui.ts", foreignOutside);
+	it("when the protected repository IS that foreign repo, its structural clause still refuses its src/", () => {
+		expectRefused("src/tui.ts", foreignOutside, resolveTreeIdentity(foreignOutside).commonGitDir as string);
 	});
 
-	it("Q12: our real main worktree is still refused from a session inside one of its linked worktrees", async () => {
-		await expectRefused(join(primary, "src", "tui.ts"), scratch);
-		await expectRefused(join(primary, "src", "tui.ts"), cockpit);
+	it("the protected repository's main worktree is still refused from a session inside one of its linked worktrees", () => {
+		expectRefused(join(primary, "src", "tui.ts"), scratch);
+		expectRefused(join(primary, "src", "tui.ts"), cockpit);
 	});
 
-	it("Q12: a session whose own repository cannot be resolved fails closed as could-not-classify", async () => {
-		await expectUnclassified("src/notes.ts", plain);
-		await expectUnclassified("src/tui.ts", unreadableGit);
+	it("an unresolvable PROTECTION SCOPE fails closed as could-not-classify, whatever the session resolves", () => {
+		expectUnclassified("src/notes.ts", plain, null);
+		expectUnclassified("src/tui.ts", scratch, null);
+		// A session with no repository of its own is no longer a blind spot: the scope is the
+		// protected repository, so the same row is an ordinary ALLOW for an out-of-tree target.
+		expectAllowed(join(plain, "src", "notes.ts"), plain);
 	});
 });
 
 describe("F10 — no repository above the target", () => {
-	// CHANGED MEANING (Q12 = A): a session with no repository above its cwd cannot be scoped at all, so the
-	// plain-cwd row moved to the Q12 block as a fail-closed case. F10 now asserts what it was about — a
-	// TARGET outside every repository is allowed, from a session that HAS one.
-	it("F10: a target in a plain directory with no .git above it is allowed", async () => {
-		await expectAllowed(join(plain, "src", "notes.ts"), scratch);
-		await expectAllowed(join(plain, "no-repo", "src", "notes.ts"), cockpit);
+	it("F10: a target outside every repository is allowed", () => {
+		expectAllowed(join(plain, "src", "notes.ts"), scratch);
+		expectAllowed(join(plain, "no-repo", "src", "notes.ts"), cockpit);
 	});
 });
 
 describe("F11 — unresolvable metadata fails closed, with its own message", () => {
-	it("F11: a .git with no gitdir: line, a gitdir: naming nothing, and an unreadable .git are all unclassifiable", async () => {
+	it("F11: a .git with no gitdir: line, a gitdir: naming nothing, and an unreadable .git are all unclassifiable", () => {
 		for (const tree of [brokenGit, missingGitdir, unreadableGit]) {
 			// As the TARGET's metadata, from a session that resolves…
-			await expectUnclassified(join(tree, "src", "tui.ts"), scratch);
-			// …and as the SESSION's own metadata (Q12: an unscopable session is blind, so it refuses).
-			await expectUnclassified("src/tui.ts", tree);
+			expectUnclassified(join(tree, "src", "tui.ts"), scratch);
+			// …and as the target of a RELATIVE path from inside it (the session anchors only the
+			// path; the unreadable metadata is still the target tree's).
+			expectUnclassified("src/tui.ts", tree);
 		}
 	});
 });
 
 describe("F12 — the whitelist is read on the durable tree's repo-relative path", () => {
-	it("F12: .pi/, .github/ and templates/ are allowed even when src/ appears below them; plain src/ is not", async () => {
-		await expectAllowed(".pi/vendor/src/preset.ts", cockpit);
-		await expectAllowed(".pi/brl-subagent/presets/dev-agent.md", cockpit);
-		await expectAllowed(".github/scripts/src/gate.ts", cockpit);
-		await expectAllowed("templates/src-note.md", cockpit);
-		await expectRefused("src/preset.ts", cockpit);
+	it("F12: .pi/, .github/ and templates/ are allowed even when src/ appears below them; plain src/ is not", () => {
+		expectAllowed(".pi/vendor/src/preset.ts", cockpit);
+		expectAllowed(".pi/brl-subagent/presets/dev-agent.md", cockpit);
+		expectAllowed(".github/scripts/src/gate.ts", cockpit);
+		expectAllowed("templates/src-note.md", cockpit);
+		expectRefused("src/preset.ts", cockpit);
+	});
+});
+
+describe("#620 F7/Q18 — the reminder composes with the protected root", () => {
+	const reminderOf = async (ctx: unknown): Promise<string> => {
+		const handler = handlers.get("before_agent_start");
+		expect(handler).toBeDefined();
+		const result = (await handler?.({}, ctx)) as { message?: { content?: string } } | undefined;
+		return String(result?.message?.content ?? "");
+	};
+
+	it("#620 F7: a same-repository session gets the EXISTING sentence, byte-identical", async () => {
+		const root = (PROTECTED_REPO as { root: string }).root;
+		const content = await reminderOf({ cwd: root });
+		expect(content).toBe(REMINDER);
+	});
+
+	it("#620 F7/Q18: a foreign session keeps that sentence AND names the protected root", async () => {
+		const root = (PROTECTED_REPO as { root: string }).root;
+		const content = await reminderOf({ cwd: scratch });
+		expect(content.startsWith(REMINDER)).toBe(true);
+		expect(content).toBe(REMINDER + foreignReminder(PROTECTED_REPO));
+		expect(content).toContain("NOT the protected repository");
+		expect(content).toContain(root);
+	});
+
+	it("#620: a session with NO repository is foreign too, and never reads as same-repository", async () => {
+		const content = await reminderOf({ cwd: plain });
+		expect(content).not.toBe(REMINDER);
+		expect(content).toContain("NOT the protected repository");
+	});
+
+	it("#620: an unresolvable protected repository says so instead of naming a scope", () => {
+		expect(foreignReminder(null)).toContain("could not be resolved");
 	});
 });
 
@@ -418,14 +530,17 @@ describe("the pure pieces the hook is built from", () => {
 		}
 	});
 
-	it("reports unreadable metadata as an error, and answers the predicate for the session cwd", () => {
+	it("reports unreadable metadata as an error, and answers the predicate for explicit inputs", () => {
 		for (const tree of [brokenGit, missingGitdir, unreadableGit]) {
 			expect(resolveTreeIdentity(tree).error, tree).not.toBeNull();
 			expect(resolveTreeIdentity(tree).clause, tree).toBeNull();
 		}
-		expect(isPathProtected("src/tui.ts", scratch)).toBe(false);
-		expect(isPathProtected(join(cockpit, "src", "tui.ts"), scratch)).toBe(true);
-		expect(isPathProtected(join(plain, "src", "notes.ts"), scratch)).toBe(false);
+		// One predicate, two inputs: the same target flips with the SCOPE alone.
+		expect(isPathProtected("src/tui.ts", { sessionCwd: cockpit, protectedRepo: PROTECTED })).toBe(true);
+		expect(isPathProtected("src/tui.ts", { sessionCwd: cockpit, protectedRepo: null })).toBe(true); // fail-closed
+		expect(isPathProtected(join(cockpit, "src", "tui.ts"), { sessionCwd: scratch, protectedRepo: PROTECTED })).toBe(true);
+		expect(isPathProtected(join(plain, "src", "notes.ts"), { sessionCwd: scratch, protectedRepo: PROTECTED })).toBe(false);
+		expect(isPathProtected("src/tui.ts", { sessionCwd: scratch, protectedRepo: PROTECTED })).toBe(false);
 	});
 });
 
