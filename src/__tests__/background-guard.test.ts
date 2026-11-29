@@ -27,7 +27,7 @@
  * shape is exactly what a fake cannot catch).
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -453,6 +453,20 @@ async function refusedSpawn(conductorCwd: string): Promise<string> {
 	throw new Error("the spawn was expected to be REFUSED, but it returned an agent");
 }
 
+/**
+ * The run directories a spawn created under this suite's throwaway scratch root.
+ * A refusal must leave the whole `runs/` tree absent, not merely empty — F3 of the
+ * PR #627 review: `prepareRunScratch` used to run before the guard was verified, so
+ * a refused spawn left an orphan `runs/<uuid>/`.
+ */
+function runDirs(): string[] {
+	try {
+		return readdirSync(join(env.scratchRoot, "runs"));
+	} catch {
+		return [];
+	}
+}
+
 describe("F3/F4/F5 — a refused spawn leaves no agent record and no run entry", () => {
 	it("F3: the named guard is missing → refused, named, nothing recorded", async () => {
 		const project = projectNaming("worktree-guard");
@@ -473,6 +487,9 @@ describe("F3/F4/F5 — a refused spawn leaves no agent record and no run entry",
 		expect(listPersistedAgents()).toEqual([]);
 		expect(fakePi.appendEntry).not.toHaveBeenCalled();
 		expect(mocks.createAgentSession).not.toHaveBeenCalled();
+		// F3 of the PR #627 review: verification runs BEFORE the scratch seam, so the
+		// refusal leaves no `runs/<uuid>` directory either.
+		expect(runDirs()).toEqual([]);
 	});
 
 	it("F4: a guard with no tool_call handler → refused, naming the missing handler", async () => {
@@ -486,6 +503,9 @@ describe("F3/F4/F5 — a refused spawn leaves no agent record and no run entry",
 		expect(message).toContain("no tool_call handler");
 		expect(listPersistedAgents()).toEqual([]);
 		expect(fakePi.appendEntry).not.toHaveBeenCalled();
+		// The same ordering guarantee as the syntax-broken row: a handler-less guard is
+		// refused before any run directory exists.
+		expect(runDirs()).toEqual([]);
 	});
 
 	it("F4: a guard with no before_agent_start handler → refused, naming that one", async () => {
@@ -564,6 +584,9 @@ describe("F8 — an absent or `none` setting leaves the loader exactly as it was
 		// fact about the refusal, not about a blind assertion.
 		expect(listPersistedAgents()).toHaveLength(1);
 		expect(fakePi.appendEntry).toHaveBeenCalled();
+		// …and the positive control for the F3 run-directory rows: a successful spawn DOES
+		// create exactly one `runs/<uuid>`, so their emptiness is the ordering, not a blind spot.
+		expect(runDirs()).toHaveLength(1);
 	});
 });
 

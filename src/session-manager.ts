@@ -1807,18 +1807,22 @@ export async function spawnBackgroundSession(
   // `scratchDir` are this surface's whole carrier.
   //
   // Issue #620: the conductor's required background guard is RESOLVED AND
-  // CONTAINED here — before the scratch seam, before the SDK is imported, and
+  // CONTAINED here — before the SDK is imported, before the loader exists, and
   // therefore before any agent record or run entry can exist. The resolution
   // root is `ctx.cwd` (the CONDUCTOR's project), never `params.cwd` — the child's
   // directory is model-chosen, so a guard resolved against it would be a guard
   // the model chooses. A missing, escaping or malformed guard throws here and
   // the pipeline's existing catch renders it as an ordinary spawn failure.
+  //
+  // ORDER, stated because it is load-bearing twice: resolve → reload → verify →
+  // scratch → createAgentSession. The scratch directory is created AFTER the
+  // guard is verified (PR #627 review, F3), so a refused spawn — missing, broken
+  // or handler-less guard — leaves NO `runs/<uuid>` directory behind, matching the
+  // "no agent record, no run entry" promise both refusals make. Nothing between
+  // the resolver and the verifier needs the directory: the loader and the session
+  // manager are given `effectiveCwd`, not the scratch path.
   const guardName = readRequiredGuard(ctx.cwd);
   const guardPath = guardName === null ? null : resolveGuardPath(ctx.cwd, guardName);
-  const scratch = prepareRunScratch(id, { log });
-  if (!scratch.ok) {
-    throw new Error(`scratch root unavailable (${scratch.code}): ${scratch.message}`);
-  }
   const effectiveCwd = params.cwd ?? ctx.cwd;
   // Dynamic import — static import fails under concurrent jiti loads
   const { getAgentDir, createAgentSession, SessionManager, SettingsManager, DefaultResourceLoader } = await import('@earendil-works/pi-coding-agent');
@@ -1940,6 +1944,28 @@ export async function spawnBackgroundSession(
       path: guardPath,
       handlers: ["tool_call", "before_agent_start"],
     });
+  }
+  // Issue #511 (U2): the scratch seam for the BACKGROUND surface, reached only
+  // once the guard is verified (F3 of the PR #627 review: a refused spawn must not
+  // leave an orphan run directory). This function is the single place a background
+  // agent record and run entry are created (single, fan-out and the transport retry
+  // all pass through it), so the run's directory is resolved and created HERE —
+  // before the SDK is asked for a session, and therefore before `session.prompt()`
+  // can start the child.
+  //
+  // A refusal is PRE-SPAWN and NAMED: it throws before any record exists, and
+  // both pipeline callers translate a throw from this function into their
+  // ordinary "Failed to spawn background agent: …" result — the same shape as
+  // every other spawn failure.
+  //
+  // NOTE, stated rather than implied: a background run is an IN-PROCESS SDK
+  // session, so there is no child environment to carry `BRL_SCRATCH` (the SDK
+  // composes the shell env from `process.env` at command time, which a per-run
+  // value cannot vary without race). The directory and the record's
+  // `scratchDir` are this surface's whole carrier.
+  const scratch = prepareRunScratch(id, { log });
+  if (!scratch.ok) {
+    throw new Error(`scratch root unavailable (${scratch.code}): ${scratch.message}`);
   }
   const resourceLoader: InstanceType<typeof DefaultResourceLoader> = loader;
   
