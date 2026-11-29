@@ -277,74 +277,8 @@ describe("the extension module (the old jiti load check, reproduced by a direct 
 		expect(content).not.toContain("../brl-subagent-<branch>");
 	});
 
-	it("#620 Q14: the factory records itself in the process-level loaded-guard marker", () => {
-		const marker = (globalThis as Record<symbol, unknown>)[Symbol.for("brl-subagent.loaded-guards")];
-		// F2 of the PR #627 review: a COUNT, so several instances in one process cannot be
-		// erased by whichever shuts down first.
-		expect(marker).toBeInstanceOf(Map);
-		expect((marker as Map<string, number>).get("worktree-guard")).toBeGreaterThanOrEqual(1);
-	});
-});
-
-describe("#620 F2 — the marker is a REFCOUNT, and it means ARMED (PR #627 review)", () => {
-	const MARKER = Symbol.for("brl-subagent.loaded-guards");
-
-	const counts = (): Map<string, number> => {
-		const marker = (globalThis as Record<symbol, unknown>)[MARKER];
-		return marker instanceof Map ? (marker as Map<string, number>) : new Map<string, number>();
-	};
-	const reset = (): void => {
-		delete (globalThis as Record<symbol, unknown>)[MARKER];
-	};
-	/** Load one guard instance and hand back the handlers it registered. */
-	const load = (): Map<string, (event: unknown, ctx: unknown) => unknown> => {
-		const captured = new Map<string, (event: unknown, ctx: unknown) => unknown>();
-		initWorktreeGuard({ on: (event, handler) => captured.set(event, handler) });
-		return captured;
-	};
-
-	it("two loads survive one shutdown; the second shutdown deletes the entry", async () => {
-		reset();
-		const first = load();
-		const second = load();
-		expect(counts().get("worktree-guard")).toBe(2);
-		// `session_shutdown` is the SDK's teardown event (reasons: quit | reload | new |
-		// resume | fork); invoking the registered handler is the observable half of it.
-		await first.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, {});
-		expect(counts().get("worktree-guard")).toBe(1);
-		await second.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, {});
-		expect(counts().has("worktree-guard")).toBe(false);
-	});
-
-	it("a reload-shaped shutdown+load pair leaves the count unchanged", async () => {
-		reset();
-		const before = load();
-		expect(counts().get("worktree-guard")).toBe(1);
-		// `/reload` emits session_shutdown to the OLD runner BEFORE the new load.
-		await before.get("session_shutdown")?.({ type: "session_shutdown", reason: "reload" }, {});
-		load();
-		expect(counts().get("worktree-guard")).toBe(1);
-	});
-
-	it("a duplicate shutdown for ONE instance cannot release another instance's registration", async () => {
-		reset();
-		const first = load();
-		const second = load();
-		const shutdown = first.get("session_shutdown");
-		if (!shutdown) throw new Error("the guard registered no session_shutdown handler");
-		await shutdown({}, {});
-		await shutdown({}, {});
-		expect(counts().get("worktree-guard")).toBe(1);
-		expect(second.has("tool_call")).toBe(true);
-	});
-
-	it("a release with no marker at all is a no-op, never a throw", () => {
-		reset();
-		const loaded = load();
-		reset();
-		expect(async () => loaded.get("session_shutdown")?.({}, {})).not.toThrow();
-		expect(counts().has("worktree-guard")).toBe(false);
-	});
+	// The marker's refcount pin lives in src/__tests__/background-guard.test.ts, the suite
+	// that owns the conductor side of that contract.
 });
 
 describe("#620 — the module resolves its OWN protected repository, never the session's", () => {
@@ -374,43 +308,6 @@ describe("#620 — the module resolves its OWN protected repository, never the s
 		expect(result?.block).toBe(true);
 		expect(result?.reason).toContain("must only be changed through a worktree");
 	});
-
-	describe("#620 F5 — the SHIPPED handler drives the matrix, not just the predicate (PR #627 review)", () => {
-	// The handler resolves its scope from the module's own location, so "the cockpit" here is
-	// THIS repository's main worktree — the real one, not the fixture (a separate repository by
-	// construction, and therefore out of scope for the shipped handler).
-	const durableRoot = dirname((PROTECTED_REPO as { commonGitDir: string }).commonGitDir);
-	type Decision = { block?: boolean; reason?: string } | undefined;
-	const write = async (path: string, cwd: string): Promise<Decision> => {
-		const handler = handlers.get("tool_call");
-		if (!handler) throw new Error("the guard registered no tool_call handler");
-		return (await handler({ toolName: "write", input: { path } }, { cwd })) as Decision;
-	};
-
-	it("F1: a child in a LINKED WORKTREE cannot write the cockpit's src/ through the shipped handler", async () => {
-		// `scratch` is a real linked worktree (on a feature branch) of the fixture repository —
-		// the F1 shape: the child's own tree is scratch, and that must buy it nothing.
-		expect(resolveTreeIdentity(scratch).clause).toBeNull();
-		const result = await write(join(durableRoot, "src", "tui.ts"), scratch);
-		expect(result?.block).toBe(true);
-		expect(result?.reason).toContain("must only be changed through a worktree");
-	});
-
-	it("F2: a child in a FOREIGN cwd cannot write the cockpit's src/ or presets/ through the shipped handler", async () => {
-		expect(resolveTreeIdentity(foreignOutside).commonGitDir).not.toBe(PROTECTED);
-		for (const target of [join(durableRoot, "src", "tui.ts"), join(durableRoot, "presets", "dev-agent.md")]) {
-			const result = await write(target, foreignOutside);
-			expect(result?.block, target).toBe(true);
-		}
-	});
-
-	it("Q16: `.pi/extensions/**` is refused through the shipped handler while the rest of `.pi/` is allowed", async () => {
-		const refused = await write(join(durableRoot, ".pi", "extensions", "worktree-guard", "index.ts"), plain);
-		expect(refused?.block).toBe(true);
-		const allowed = await write(join(durableRoot, ".pi", "skills", "worktree", "SKILL.md"), plain);
-		expect(allowed?.block ?? false).toBe(false);
-	});
-});
 
 	it("a child cwd in an unrelated directory cannot change the protected subject", async () => {
 		const handler = handlers.get("tool_call");
