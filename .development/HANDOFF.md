@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 42926be (2026-11-29)
-In flight: nothing
-Next action: #620 (open) — grilled, brief `background-guard` awaits the maintainer's stamp; new cycle opens with it
+Verified: 417d456 (2026-11-29)
+In flight: #620 impl — background guard, one C1 PR in a scratch worktree
+Next action: #620 (open) — brief stamped; cycle "guard-reach" open; impl dispatch in flight
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 
 ## Invariants
