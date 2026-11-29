@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 274153a (2026-11-29)
+Verified: 2385a2f (2026-11-29)
 In flight: nothing
-Next action: #631 (open) — the S6 suite reads the harness's ambient depth; cycle "guard-reach" closed, release on your go
+Next action: #628 (open) — process checks read from the child's cwd for background delegations; cycle "guard-reach" closed, release on your go
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: guard-reach closed 2026-11-29T05:00:20Z
 
