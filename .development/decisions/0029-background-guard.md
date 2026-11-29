@@ -127,6 +127,11 @@ equals the protected repository. Otherwise that sentence is kept and one more is
 the protected root and its git dir — a `bash`-only child pointed at a foreign checkout must not read
 an unqualified "THIS repository" as its own.
 
+Recorded imprecision: that existing sentence still lists `.pi/` as whitelisted, because byte-identity
+is the contract #621 pinned and this decision does not get to reword it. `.pi/extensions/` is the one
+prefix inside it that is now refused, and the refusal message says so by name — so the model gets the
+correction at the moment it matters rather than in the reminder.
+
 ### 8. The marker: how a loaded guard reaches the conductor's warning
 
 A guard factory, when it runs, adds its own directory basename to a process-level

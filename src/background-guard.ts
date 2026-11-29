@@ -48,8 +48,8 @@ import { readBackgroundGuard, readProcessChecks } from "./project-flags";
 export { readBackgroundGuard };
 
 /**
- * The value that turns the setting OFF without deleting it — `"none"` is what a
- * `.pi` copy of this repository's manifest would carry after opting out.
+ * The value that turns the setting OFF while keeping the key — what a project writes
+ * after opting out of a guard it once required.
  */
 export const GUARD_DISABLED = "none";
 
@@ -125,14 +125,13 @@ export function resolveGuardPath(projectRoot: string, name: string): string {
 			`names "${name}", but ${candidate} does not exist — the named guard was not found (a missing, renamed or mis-spelled guard is a refusal, not a silent spawn)`,
 		);
 	}
+	let isFile: boolean;
 	try {
-		if (!statSync(realGuard).isFile()) {
-			throw refusal(`names "${name}", but ${candidate} is not a file — the guard entry point must be a module`);
-		}
+		isFile = statSync(realGuard).isFile();
 	} catch (error) {
-		if (error instanceof Error && error.message.startsWith("background guard:")) throw error;
 		throw refusal(`names "${name}", but ${candidate} cannot be read — ${(error as Error).message}`);
 	}
+	if (!isFile) throw refusal(`names "${name}", but ${candidate} is not a file — the guard entry point must be a module`);
 	// `sep`-anchored containment: a bare `startsWith(realRoot)` also accepts a
 	// sibling named `<root>-something`, which is the escape this check exists for.
 	if (realGuard !== realRoot && !realGuard.startsWith(realRoot + sep)) {
@@ -208,7 +207,7 @@ export function verifyGuardLoaded(loader: GuardLoaderView, guardPath: string): v
 	});
 	if (missing.length > 0) {
 		throw refusal(
-			`resolved ${guardPath} and loaded it, but it registered no ${missing.join(" and no ")} handler — a guard that cannot refuse a tool call is not a guard`,
+			`resolved ${guardPath} and loaded it, but it registered no ${missing.join(" and no ")} handler — a required guard must register both: the block enforces, the reminder covers the shell blind spot`,
 		);
 	}
 }
@@ -249,10 +248,12 @@ export function missingGuardWarning(cwd: string | undefined): string | null {
 }
 
 /**
- * `missingGuardWarning`, ONCE per process: the returned closure answers on the
- * first `session_start` that has something to say and `null` forever after.
- * One flag, no repeats — the warning exists to end a silence, not to fill the
- * log on every session switch.
+ * `missingGuardWarning`, latched: the returned closure answers on the first
+ * `session_start` that has something to say and `null` forever after. The latch
+ * is per closure, and the composition root builds one per extension invocation —
+ * so it is once per process for the surface that matters, and never twice for one.
+ * One flag, no repeats — the warning exists to end a silence, not to fill the log
+ * on every session switch.
  */
 export function createGuardStartNotice(): (cwd: string | undefined) => string | null {
 	let emitted = false;

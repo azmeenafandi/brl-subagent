@@ -64,7 +64,7 @@
  * templates/, sync-extension.sh — evaluated on the DURABLE tree's repo-relative path (Q7: the
  * surface did not widen). ONE narrowing (#620 Q16): `.pi/extensions/**` is PROTECTED even though
  * `.pi/` is whitelisted — a guard cannot enforce a rule that lets the agent rewrite the guard
- * itself (F14).
+ * itself (F14). Guard changes are code changes: they go through a scratch worktree like `src/`.
  *
  * COVERAGE BOUNDARY: `bash` is checked for package-manager installs only (#106/#215); a
  * src/ write smuggled through a shell is not inspected, and a shell parser would be a new
