@@ -71,6 +71,11 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
 		DefaultResourceLoader: RecordingDefaultResourceLoader,
 		createAgentSession: mocks.createAgentSession,
 		getAgentDir: () => agentDir,
+		// An IN-MEMORY settings manager: the real one reads the developer's global settings,
+		// and the real loader would then resolve (and clone) their installed packages — a
+		// network call in a unit test. Empty settings mean no package sources at all, so the
+		// loader's only extension source is the absolute path under test.
+		SettingsManager: { create: () => actual.SettingsManager.inMemory({}) },
 		// The SDK's SessionManager.create writes a real session file; the spawn seam only reads
 		// the path for pruning, so a stub keeps this suite out of the session store entirely.
 		SessionManager: { create: () => ({ getSessionFile: () => undefined }) },
@@ -374,7 +379,7 @@ describe("the real DefaultResourceLoader seam — one absolute entry, noExtensio
 		const loader = new sdk.DefaultResourceLoader({
 			cwd: project,
 			agentDir,
-			settingsManager: sdk.SettingsManager.create(project, agentDir),
+			settingsManager: sdk.SettingsManager.create(project),
 			noExtensions: true,
 			noSkills: true,
 			additionalExtensionPaths: [guardPath],
@@ -538,6 +543,11 @@ describe("F8 — an absent or `none` setting leaves the loader exactly as it was
 		// F5: the entry is absolute, or the loader would resolve it against the CHILD's cwd.
 		expect((options.additionalExtensionPaths as string[])[0].startsWith("/")).toBe(true);
 		expect(mocks.createAgentSession).toHaveBeenCalledTimes(1);
+		// Coverage for the refusal rows' "nothing was recorded" claim (Rule 19): the SAME
+		// accessors DO see a spawn's record and run entry, so their emptiness above is a
+		// fact about the refusal, not about a blind assertion.
+		expect(listPersistedAgents()).toHaveLength(1);
+		expect(fakePi.appendEntry).toHaveBeenCalled();
 	});
 });
 
