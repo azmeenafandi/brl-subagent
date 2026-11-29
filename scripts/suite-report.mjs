@@ -262,13 +262,15 @@ export function describeCapture(result) {
 	const label = result.label === "" ? "" : ` [${result.label}]`;
 	const suite = result.suiteExit === 0 ? "exit 0" : `exit ${result.suiteExit} — a red run is still a report`;
 	// The head and the tree state are the claim: a capture that refused a dirty tree can only have measured
-	// a clean one, and saying so is what makes the label beside it readable (#626).
-	return `suite-report: captured ${tests}${label} → ${result.path} (head ${result.record.head}, tree clean; ${result.report.label}; suite ${suite})`;
+	// a clean one, and saying so is what makes the counts beside it readable (#626). The reader's own label
+	// is NOT repeated: for a capture it spells the same head this line already names.
+	return `suite-report: captured ${tests}${label} → ${result.path} (head ${result.record.head}, tree ${result.record.dirty ? "dirty" : "clean"}; suite ${suite})`;
 }
 
 /** One human line for `--mark`, naming the record it wrote: the head, and whether the tree was clean. */
 export function describeMark(marked) {
-	return `suite-report: marked ${marked.path} → ${marked.sidecar} (head ${marked.record.head}, dirty: ${marked.record.dirty}; ${marked.report.label})`;
+	// The reader's label restates the head or the dirty tree, both already named by the record (#626).
+	return `suite-report: marked ${marked.path} → ${marked.sidecar} (head ${marked.record.head}, dirty: ${marked.record.dirty})`;
 }
 
 export function main(argv = process.argv.slice(2), io = {}) {

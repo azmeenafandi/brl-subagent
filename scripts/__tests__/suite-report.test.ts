@@ -34,6 +34,7 @@ import {
 	CODES,
 	LABELS,
 	MAX_DEPTH,
+	PROVENANCE_SUFFIX,
 	REPORTS_DIR_NAME,
 	ReportError,
 	collectReportCandidates,
@@ -586,10 +587,10 @@ describe("suite-report — the producer: --mark and --capture", () => {
 		expect(result.path).toBe(join(root, REPORTS_DIR_NAME, `${head}.json`));
 		expect(result.report).toMatchObject({ files: 2, tests: 12 });
 		expect(result.record.head).toBe(head);
-		expect(describeCapture(result)).toContain("[unit]");
-		expect(describeCapture(result)).toContain("12 tests in 2 files");
-		// #626: the success line names the TREE, not only the counts — a capture is a claim about a commit.
-		expect(describeCapture(result)).toContain(`head ${head}, tree clean`);
+		// #626: name the annotation, counts and tree once each, without repeating the reader's head label.
+		expect(describeCapture(result)).toBe(
+			`suite-report: captured 12 tests in 2 files [unit] → ${result.path} (head ${head}, tree clean; suite exit 0)`,
+		);
 		// #520: the capture's report is 0600 like its sidecar — the mode travels with the file.
 		expect(statSync(result.path).mode & 0o777).toBe(0o600);
 		// The default path is a path the gate can then read with its provenance intact.
@@ -704,9 +705,10 @@ describe("suite-report — the producer: --mark and --capture", () => {
 		};
 		const marked = run(["--mark", path]);
 		expect(marked.code).toBe(EXIT.OK);
-		expect(marked.out).toContain("marked");
-		// #626: the success line names the record it wrote — the head and the dirty flag, not only a label.
-		expect(marked.out).toContain(`head ${testedTree(repo).head}, dirty: false`);
+		// #626: name the record once, without repeating the reader's head label.
+		expect(marked.out).toBe(
+			`suite-report: marked ${path} → ${path}${PROVENANCE_SUFFIX} (head ${testedTree(repo).head}, dirty: false)`,
+		);
 		expect(readProvenance(path).provenance?.head).toBe(testedTree(repo).head);
 
 		// `--mark` stays PERMISSIVE on a dirty tree (#513): a hand-captured report is allowed, and labelled —
@@ -714,8 +716,10 @@ describe("suite-report — the producer: --mark and --capture", () => {
 		writeFileSync(join(repo, "dirty.txt"), "d\n");
 		const dirtyMark = run(["--mark", path]);
 		expect(dirtyMark.code).toBe(EXIT.OK);
-		expect(dirtyMark.out).toContain(", dirty: true;");
-		expect(dirtyMark.out).toContain(LABELS.DIRTY);
+		expect(dirtyMark.out).toBe(
+			`suite-report: marked ${path} → ${path}${PROVENANCE_SUFFIX} (head ${testedTree(repo).head}, dirty: true)`,
+		);
+		expect(readSuiteReport(path).label).toBe(LABELS.DIRTY);
 		rmSync(join(repo, "dirty.txt"));
 
 		const usage = run([]);
