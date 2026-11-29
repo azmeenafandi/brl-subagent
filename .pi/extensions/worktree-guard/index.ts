@@ -469,9 +469,21 @@ function extractTargets(toolName: string, input: Record<string, unknown>): strin
 export default function initWorktreeGuard(pi: {
 	on: (event: string, handler: (event: any, ctx: any) => unknown) => void;
 }) {
-	// The factory RAN, so the guard is live in this process: record it before wiring anything, so
-	// the conductor's start-up warning can tell "loaded" from "silently absent" (#620 Q14).
-	recordLoadedGuard();
+	// The marker means ARMED, not imported (PR #627 review, F2): it is written LAST,
+	// after every handler below is registered. A factory that throws mid-registration,
+	// or registers nothing this guard exists for, leaves no entry — so the conductor's
+	// warning cannot be suppressed by a guard that would not actually enforce.
+	//
+	// The release is a COUNT decrement (`session_shutdown`), not a delete: several
+	// instances can share this process, and `/reload` emits shutdown to the OLD runner
+	// before the new load, so shutdown-then-load nets to unchanged. One flag per
+	// instance, so a duplicate shutdown cannot release somebody else's registration.
+	let released = false;
+	pi.on("session_shutdown", async () => {
+		if (released) return;
+		released = true;
+		releaseLoadedGuard();
+	});
 	pi.on("tool_call", async (event: any, ctx: any) => {
 		if (!event || typeof event.toolName !== "string") return;
 		// The session's directory, not this extension's: a relative target is relative to
@@ -537,6 +549,9 @@ export default function initWorktreeGuard(pi: {
 			},
 		};
 	});
+
+	// Every handler is registered — the guard is ARMED. Record it now, and only now.
+	recordLoadedGuard();
 }
 
 /**
@@ -558,23 +573,71 @@ export function foreignReminder(protectedRepo: { root: string; commonGitDir: str
 	return ` This session's own repository is NOT the protected repository: the policy above belongs to ${protectedRepo.root} (git dir ${protectedRepo.commonGitDir}), and the durable checkouts of THAT repository are refused from this session too.`;
 }
 
-// The loaded-guard marker (#620 Q14): a process-level Set of guard directory basenames, the ONE
-// channel from a loaded extension back to the conductor's start-up warning. The conductor side
-// reads the same key in src/background-guard.ts — the literal is the contract between a shipped
-// module and non-shipped process tooling, so it is documented on both sides rather than imported
-// across that boundary.
+// The loaded-guard marker (#620 Q14, F2 of the PR #627 review): a process-level
+// Map of guard directory basename → LIVE registration count, the ONE channel from
+// a loaded extension back to the conductor's start-up warning. The conductor side
+// reads the same key in src/background-guard.ts — the literal is the contract
+// between a shipped module and non-shipped process tooling, so it is documented on
+// both sides rather than imported across that boundary.
+//
+// WHY A COUNT. One process can hold several instances of this guard (the
+// conductor's own runtime plus one per background delegation, which loads it from
+// an absolute path). A Set would be erased by the first instance to shut down — and
+// `/reload` shuts the OLD runner down before the new load, so a Set would flicker
+// empty at exactly the moment the conductor looks.
 const LOADED_GUARDS_SYMBOL = Symbol.for("brl-subagent.loaded-guards");
 
-/** Register this guard as loaded. A marker failure must never take the guard down (sensor, not fault). */
-function recordLoadedGuard(): void {
+/** The live counts map, or `null` when there is nothing to read (never a throw). */
+function guardCounts(): Map<string, number> | null {
+	const existing = (globalThis as Record<symbol, unknown>)[LOADED_GUARDS_SYMBOL];
+	return existing instanceof Map ? (existing as Map<string, number>) : null;
+}
+
+/** The guard name this module registers under: its own directory basename. */
+function guardName(): string | null {
 	const dir = moduleDirectory();
-	if (dir === null) return;
+	return dir === null ? null : basename(dir);
+}
+
+/**
+ * Register this instance as ARMED: called as the LAST statement of the factory,
+ * after both handlers (and the `session_shutdown` release) are registered, so a
+ * marker entry always means "enforcement is wired", never "the module was
+ * imported". A marker failure must never take the guard down (sensor, not fault).
+ *
+ * Exported so the matrix can pin the refcount without a live pi runtime.
+ */
+export function recordLoadedGuard(): void {
+	const name = guardName();
+	if (name === null) return;
 	try {
 		const global = globalThis as Record<symbol, unknown>;
 		const existing = global[LOADED_GUARDS_SYMBOL];
-		const marker = existing instanceof Set ? (existing as Set<string>) : new Set<string>();
-		marker.add(basename(dir));
-		global[LOADED_GUARDS_SYMBOL] = marker;
+		const counts = existing instanceof Map ? (existing as Map<string, number>) : new Map<string, number>();
+		counts.set(name, (counts.get(name) ?? 0) + 1);
+		global[LOADED_GUARDS_SYMBOL] = counts;
+	} catch {
+		/* the marker is a warning channel, never a hard dependency */
+	}
+}
+
+/**
+ * Release this instance's registration: called from the `session_shutdown`
+ * handler (a reload emits it to the OLD runner before the new load, and a quit
+ * emits it once). The entry is DELETED at zero so a guard that stops loading
+ * cannot leave the conductor's warning silent forever.
+ *
+ * Exported beside {@link recordLoadedGuard} for the same reason.
+ */
+export function releaseLoadedGuard(): void {
+	const name = guardName();
+	if (name === null) return;
+	try {
+		const counts = guardCounts();
+		if (counts === null) return;
+		const next = (counts.get(name) ?? 0) - 1;
+		if (next > 0) counts.set(name, next);
+		else counts.delete(name);
 	} catch {
 		/* the marker is a warning channel, never a hard dependency */
 	}

@@ -89,6 +89,7 @@ import {
 	createGuardStartNotice,
 	missingGuardWarning,
 	readBackgroundGuard,
+	readLoadedGuardCounts,
 	readLoadedGuards,
 	readRequiredGuard,
 	resolveGuardPath,
@@ -421,6 +422,21 @@ describe("the real DefaultResourceLoader seam — one absolute entry, noExtensio
 		const loader = await loadReal(project, guardPath);
 		expect(() => verifyGuardLoaded(loader, guardPath)).toThrow(/no tool_call/);
 	});
+
+	it("F2: a factory that throws mid-registration leaves NO marker entry — armed, not imported", async () => {
+		const project = projectNaming("worktree-guard");
+		const guardPath = installGuard(
+			project,
+			"worktree-guard",
+			'export default function (pi) {\n\tpi.on("tool_call", async () => undefined);\n\tthrow new Error("registration exploded");\n}\n',
+		);
+		const loader = await loadReal(project, guardPath);
+		// The loader reports the failure…
+		expect(() => verifyGuardLoaded(loader, guardPath)).toThrow(/^background guard: brl-subagent\.backgroundGuard/);
+		// …and the marker stays silent: the factory never reached its last statement, so the
+		// conductor's warning must not treat this guard as armed.
+		expect(readLoadedGuardCounts().has("worktree-guard")).toBe(false);
+	});
 });
 
 // ---------------------------------------------------------------------------
@@ -575,22 +591,50 @@ describe("F8/Q14 — the conductor-start warning fires ONCE, only when it should
 		expect(notice(project)).toBeNull();
 	});
 
-	it("is silent when the guard is in the loaded-guard marker", () => {
-		const project = projectNaming("worktree-guard");
-		(globalThis as Record<symbol, unknown>)[Symbol.for(LOADED_GUARDS_SYMBOL_KEY)] = new Set(["worktree-guard"]);
-		expect(readLoadedGuards().has("worktree-guard")).toBe(true);
-		expect(missingGuardWarning(project)).toBeNull();
-	});
-
 	it("is silent with process checks off, even when a guard is named and missing", () => {
 		const dir = env.testCwd;
 		writeFileSync(join(dir, "package.json"), JSON.stringify({ "brl-subagent": { backgroundGuard: "worktree-guard" } }));
 		expect(missingGuardWarning(dir)).toBeNull();
 	});
 
+});
+
+// ---------------------------------------------------------------------------
+// F2 — the marker a warning reads: a refcount of ARMED instances
+// ---------------------------------------------------------------------------
+
+describe("F2 — the loaded-guard marker counts armed instances", () => {
+	it("is silent when the guard is in the loaded-guard marker", () => {
+		const project = projectNaming("worktree-guard");
+		(globalThis as Record<symbol, unknown>)[Symbol.for(LOADED_GUARDS_SYMBOL_KEY)] = new Map([["worktree-guard", 1]]);
+		expect(readLoadedGuards().has("worktree-guard")).toBe(true);
+		expect(missingGuardWarning(project)).toBeNull();
+	});
+
+	it("is silent while the guard's count is positive, and fires again at zero (F2)", () => {
+		const project = projectNaming("worktree-guard");
+		const marker = (globalThis as Record<symbol, unknown>)[Symbol.for(LOADED_GUARDS_SYMBOL_KEY)];
+		expect(marker).toBeUndefined();
+		expect(missingGuardWarning(project)).not.toBeNull();
+		(globalThis as Record<symbol, unknown>)[Symbol.for(LOADED_GUARDS_SYMBOL_KEY)] = new Map([["worktree-guard", 2]]);
+		expect(readLoadedGuardCounts().get("worktree-guard")).toBe(2);
+		expect(missingGuardWarning(project)).toBeNull();
+		(globalThis as Record<symbol, unknown>)[Symbol.for(LOADED_GUARDS_SYMBOL_KEY)] = new Map([["worktree-guard", 0]]);
+		expect(missingGuardWarning(project)).not.toBeNull();
+	});
+
 	it("reads an absent or foreign marker as empty, never as a throw", () => {
 		expect([...readLoadedGuards()]).toEqual([]);
-		(globalThis as Record<symbol, unknown>)[Symbol.for(LOADED_GUARDS_SYMBOL_KEY)] = "not a set";
+		expect([...readLoadedGuardCounts()]).toEqual([]);
+		(globalThis as Record<symbol, unknown>)[Symbol.for(LOADED_GUARDS_SYMBOL_KEY)] = "not a map";
+		expect([...readLoadedGuards()]).toEqual([]);
+		// A Map is the shape, but a foreign writer may leave junk in it: a non-positive or
+		// non-numeric count names no armed guard, and must not make the reader throw.
+		(globalThis as Record<symbol, unknown>)[Symbol.for(LOADED_GUARDS_SYMBOL_KEY)] = new Map<unknown, unknown>([
+			["worktree-guard", "two"],
+			[42, 1],
+			["other-guard", 0],
+		]);
 		expect([...readLoadedGuards()]).toEqual([]);
 	});
 });

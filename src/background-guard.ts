@@ -213,18 +213,42 @@ export function verifyGuardLoaded(loader: GuardLoaderView, guardPath: string): v
 }
 
 /**
- * The loaded-guard marker: a process-level `Set<string>` of guard directory
- * basenames that a guard factory adds itself to. It is the ONLY channel from a
- * loaded extension back to the conductor's start-up warning, and nothing else in
- * this repository uses a global (ADR 0029).
+ * The loaded-guard marker's shape: guard directory basename → how many LIVE
+ * registrations this process holds. It is the ONLY channel from a loaded
+ * extension back to the conductor's start-up warning, and nothing else in this
+ * repository uses a global (ADR 0029).
  *
- * A guard that never loads cannot write it, which is exactly what makes its
- * absence meaningful. Missing or foreign marker ⇒ empty set (never a throw): the
- * warning is a sensor, not a new fault.
+ * A COUNT, not a set, because more than one loader can import the same guard in
+ * one process (the conductor's own runtime, plus every background delegation). A
+ * plain set would be erased by whichever instance shut down first — a background
+ * child's shutdown would blank the conductor's marker, and `/reload` would blank
+ * it for the instant between the old runner's shutdown and the new load. The guard
+ * factory increments AFTER its handlers are armed; its `session_shutdown` handler
+ * decrements and deletes at zero (`/reload` emits shutdown to the OLD runner, so
+ * the pair nets to unchanged).
+ *
+ * A guard that never arms cannot write it, which is exactly what makes its
+ * absence meaningful. Missing or foreign marker ⇒ empty counts (never a throw):
+ * the warning is a sensor, not a new fault.
+ */
+export function readLoadedGuardCounts(): ReadonlyMap<string, number> {
+	const marker = (globalThis as Record<symbol, unknown>)[Symbol.for(LOADED_GUARDS_SYMBOL_KEY)];
+	if (!(marker instanceof Map)) return new Map<string, number>();
+	const counts = new Map<string, number>();
+	for (const [name, count] of marker as Map<unknown, unknown>) {
+		// A foreign writer may leave anything under the key; only a positive count names a guard.
+		if (typeof name === "string" && typeof count === "number" && count > 0) counts.set(name, count);
+	}
+	return counts;
+}
+
+/**
+ * The names whose count is positive — "present" for every caller that only asks
+ * whether a guard is armed. Derived from {@link readLoadedGuardCounts} so the two
+ * can never disagree about what presence means.
  */
 export function readLoadedGuards(): ReadonlySet<string> {
-	const marker = (globalThis as Record<symbol, unknown>)[Symbol.for(LOADED_GUARDS_SYMBOL_KEY)];
-	return marker instanceof Set ? (marker as ReadonlySet<string>) : new Set<string>();
+	return new Set(readLoadedGuardCounts().keys());
 }
 
 /**
@@ -239,7 +263,7 @@ export function missingGuardWarning(cwd: string | undefined): string | null {
 	const named = readRequiredGuard(cwd);
 	if (named === null) return null;
 	if (!readProcessChecks(cwd)) return null;
-	if (readLoadedGuards().has(named)) return null;
+	if ((readLoadedGuardCounts().get(named) ?? 0) > 0) return null;
 	// The consequence must be the TRUE one (review of PR #627, F1): a background
 	// delegation loads this guard EXPLICITLY from its absolute path, so it is
 	// guarded whether or not this conductor's own session is. What is missing is
