@@ -58,7 +58,10 @@ import {
 	isHandoffOwnPath,
 	maskFences,
 	parseClaims,
+	parseCycle,
 	parseIndex,
+	parseInstant,
+	parseMetricsRows,
 	sameRevision,
 	scanHeadings,
 	stateSection,
@@ -128,6 +131,9 @@ function stub(overrides: Record<string, unknown> = {}) {
 		// page overrides this instead of adding a fixture nobody else needs.
 		pages: () => ["state.md"],
 		pointerExists: () => true,
+		// The cycle boundary's evidence (#625): no METRICS rows unless a test injects them. An OPEN cycle
+		// never reads this, so the correct fixture verifies without a metrics ledger on disk.
+		metricsRows: () => [],
 		issueState: () => "open",
 		lineCount: (name: string) => SIZES[name] ?? null,
 		modules: () => 58,
@@ -1024,14 +1030,16 @@ describe("handoff-verify — the index (#607)", () => {
 		const index = indexOf("correct");
 		expect(index.structure.headings.map((heading: { text: string }) => heading.text)).toEqual([...INDEX_HEADINGS]);
 		expect(index.h3).toEqual([]);
-		// §STATE is exactly the four fields, in order, with `Verified:` carrying the sha.
+		// §STATE is exactly the five fields, in order, with `Verified:` carrying the sha and `Cycle:` last.
 		expect(index.stateLines.map((entry: { line: string }) => entry.line.split(":")[0])).toEqual([
 			"Verified",
 			"In flight",
 			"Next action",
 			"Index",
+			"Cycle",
 		]);
 		expect(index.verified).toEqual({ sha: "4c1d9ab" });
+		expect(index.cycle).toEqual({ label: "fixture-cycle", state: "open", at: "2026-11-08T06:00:00Z", line: 11 });
 		expect(index.preamble).toHaveLength(2);
 		expect(index.invariants).toHaveLength(2);
 		expect(index.pointers).toHaveLength(3); // header + separator + one page row
@@ -1039,7 +1047,7 @@ describe("handoff-verify — the index (#607)", () => {
 		// A page link is a set relation (check 3); the other kinds are liveness citations (check 4).
 		expect(index.pointerLinks.map((link: { page: string | null }) => link.page)).toEqual(["state.md"]);
 		expect(index.citations).toEqual([{ number: 426, state: "open", line: 9 }]);
-		expect(index.shas).toEqual([{ sha: "4c1d9ab", line: 14 }]);
+		expect(index.shas).toEqual([{ sha: "4c1d9ab", line: 15 }]);
 		expect(index.counts).toEqual([]);
 	});
 
@@ -1050,7 +1058,7 @@ describe("handoff-verify — the index (#607)", () => {
 		const live = parseIndex(readFileSync(LIVE_INDEX, "utf8"));
 		expect(live.structure.headings.map((heading: { text: string }) => heading.text)).toEqual([...INDEX_HEADINGS]);
 		expect(live.h3).toEqual([]);
-		expect(live.stateLines).toHaveLength(4);
+		expect(live.stateLines).toHaveLength(5);
 		expect(live.lineCount).toBeLessThanOrEqual(80);
 		expect(live.bytes).toBeLessThanOrEqual(8192);
 		expect(live.counts).toEqual([]);
@@ -1135,7 +1143,7 @@ describe("handoff-verify — the index (#607)", () => {
 		);
 		const { drifts } = evaluateIndex(parseIndex(long), stub());
 		expect(drifts.map((drift) => drift.code)).toEqual([CODES.stateShape]);
-		expect(drifts[0].claim).toBe("line 13");
+		expect(drifts[0].claim).toBe("line 14");
 		expect(drifts[0].expected).toBe("at most 160 characters");
 	});
 
@@ -1146,7 +1154,7 @@ describe("handoff-verify — the index (#607)", () => {
 		const bloated = indexText("correct").replace("In flight: nothing", `In flight: nothing\n${history}`);
 		const { drifts } = evaluateIndex(parseIndex(bloated), stub());
 		expect(drifts.map((drift) => drift.code)).toEqual([CODES.stateShape]);
-		expect(drifts[0].claim).toBe("STATE 24");
+		expect(drifts[0].claim).toBe("STATE 25");
 	});
 
 	it("names section-over-bound for §Pointers, the arm the fixture does not seed", () => {
@@ -1214,6 +1222,197 @@ describe("handoff-verify — the index (#607)", () => {
 	});
 });
 
+describe("handoff-verify — the cycle boundary (#625)", () => {
+	/** The five §STATE lines as `correct.md` states them — the baseline every shape row mutates. */
+	const FIVE = [
+		"Verified: 4c1d9ab (2026-11-08)",
+		"In flight: nothing",
+		"Next action: #426 (open) — the fixture's next action",
+		"Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → handoff/state.md",
+		"Cycle: fixture-cycle open 2026-11-08T06:00:00Z",
+	];
+
+	/** `correct.md` with its §STATE replaced wholesale, so a shape row states exactly the lines it tests. */
+	function indexWithState(lines: string[]): string {
+		return indexText("correct").replace(/(## STATE\n)([\s\S]*?)(\n\n## Invariants)/, `$1${lines.join("\n")}$3`);
+	}
+
+	/** A `front-door` cycle closed at the instant the friction log recorded for the last close. */
+	const CLOSED = [...FIVE.slice(0, 4), "Cycle: front-door closed 2026-11-28T15:35:00Z"];
+	const closedIndex = () => parseIndex(indexWithState(CLOSED));
+	const row = (overrides: Record<string, string> = {}) => ({
+		sprint: "front-door",
+		since: "2026-11-27T12:30:00Z",
+		until: "2026-11-28T15:35:00Z",
+		...overrides,
+	});
+
+	it("parses only the contract's Cycle: shape", () => {
+		// The label grammar, the two states, and an instant with SECONDS and an explicit Z. Everything else
+		// is null — and null is not a quiet pass: the shape check names the line.
+		expect(parseCycle("Cycle: guard-reach open 2026-11-29T02:19:00Z")).toEqual({
+			label: "guard-reach",
+			state: "open",
+			at: "2026-11-29T02:19:00Z",
+		});
+		expect(parseCycle("Cycle: front-door closed 2026-11-28T15:35:00Z")).toEqual({
+			label: "front-door",
+			state: "closed",
+			at: "2026-11-28T15:35:00Z",
+		});
+		for (const malformed of [
+			"Cycle: guard reach open 2026-11-29T02:19:00Z", // a space in the label
+			"Cycle: Guard-reach open 2026-11-29T02:19:00Z", // upper case
+			"Cycle: -guard-reach open 2026-11-29T02:19:00Z", // a leading dash
+			"Cycle: guard-reach OPEN 2026-11-29T02:19:00Z", // not one of the two states
+			"Cycle: guard-reach live 2026-11-29T02:19:00Z",
+			"Cycle: guard-reach open 2026-11-29T02:19Z", // MINUTES: seconds are required
+			"Cycle: guard-reach open 2026-11-29T02:19:00", // a naive instant
+			"Cycle: guard-reach open 2026-11-29T02:19:00+00:00", // an offset, not `Z`
+			"Cycle: guard-reach open 2026-11-29", // a date is not an instant
+			"Cycle: guard-reach open 2026-13-29T02:19:00Z", // month range
+			"Cycle: guard-reach open 2026-11-29T24:19:00Z", // hour range
+			"Cycle:",
+			"Cycle: guard-reach",
+			"",
+		]) {
+			expect(parseCycle(malformed), malformed).toBeNull();
+		}
+	});
+
+	it("names state-shape at the line when the Cycle: field is missing, extra or reordered", () => {
+		// Missing: the count arm fires and the message names the five-line contract.
+		const missing = evaluateIndex(parseIndex(indexWithState(FIVE.slice(0, 4))), stub());
+		expect(missing.drifts.map((entry: { code: string }) => entry.code)).toEqual([CODES.stateShape]);
+		expect(missing.drifts[0].claim).toBe("STATE 4");
+		expect(missing.results.find((entry: { ok: boolean }) => !entry.ok).line).toContain("the five lines");
+
+		// Extra: six lines — a §STATE that grew a summary is the shape the count arm exists for.
+		const extra = evaluateIndex(parseIndex(indexWithState([...FIVE, "Summary: an extra field"])), stub());
+		expect(extra.drifts.map((entry: { code: string }) => entry.code)).toEqual([CODES.stateShape]);
+		expect(extra.drifts[0].claim).toBe("STATE 6");
+
+		// Reordered: `Cycle:` must be LAST, so three positions disagree and each one is drift at its line.
+		const reordered = evaluateIndex(parseIndex(indexWithState([FIVE[0], FIVE[1], FIVE[4], FIVE[2], FIVE[3]])), stub());
+		expect(reordered.drifts.map((entry: { code: string }) => entry.code)).toEqual([
+			CODES.stateShape,
+			CODES.stateShape,
+			CODES.stateShape,
+		]);
+		expect(reordered.drifts.map((entry: { claim: string }) => entry.claim)).toEqual(["STATE line 9", "STATE line 10", "STATE line 11"]);
+	});
+
+	it("names state-shape at the Cycle: line for a malformed label, state or instant", () => {
+		for (const malformed of [
+			"Cycle: Fixture-Cycle open 2026-11-08T06:00:00Z",
+			"Cycle: fixture-cycle running 2026-11-08T06:00:00Z",
+			"Cycle: fixture-cycle open 2026-11-08T06:00Z",
+		]) {
+			const { results, drifts } = evaluateIndex(parseIndex(indexWithState([...FIVE.slice(0, 4), malformed])), stub());
+			expect(drifts.map((entry: { code: string }) => entry.code), malformed).toEqual([CODES.stateShape]);
+			expect(drifts[0].claim, malformed).toBe("STATE line 11");
+			// The message names the exact shape, so the fix is a shape and not a hunt.
+			expect(results.find((entry: { ok: boolean }) => !entry.ok).line, malformed).toContain("`Cycle:` last");
+		}
+	});
+
+	it("passes an OPEN cycle without reading the metrics ledger", () => {
+		// The row is written at CLOSE, so an open cycle needs none — and the probe that throws proves the
+		// ledger is not read at all (a clone with no METRICS.md still verifies while a cycle is open).
+		const probe = stub({
+			metricsRows: () => {
+				throw new Error("an open cycle must not read METRICS.md");
+			},
+		});
+		const { results, drifts } = evaluateIndex(indexOf("correct"), probe);
+		expect(drifts).toEqual([]);
+		expect(results.map((entry: { claim: string }) => entry.claim)).toContain("Cycle fixture-cycle open");
+	});
+
+	it("passes a CLOSED cycle whose row records the same window, normalised to UTC", () => {
+		// `+00:00` and `Z` are the same instant: the row may be written by any tool that normalises to UTC.
+		const probe = stub({ metricsRows: () => [row({ until: "2026-11-28T15:35:00+00:00" })] });
+		expect(evaluateIndex(closedIndex(), probe).drifts).toEqual([]);
+	});
+
+	it("names cycle-metrics-drift when the row's Until is not the close instant, naming both", () => {
+		const probe = stub({ metricsRows: () => [row({ until: "2026-11-28T15:35:01Z" })] });
+		const { drifts } = evaluateIndex(closedIndex(), probe);
+		expect(drifts.map((entry: { code: string }) => entry.code)).toEqual([CODES.cycleMetricsDrift]);
+		// Both values, so the reader never has to open two files to see the disagreement.
+		expect(drifts[0].expected).toBe("Since <a recorded instant> · Until 2026-11-28T15:35:00Z");
+		expect(drifts[0].actual).toBe("Since 2026-11-27T12:30:00Z · Until 2026-11-28T15:35:01Z");
+	});
+
+	it("names cycle-metrics-missing when a closed cycle has no row — and for a ledger that is not there", () => {
+		// A row for another label is not this cycle's row.
+		const other = evaluateIndex(closedIndex(), stub({ metricsRows: () => [row({ sprint: "provenance" })] }));
+		expect(other.drifts.map((entry: { code: string }) => entry.code)).toEqual([CODES.cycleMetricsMissing]);
+		expect(other.drifts[0].claim).toBe("Cycle front-door closed");
+		// No METRICS.md at all: the probe answers `[]`, and the closed cycle's missing row IS the drift the
+		// issue describes — the absence of the record, not an unreadable input (which stays exit 2).
+		const absent = evaluateIndex(closedIndex(), stub({ metricsRows: () => [] }));
+		expect(absent.drifts.map((entry: { code: string }) => entry.code)).toEqual([CODES.cycleMetricsMissing]);
+		expect(absent.results.find((entry: { ok: boolean }) => !entry.ok).line).toContain("no row for `front-door`");
+	});
+
+	it("never matches a row whose bounds are —: a historical row records no window", () => {
+		const probe = stub({ metricsRows: () => [row({ since: "—", until: "—" })] });
+		const { drifts } = evaluateIndex(closedIndex(), probe);
+		expect(drifts.map((entry: { code: string }) => entry.code)).toEqual([CODES.cycleMetricsDrift]);
+		expect(drifts[0].actual).toBe("Since — · Until —");
+		// A date in `Until` is not an instant either, so it cannot close a cycle.
+		const dated = evaluateIndex(closedIndex(), stub({ metricsRows: () => [row({ until: "2026-11-28" })] }));
+		expect(dated.drifts.map((entry: { code: string }) => entry.code)).toEqual([CODES.cycleMetricsDrift]);
+	});
+
+	it("reads the metrics table by its own header, and pads a row the table predates", () => {
+		// The historical rows carry ELEVEN cells; the two new columns are appended, so a short row must parse
+		// as `—` rather than as a missing claim (#625's migration rule).
+		const rows = parseMetricsRows(
+			[
+				"| Sprint | Dispatches | Since | Until |",
+				"|---|---|---|---|",
+				"| guard-reach | 12 | 2026-11-29T02:19:00Z | 2026-12-01T10:00:00Z |",
+				"| front-door | 54 |",
+				"| provenance | 12 | — | — |",
+			].join("\n"),
+		);
+		expect(rows).toEqual([
+			{ sprint: "guard-reach", since: "2026-11-29T02:19:00Z", until: "2026-12-01T10:00:00Z" },
+			{ sprint: "front-door", since: "—", until: "—" },
+			{ sprint: "provenance", since: "—", until: "—" },
+		]);
+		// An instant is a time WITH a zone; a date and an em dash are not instants.
+		expect(parseInstant("2026-11-28T15:35Z")).toBe(parseInstant("2026-11-28T15:35:00+00:00"));
+		expect(parseInstant("2026-11-28")).toBeNull();
+		expect(parseInstant("—")).toBeNull();
+	});
+
+	it("the shipped METRICS.md parses, and its history records no invented bounds", () => {
+		const shipped = parseMetricsRows(readFileSync(join(ROOT, ".development", "METRICS.md"), "utf8"));
+		expect(shipped.length).toBeGreaterThan(20);
+		// The migration's receipt: every historical row carries `—` for both new columns. Backfilling an
+		// instant from memory is the inference #625 removes, so a row that gained one would fail here.
+		expect(shipped.filter((entry) => entry.since === "—" && entry.until === "—")).toHaveLength(shipped.length);
+	});
+
+	it("createRepoProbe reads the ledger beside the index, and refuses one it cannot read", () => {
+		const dir = mkdtempSync(join(tmpdir(), "brl-handoff-metrics-"));
+		const indexFile = join(dir, "HANDOFF.md");
+		writeFileSync(indexFile, indexText("correct"));
+		const probe = createRepoProbe(dir, { indexFile });
+		// Absent: no rows, not a throw — the closed-cycle check turns that into the missing row.
+		expect(probe.metricsRows()).toEqual([]);
+		writeFileSync(join(dir, "METRICS.md"), "| Sprint | Since | Until |\n|---|---|---|\n| fixture-cycle | — | — |\n");
+		expect(probe.metricsRows()).toEqual([{ sprint: "fixture-cycle", since: "—", until: "—" }]);
+		// A path that exists but is not a readable file is an INPUT fault: exit 2, never a drift.
+		rmSync(join(dir, "METRICS.md"));
+		mkdirSync(join(dir, "METRICS.md"));
+		expect(() => probe.metricsRows()).toThrow(InputError);
+	});
+});
+
 describe("handoff-verify — the command", () => {
 	/** Page drifts: the claim is in the page, the index is the correct fixture. */
 	const pageDrift: [string, string][] = [
@@ -1259,18 +1458,17 @@ describe("handoff-verify — the command", () => {
 	it("exits 0 and prints one ✓ per claim on the correct pair", () => {
 		const result = run(["--file", correctIndex()]);
 		expect(result.code).toBe(EXIT.OK);
-		// Fourteen ✓ lines plus two printed SKIPs (`--no-network` is not passed here, but the stub answers the
-		// board and the citation, so both resolve): the seven index families that emit a line — verified,
+		// Seventeen ✓ lines: the eight index families that emit a line — the cycle boundary, verified,
 		// budget, completeness, the citation, the cited sha, the counts, the next action — and the page's
 		// nine (dev, install, open, suite, modules, adrs, three sizes). Structure/shape/bounds emit nothing.
-		expect(result.out.split("\n").filter((line) => line.startsWith("✓"))).toHaveLength(16);
+		expect(result.out.split("\n").filter((line) => line.startsWith("✓"))).toHaveLength(17);
 		expect(result.out.split("\n").filter((line) => line.startsWith("✗"))).toHaveLength(0);
 		// The summary names what was checked in the same breath as what failed (#626).
-		expect(claimCount(result)).toBe(16);
-		expect(summaryOf(result)).toBe("handoff-verify: 0 drift(s) across 16 claim(s)");
+		expect(claimCount(result)).toBe(17);
+		expect(summaryOf(result)).toBe("handoff-verify: 0 drift(s) across 17 claim(s)");
 	});
 
-	it("the correct pair is nine page claims plus seven index families", () => {
+	it("the correct pair is nine page claims plus eight index families", () => {
 		// The compatibility pin (#579): the structural check emits NO pass line, so a clean document prints
 		// only its claims. The page pass is checks 2–7 (#607), so nine — `Verified:` moved to the index.
 		const page = evaluateStatePage(claimsOf("correct"), stub());
@@ -1279,7 +1477,7 @@ describe("handoff-verify — the command", () => {
 		expect(page.results.every((result: { ok: boolean; skipped: boolean }) => result.ok && !result.skipped)).toBe(true);
 		const index = evaluateIndex(indexOf("correct"), stub());
 		expect(index.drifts).toEqual([]);
-		expect(index.results).toHaveLength(7);
+		expect(index.results).toHaveLength(8);
 		const result = run(["--file", correctIndex()]);
 		expect(result.code).toBe(EXIT.OK);
 		expect(result.out).not.toContain(CODES.stateDrift);
@@ -1849,7 +2047,7 @@ describe("handoff-verify — the CLI seam", () => {
 				`- ${open}.`,
 			].join("\n"),
 		);
-		// The index: four §STATE lines, a bounded section set, and one pointer row at the page `pages()` finds.
+		// The index: five §STATE lines, a bounded section set, and one pointer row at the page `pages()` finds.
 		const indexFile = join(dir, "HANDOFF.md");
 		writeFileSync(
 			indexFile,
@@ -1863,6 +2061,7 @@ describe("handoff-verify — the CLI seam", () => {
 				"In flight: nothing",
 				`Next action: #${next} (open) — the scratch action`,
 				"Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → handoff/state.md",
+				"Cycle: scratch-cycle open 2026-11-08T06:00:00Z",
 				"",
 				"## Invariants",
 				"- the page holds every mechanical claim",
