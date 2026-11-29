@@ -210,6 +210,19 @@ function without(needle: string): string {
 	return text("correct").replace(needle, "");
 }
 
+/**
+ * The verdict's LAST line, the one a filter or a human reads (#626): `<d> drift(s) across <n> claim(s)`.
+ * The denominator is what was CHECKED, so a green run is a statement about a count, not a mood.
+ */
+function summaryOf(result: Run): string {
+	return result.out.split("\n").at(-1) ?? "";
+}
+
+/** The lines the summary counts as a claim: one ✓ or ✗ per claim, plus the printed skips. */
+function claimCount(result: Run): number {
+	return result.out.split("\n").filter((line) => line.startsWith("✓") || line.startsWith("✗") || line.startsWith("- ")).length;
+}
+
 function resultFor(results: { code?: string }[], code: string) {
 	return results.filter((result) => result.code === code);
 }
@@ -1182,7 +1195,9 @@ describe("handoff-verify — the command", () => {
 		// nine (dev, install, open, suite, modules, adrs, three sizes). Structure/shape/bounds emit nothing.
 		expect(result.out.split("\n").filter((line) => line.startsWith("✓"))).toHaveLength(16);
 		expect(result.out.split("\n").filter((line) => line.startsWith("✗"))).toHaveLength(0);
-		expect(result.out.split("\n").at(-1)).toBe("handoff-verify: 0 drift(s)");
+		// The summary names what was checked in the same breath as what failed (#626).
+		expect(claimCount(result)).toBe(16);
+		expect(summaryOf(result)).toBe("handoff-verify: 0 drift(s) across 16 claim(s)");
 	});
 
 	it("the correct pair is nine page claims plus seven index families", () => {
@@ -1230,7 +1245,7 @@ describe("handoff-verify — the command", () => {
 			const failures = result.out.split("\n").filter((line) => line.startsWith("✗"));
 			expect(failures).toHaveLength(1);
 			expect(failures[0].startsWith(`✗ ${code}: `)).toBe(true);
-			expect(result.out.split("\n").at(-1)).toBe("handoff-verify: 1 drift(s)");
+			expect(summaryOf(result)).toBe(`handoff-verify: 1 drift(s) across ${claimCount(result)} claim(s)`);
 		});
 
 		it(`reports ${name} (${side}) as structured drift under --json`, () => {
@@ -1250,7 +1265,8 @@ describe("handoff-verify — the command", () => {
 		const result = run(["--file", correctIndex(), "--no-network"]);
 		expect(result.code).toBe(EXIT.OK);
 		expect(result.out).toContain(`- Open: #426, #450 — skipped (--no-network:`);
-		expect(result.out.split("\n").at(-1)).toBe("handoff-verify: 0 drift(s)");
+		// A skipped claim is a reported claim: it is in the denominator, and its own line says why.
+		expect(summaryOf(result)).toBe(`handoff-verify: 0 drift(s) across ${claimCount(result)} claim(s)`);
 	});
 
 	it("keeps the skip notice off stdout under --json, so the machine reads JSON", () => {
@@ -1318,6 +1334,86 @@ describe("handoff-verify — the command", () => {
 		const parsed = parseArgs(["--root", "/elsewhere"]);
 		expect(parsed.ok && parsed.options.root).toBe("/elsewhere");
 		expect(parseArgs(["--json", "--json"]).ok).toBe(true);
+	});
+});
+
+/**
+ * #626, regression row 2 — the friction row `handoff-verify-exit-2-unreadable`: a `Verified:` sha with no
+ * captured report correctly produced exit 2, but the printed output read like a drift claim, and the human
+ * went to fix a claim that was not wrong. The vocabulary is now one line per outcome: every early return
+ * prints `handoff-verify: cannot check (<code>) — <detail>`, so an exit-2 run can never be mistaken for
+ * `N drift(s)`; and the exit-0/1 summary names the claim count beside the drift count.
+ */
+describe("handoff-verify — cannot check is never read as drift (#626)", () => {
+	/** One directory, two documents: an index and (optionally) its page. */
+	function docs(page: string | null, index = indexText("correct")): string {
+		const dir = mkdtempSync(join(tmpdir(), "brl-handoff-cannot-"));
+		if (page !== null) {
+			mkdirSync(join(dir, "handoff"), { recursive: true });
+			writeFileSync(join(dir, "handoff", "state.md"), page);
+		}
+		const indexFile = join(dir, "HANDOFF.md");
+		writeFileSync(indexFile, index);
+		return indexFile;
+	}
+
+	const blank = join(tmpdir(), "brl-626-absent");
+	const rows: [string, string, string[]][] = [
+		["usage", "usage", ["--nope"]],
+		["root-invalid", "root-invalid", ["--root", blank]],
+		["unreadable-file", "unreadable-file", ["--file", join(blank, "HANDOFF.md")]],
+		["no-state-section", "no-state-section", ["--file", docs(text("correct"), "# Handoff\n\nnothing mechanical here\n")]],
+		["state-page-missing", "state-page-missing", ["--file", docs(null)]],
+		["no-page-state", "no-page-state", ["--file", docs("# Page\n\nno state section\n")]],
+	];
+
+	for (const [name, code, argv] of rows) {
+		it(`names ${name} as a cannot-check, never as drift`, () => {
+			const result = run(argv);
+			expect(result.code).toBe(EXIT.USAGE);
+			expect(result.err).toContain("cannot check");
+			expect(result.err).toContain(`(${code})`);
+			// The shape, in full: the prefix a filter greps, the code, the detail.
+			expect(result.err).toMatch(/handoff-verify: cannot check \([a-z-]+\) — \S/);
+			// The DRIFT vocabulary is the thing being distinguished: exit 2 never prints it.
+			expect(result.err).not.toContain("drift(s)");
+			expect(result.out).not.toContain("drift(s)");
+		});
+	}
+
+	it("names a probe that cannot answer as probe-failed, keeping the input's own code", () => {
+		// The friction row's shape: the report resolver refuses `no-provenance-match`, and that refusal is the
+		// detail — the outer code says the CHECK could not run, the inner one says which input to fix.
+		const result = run(["--file", correctIndex()], stub({ report: () => {
+			throw new InputError("no-provenance-match: 186 candidate(s) under /root/reports, none names 4e0a1c9");
+		} }));
+		expect(result.code).toBe(EXIT.USAGE);
+		expect(result.err).toContain("cannot check (probe-failed)");
+		expect(result.err).toContain("no-provenance-match");
+		expect(result.err).not.toContain("drift(s)");
+	});
+
+	it("names the claim count beside the drift count, and still says drift(s) for a bad claim", () => {
+		const clean = run(["--file", correctIndex()]);
+		expect(clean.code).toBe(EXIT.OK);
+		expect(summaryOf(clean)).toBe(`handoff-verify: 0 drift(s) across ${claimCount(clean)} claim(s)`);
+		expect(claimCount(clean)).toBeGreaterThan(0);
+
+		// One bad claim is still exit 1 WITH the drift wording — the vocabulary did not get softer.
+		const drifted = run(["--file", pair("dev-sha-drift", "correct")]);
+		expect(drifted.code).toBe(EXIT.DRIFT);
+		expect(drifted.out).toContain("✗ dev-sha-drift");
+		expect(summaryOf(drifted)).toBe(`handoff-verify: 1 drift(s) across ${claimCount(drifted)} claim(s)`);
+	});
+
+	it("says `cannot check` even when a filtered run keeps only one line", () => {
+		// The filter in the friction row was `grep -E "Verified:|drift"`: the fix is that the ONE line an
+		// exit-2 run needs carries its own verdict, so a filter that drops `drift` cannot turn a refusal into
+		// silence that reads like a pass.
+		const result = run(["--file", docs(null)]);
+		const kept = result.err.split("\n").filter((line) => /Verified:|drift/.test(line));
+		expect(kept).toEqual([]);
+		expect(result.err.split("\n").some((line) => line.includes("cannot check (state-page-missing)"))).toBe(true);
 	});
 });
 
