@@ -971,7 +971,10 @@ describe("main — the two streams and the exit codes", () => {
 		// Re-pointed by #616: the settle row's two optional keyed columns (`--attempt`/`--cause`), the
 		// reader that parses them back, and eight `--selftest` cases (+393 source lines) — the store is
 		// still one `.mjs` entry, so only the LOC pin moves.
-		const SKILLS_SOURCE_LOC = 9102;
+		// Re-pointed by #625: `sprint-metrics.py` gained the `Cycle:` grammar, the `--handoff` window-start
+		// check (refuse / checked / not checked / unrecorded) and seven `--selftest` cases (+223 source
+		// lines) — same file, same surface, so the pin follows it rather than being relaxed.
+		const SKILLS_SOURCE_LOC = 9328;
 		const measured = measureSurface(surface("skills"), ROOT);
 		expect(measured.sourceLoc).toBe(SKILLS_SOURCE_LOC);
 		expect(measured.reference).toBeNull();

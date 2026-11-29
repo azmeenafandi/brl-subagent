@@ -13,10 +13,16 @@ inclusive of its whole day; naive bounds are read as UTC.
 Usage:
   python3 sprint-metrics.py [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--log <path>]
                             [--spawn-log <path>] [--out .development/METRICS.md]
-                            [--sprint "2026-08-16"]
+                            [--sprint "2026-08-16"] [--handoff .development/HANDOFF.md]
   python3 sprint-metrics.py --candidates <path> [--sprint <cycle>] [--since ..] [--until ..]
   python3 sprint-metrics.py --transport [--records <dir>] [--signatures <path>] [--limit N]
   python3 sprint-metrics.py --selftest   # window-boundary + reconcile + candidates guard (CI-wired)
+
+`--since` on the metrics run is the cycle's RECORDED start, not a remembered date (#625):
+when the handoff's `Cycle:` field says `open`, a `--since` that is not that instant exits 2
+naming both values.
+A `closed` field carries the close instant, so `--since` is not enforced at close (the row
+is written before the field flips); a handoff with no field warns and proceeds.
 
 Defaults: --since = today-1 day (covers the current sprint's work), --log = every session
 log for this project, --spawn-log = <cwd>/.pi/subagent-logs/brl-subagent.log
@@ -135,14 +141,16 @@ sprint — the only manual step, sharing the friction-log review cadence).
 """
 
 import argparse
+import contextlib
 import glob
 import hashlib
+import io
 import json
 import os
 import re
 import sys
 import tempfile
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, namedtuple
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -265,6 +273,97 @@ def _window_end(bound):
     return moment
 
 
+# The cycle boundary (issue #625). A cycle's metrics window starts at the instant the
+# handoff's §STATE records, never at a date the conductor remembers: the first close after
+# #625 was measured from "the day the cycle's spec was written", which double-counted the
+# previous cycle (66 dispatches / 73 spawns instead of 54 / 61). The field is the SAME
+# grammar the verifier checks — label, one of two states, a UTC instant with seconds and an
+# explicit `Z` — restated here because this file may not import JavaScript and a second
+# spelling of the boundary would be the free-text record again.
+CYCLE_LABEL = r"[a-z0-9][a-z0-9-]{0,63}"
+CYCLE_INSTANT = r"\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\dZ"
+CYCLE_RE = re.compile(
+    rf"^Cycle:[ \t]*({CYCLE_LABEL})[ \t]+(open|closed)[ \t]+({CYCLE_INSTANT})[ \t]*$"
+)
+
+# `state` is one of open | closed | absent | malformed. `at` is a UTC datetime for the two
+# valid states and None otherwise; `line` is what the handoff actually said.
+CycleField = namedtuple("CycleField", "state label at line")
+NO_CYCLE = CycleField("absent", "", None, "")
+
+
+def parse_cycle_field(text):
+    """The FIRST `Cycle:` line in a handoff, as a CycleField (#625).
+
+    Pure: no file is read here, so the self-test drives the grammar without a checkout.
+    `absent` and `malformed` are DIFFERENT states on purpose — a handoff with no field is
+    an honest old document (warn and proceed), while a field that does not parse is a
+    defect that would silently reintroduce the inferred window (refuse). The line is read
+    anywhere in the file rather than inside `## STATE` alone: the index holds exactly one,
+    and `handoff-verify` is what checks that it sits in §STATE, last.
+    """
+    for raw in str(text or "").splitlines():
+        line = raw.rstrip()
+        if not line.startswith("Cycle:"):
+            continue
+        match = CYCLE_RE.match(line)
+        if match is None:
+            return CycleField("malformed", "", None, line)
+        return CycleField(match.group(2), match.group(1), _parse_ts(match.group(3)), line)
+    return NO_CYCLE
+
+
+def _fmt_instant(moment):
+    """A UTC instant in the field's own grammar (`2026-11-29T02:19:00Z`)."""
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def check_window_start(since, since_given, cycle, handoff_path):
+    """Refuse a `--since` that is not the recorded cycle start (#625); return an exit code.
+
+    0 → proceed (and one line says what was or was not checked, NEVER silence);
+    2 → refuse, naming both instants and the field that was read.
+
+    The outcomes, each a self-test row:
+      open      `--since` must equal the field's instant (equality after normalisation, so
+                `+00:00` and `Z` are the same instant) — a plausible date is not enough;
+      closed    the field carries the CLOSE instant, not the open one, so `--since` is not
+                enforced: the close run writes the row before flipping the field;
+      absent    today's behaviour, with one line saying the window start is unrecorded;
+      malformed refuse — an unparseable boundary would be measured as a guess again.
+    """
+    if cycle.state == "absent":
+        print(f"  window start:    UNRECORDED — {handoff_path} has no `Cycle:` §STATE field, so "
+              f"the --since instant is unchecked; `Cycle: <label> open <instant>` records it (#625)")
+        return 0
+    if cycle.state == "malformed":
+        print(f"  window start:    REFUSED — the `Cycle:` field in {handoff_path} is not "
+              f"`Cycle: <label> <open|closed> <YYYY-MM-DDTHH:MM:SSZ>` (#625): {cycle.line!r}. Fix the "
+              f"field; a window measured from an unparseable boundary is a guess.",
+              file=sys.stderr)
+        return 2
+    recorded = _fmt_instant(cycle.at)
+    if cycle.state == "closed":
+        print(f"  window start:    NOT CHECKED — cycle `{cycle.label}` is CLOSED and the field carries "
+              f"the close instant ({recorded}), not the open one; the close run writes its METRICS row "
+              f"before flipping the field, so --since is not enforced here")
+        return 0
+    if not since_given:
+        print(f"  window start:    NOT CHECKED — cycle `{cycle.label}` opened at {recorded} (§STATE), "
+              f"but --since was not given; the default window ({since}) is not the recorded start")
+        return 0
+    given = _parse_ts(since)
+    if given != cycle.at:
+        print(f"  window start:    REFUSED — --since {since!r} is not the instant the `Cycle:` field "
+              f"in {handoff_path} records: cycle `{cycle.label}` opened at {recorded}. Pass "
+              f"`--since {recorded}` (normalisation: `+00:00` and `Z` are the same instant).",
+              file=sys.stderr)
+        return 2
+    print(f"  window start:    CHECKED — --since {since!r} equals the `{cycle.label}` open instant "
+          f"recorded in {handoff_path}")
+    return 0
+
+
 def in_range(ts: str, since: str, until: str) -> bool:
     """True if ts falls in [since, until] — TRUE timestamp comparison.
 
@@ -315,6 +414,76 @@ SELFTEST_CASES = [
     ("invalid since bound excluded", "2026-10-10T05:00:00Z", "not-a-date", "2026-10-13", False),
     ("missing until bound excluded", "2026-10-10T05:00:00Z", "2026-10-10", "", False),
 ]
+
+
+# Window-start self-test (issue #625, Rule 11 mechanical guard). The field is the window's
+# only durable start, so the four outcomes are pinned: a mismatch REFUSES naming both
+# instants, a normalised match proceeds, a closed field is not enforced (the close run
+# writes its row first), and a handoff with no field warns instead of guessing silently.
+CYCLE_SELFTEST_CASES = [
+    {"name": "a --since that is not the recorded open instant is REFUSED, naming both",
+     "since": "2026-11-27T00:00:00Z",
+     "handoff": "## STATE\nCycle: front-door open 2026-11-27T12:30:00Z\n",
+     "code": 2,
+     "stderr": ["2026-11-27T00:00:00Z", "2026-11-27T12:30:00Z", "`Cycle:`"]},
+    {"name": "the recorded instant MATCHES after normalisation (`+00:00` vs `Z`)",
+     "since": "2026-11-27T12:30:00+00:00",
+     "handoff": "Cycle: front-door open 2026-11-27T12:30:00Z\n",
+     "code": 0, "stdout": ["CHECKED"]},
+    {"name": "a naive --since is read as UTC (the file's stated convention)",
+     "since": "2026-11-27T12:30:00",
+     "handoff": "Cycle: front-door open 2026-11-27T12:30:00Z\n",
+     "code": 0, "stdout": ["CHECKED"]},
+    {"name": "a CLOSED cycle carries the close instant, so --since is not enforced",
+     "since": "2026-11-27T00:00:00Z",
+     "handoff": "Cycle: front-door closed 2026-11-28T15:35:00Z\n",
+     "code": 0, "stdout": ["NOT CHECKED", "CLOSED"]},
+    {"name": "a handoff with no Cycle: field proceeds and SAYS the window is unrecorded",
+     "since": "2026-11-27T00:00:00Z",
+     "handoff": "## STATE\nVerified: 4c1d9ab (2026-11-08)\n",
+     "code": 0, "stdout": ["UNRECORDED"]},
+    {"name": "a malformed Cycle: field is REFUSED by name, never inferred",
+     "since": "2026-11-27T12:30:00Z",
+     "handoff": "Cycle: front-door open 2026-11-27T12:30Z\n",
+     "code": 2, "stderr": ["REFUSED", "Cycle: <label>"]},
+    {"name": "an open cycle with no --since says the default is not the recorded start",
+     "since": "2026-11-28",
+     "since_given": False,
+     "handoff": "Cycle: front-door open 2026-11-27T12:30:00Z\n",
+     "code": 0, "stdout": ["NOT CHECKED", "2026-11-27T12:30:00Z"]},
+]
+
+
+def run_cycle_case(case):
+    """Run one window-start case, capturing both streams; return (ok, detail, problems)."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = check_window_start(
+            case["since"], case.get("since_given", True),
+            parse_cycle_field(case["handoff"]), ".development/HANDOFF.md")
+    problems = []
+    if code != case["code"]:
+        problems.append(f"exit {code} != {case['code']}")
+    for wanted in case.get("stdout", []):
+        if wanted not in out.getvalue():
+            problems.append(f"stdout missing {wanted!r}")
+    for wanted in case.get("stderr", []):
+        if wanted not in err.getvalue():
+            problems.append(f"stderr missing {wanted!r}")
+    detail = (out.getvalue() + err.getvalue()).strip().replace("\n", " ")
+    return (not problems), detail, problems
+
+
+def run_cycle_selftest():
+    """The window-start checks; a broken case fails its row instead of crashing the run."""
+    try:
+        checks = []
+        for case in CYCLE_SELFTEST_CASES:
+            ok, detail, problems = run_cycle_case(case)
+            checks.append((case["name"], ok, detail + (f" [{'; '.join(problems)}]" if problems else "")))
+        return checks
+    except Exception as exc:  # noqa: BLE001 — a named failure, never a stack trace
+        return [("window start", False, f"{type(exc).__name__}: {exc}")]
 
 
 # Reconcile self-test (issue #489). Hermetic: every fixture is written to a temp
@@ -552,14 +721,16 @@ def run_selftest() -> int:
     proves the extractor and the derivations it feeds (#574); the transport-death checks
     (#572) close the table on the corpus that pins the default report's line.
     """
+    cycle_checks = run_cycle_selftest()
     candidate_checks = run_candidate_selftest()
     transport_checks = run_transport_selftest()
     legacy_total = len(SELFTEST_CASES) + len(RECONCILE_SELFTEST_CASES)
-    total = (legacy_total + len(DISPATCH_SELFTEST_CASES) + len(candidate_checks)
-             + len(transport_checks))
+    total = (legacy_total + len(DISPATCH_SELFTEST_CASES) + len(cycle_checks)
+             + len(candidate_checks) + len(transport_checks))
     print(f"sprint-metrics --selftest: {len(SELFTEST_CASES)} boundary cases "
           f"+ {len(RECONCILE_SELFTEST_CASES)} reconcile cases "
           f"+ {len(DISPATCH_SELFTEST_CASES)} dispatch-result cases "
+          f"+ {len(cycle_checks)} window-start cases "
           f"+ {len(candidate_checks)} candidate cases "
           f"+ {len(transport_checks)} transport-death cases ({legacy_total} legacy)")
     failures = 0
@@ -582,6 +753,11 @@ def run_selftest() -> int:
         mark = "✓" if ok else "✗"
         detail = line + (f" [{'; '.join(problems)}]" if problems else "")
         print(f"  {mark} {case['name']}: {detail}")
+        if not ok:
+            failures += 1
+    for name, ok, detail in cycle_checks:
+        mark = "✓" if ok else "✗"
+        print(f"  {mark} {name}: {detail}")
         if not ok:
             failures += 1
     for name, ok, detail in candidate_checks:
@@ -2043,20 +2219,52 @@ def fmt_dispatches(m):
     return f"{line} · spawns: {m['spawns']} · Δ {m['delta']}"
 
 
-def fmt_table(m, sprint):
-    """Render the metrics row for METRICS.md (one sprint per row)."""
+ABSENT_CELL = "—"
+
+
+def normalize_bound(bound):
+    """A window bound as METRICS.md records it (#625): the instant, normalised to UTC.
+
+    A time-suffixed bound becomes `YYYY-MM-DDTHH:MM:SSZ` so the verifier can compare it to
+    the `Cycle:` field as an INSTANT (the row is the boundary's evidence, not a second
+    spelling of it). A date-only bound keeps its date — it is a whole-day window, not an
+    instant — and an unparseable one is written as given, never invented.
+    """
+    text = str(bound or "").strip()
+    moment = _parse_ts(text)
+    if moment is None:
+        return text or ABSENT_CELL
+    if len(text) <= 10:
+        return moment.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    return _fmt_instant(moment)
+
+
+def fmt_table(m, sprint, since=None, until=None):
+    """Render the metrics row for METRICS.md (one sprint per row).
+
+    `Since`/`Until` are the LAST two columns (#625): the window the row was computed from,
+    written from the flags the run was given. A row that predates the columns carries `—`.
+    """
     return (
         f"| {sprint} | {m['total_dispatches']} | {m['foreground']}/{m['background']} "
         f"| {m['success_rate']}% ({m['done']}/{m['runs_settled']}) | {m['failed_rate']}% ({m['failed']}) "
         f"| {m['retries']} | {m['retry_success_rate']}% ({m['retry_success']}/{m['retries']}) "
-        f"| {m['zero_work']} ({m['zero_work_rate']}%) | {m['poll_per_dispatch']} | {m['steers']} | {m['stops']} |"
+        f"| {m['zero_work']} ({m['zero_work_rate']}%) | {m['poll_per_dispatch']} | {m['steers']} | {m['stops']} "
+        f"| {normalize_bound(since)} | {normalize_bound(until)} |"
     )
 
 
 def main():
     ap = argparse.ArgumentParser(description="Derive sprint metrics from the pi session log.")
-    ap.add_argument("--since", default=(datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d"))
+    # `--since` defaults BELOW, after parsing, because "given" and "defaulted" are different
+    # questions since #625: only a GIVEN --since is compared to the cycle's recorded start.
+    ap.add_argument("--since", default=None,
+                    help="window start (default: yesterday); compared to the `Cycle:` field in "
+                         "--handoff when the cycle is open — a mismatch exits 2")
     ap.add_argument("--until", default=datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    ap.add_argument("--handoff", default=os.path.join(".development", "HANDOFF.md"),
+                    help="handoff index the `Cycle:` boundary is read from (default: %(default)s); "
+                         "a handoff with no field warns, and an open cycle's --since is checked")
     ap.add_argument("--log", action="append", help="explicit session log path (repeatable)")
     ap.add_argument("--spawn-log", action="append",
                     help="explicit extension spawn-log path (repeatable; default: "
@@ -2079,6 +2287,9 @@ def main():
     ap.add_argument("--selftest", action="store_true",
                     help="run the window-boundary + reconcile + candidates self-test and exit (no logs needed)")
     args = ap.parse_args()
+    since_given = args.since is not None
+    if args.since is None:
+        args.since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
 
     # The two refused combinations of §D1, checked BEFORE any mode runs: a mode that cannot
     # honour its own invariant must never be reached by a longer argument list.
@@ -2096,6 +2307,21 @@ def main():
 
     if args.candidates:
         sys.exit(run_candidates(args))
+
+    # The cycle boundary is checked BEFORE any log is read (#625): a window measured from a
+    # remembered date is the defect, so the refusal costs nothing and names the fix. The handoff
+    # is read here, not in the extraction path, because a missing handoff is not a metrics input
+    # (the selftest is hermetic and `--candidates` keeps its own contract).
+    try:
+        handoff_text = Path(args.handoff).read_text(encoding="utf-8")
+        cycle = parse_cycle_field(handoff_text)
+    except OSError as exc:
+        print(f"  window start:    UNRECORDED — cannot read {args.handoff} ({exc}); the --since "
+              f"instant is unchecked")
+        cycle = NO_CYCLE
+    window_code = check_window_start(args.since, since_given, cycle, args.handoff)
+    if window_code != 0:
+        sys.exit(window_code)
 
     log_paths = args.log or sorted(glob.glob(SESSION_GLOB))
     if not log_paths:
@@ -2164,8 +2390,8 @@ def main():
         out_path = Path(args.out)
         header = (
             "| Sprint | Dispatches | FG/BG | Success | Failed | Retries | Retry succ | "
-            "Zero-work | Poll/dispatch | Steer | Stop |\n"
-            "|--------|-----------|-------|---------|--------|---------|------------|----------|--------------|-------|------|"
+            "Zero-work | Poll/dispatch | Steer | Stop | Since | Until |\n"
+            "|--------|-----------|-------|---------|--------|---------|------------|----------|--------------|-------|------|-------|-------|"
         )
         if not out_path.exists():
             out_path.write_text(
@@ -2178,7 +2404,7 @@ def main():
             if "| Sprint | Dispatches |" not in content:
                 out_path.write_text(content.rstrip() + "\n\n" + header + "\n", encoding="utf-8")
         with open(out_path, "a", encoding="utf-8") as f:
-            f.write(fmt_table(m, sprint) + "\n")
+            f.write(fmt_table(m, sprint, args.since, args.until) + "\n")
         print(f"  → appended row to {out_path}")
 
     if not reconcile_ok:
