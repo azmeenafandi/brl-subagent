@@ -4,11 +4,11 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: b251bf8 (2026-11-29)
-In flight: #632 (fix/632-reconcile-exception) — the reconcile can acknowledge a probe spawn
-Next action: #632 (open) — the metrics reconcile cannot acknowledge a conductor probe spawn
+Verified: 274153a (2026-11-29)
+In flight: nothing
+Next action: #631 (open) — the S6 suite reads the harness's ambient depth; cycle "guard-reach" closed, release on your go
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
-Cycle: guard-reach open 2026-11-29T02:19:00Z
+Cycle: guard-reach closed 2026-11-29T05:00:20Z
 
 ## Invariants
 - (f) reads the provenance ledger; the recheck line is *resolved*, never typed

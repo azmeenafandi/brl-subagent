@@ -3,11 +3,11 @@
 The mechanical snapshot #607 moved out of the index. Read by `node scripts/handoff-verify.mjs` — every
 line below is a claim it recomputes, and a drift means the claim is wrong, never the checker.
 
-- **dev** @ `0caa945` — **#625 fixed** (PR #630: the cycle boundary is a §STATE instant, and an open cycle's `--since` is compared to it; `0caa945` merges `e7033cd` and `ab7337c`); on top of #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
-- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 0caa945`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
-- **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#626` closed by #629 (`02f32c3`)**; **`#625` closed by #630 (`0caa945`)**; **`#632` filed** (the metrics reconcile has no sanctioned way to acknowledge a conductor probe spawn).
-  Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #628, #631, #632.
-- **Suite:** 158 files / **3704** (3703 passed, 0 failed, 1 skipped) captured at `b251bf8` — measured on
+- **dev** @ `274153a` — **#625 fixed** (PR #630: the cycle boundary is a §STATE instant, and an open cycle's `--since` is compared to it; `0caa945` merges `e7033cd` and `ab7337c`); on top of #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
+- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 274153a`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
+- **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#626` closed by #629 (`02f32c3`)**; **`#625` closed by #630 (`0caa945`)**; **`#632` closed by #633 (`6ba9380`)**; **`#628` and `#631` filed**.
+  Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #628, #631.
+- **Suite:** 158 files / **3704** (3703 passed, 0 failed, 1 skipped) captured at `274153a` — measured on
   pi 1.7.0; typecheck clean; docs guards current (**66 modules**, **29 ADRs**). Sizes: `index.ts` 382; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,533; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `background-guard.ts` 295; `lib/handoff-claims.mjs` 1,635; `handoff-verify.mjs` 555.
 
 ## Open items
@@ -128,10 +128,14 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   Focused review `approve-with-nits` (C2, record `916c9f23…`), three mutations red as predicted. Carried nits: a quoted
   path keeps its quotes in the refusal message, and `BARE_PATH_RE` truncates at `:` (a rare false negative).
 
-- **Cycle `guard-reach` — OPEN 2026-11-29** (opened 2026-11-29T02:19Z, recorded in the §STATE field
-  `Cycle: guard-reach open 2026-11-29T02:19:00Z` since #625 made the boundary a verifier-recomputed field; the
-  friction-log OPEN row keeps the same instant). Theme: the guard's reach — rule #5 enforced for the *default*
-  (background) dispatch shape. First unit: **#620**.
+- **Cycle `guard-reach` — CLOSED 2026-11-29** (opened 2026-11-29T02:19:00Z, closed 2026-11-29T05:00:20Z; the boundary is
+  the §STATE `Cycle:` field #625 made recomputable, and the METRICS row records the same window). Units: **#620**
+  the guard's reach (`52230cd`), **#626** one predicate per verifier (`02f32c3`), **#625** the cycle boundary as a
+  field (`0caa945`), **#632** the reconcile exception (`6ba9380`, blocker). Metrics: 17 dispatches (5 fg / 12 bg),
+  19 spawns, Δ 2 (1 retry + 1 acknowledged probe start), 16/18 done (88.9%). Rule 11: seven classes, one occurrence
+  each, no new P0; both prior-cycle P0s (#625, #626) closed. Close record: `.development/FRICTION_LOG.md`
+  (2026-11-29, `process`); dispositions `.development/FRICTION_DISPOSITIONS.md` (window 234–243, 8/8 rows).
+  **Release: the maintainer's call.**
 
 - **Filed separately:** the `noJev` guard accepts exponent-form numbers (`1e+21`, `1e-7`) through the real coercion
   path — a shipped-code defect, not a Unit 1 deliverable.
