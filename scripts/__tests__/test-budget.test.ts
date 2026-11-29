@@ -971,7 +971,16 @@ describe("main — the two streams and the exit codes", () => {
 		// Re-pointed by #616: the settle row's two optional keyed columns (`--attempt`/`--cause`), the
 		// reader that parses them back, and eight `--selftest` cases (+393 source lines) — the store is
 		// still one `.mjs` entry, so only the LOC pin moves.
-		const SKILLS_SOURCE_LOC = 9102;
+		// Re-pointed by #625: `sprint-metrics.py` gained the `Cycle:` grammar, the `--handoff` window-start
+		// check (refuse / checked / not checked / unrecorded) and seven `--selftest` cases (+223 source
+		// lines) — same file, same surface, so the pin follows it rather than being relaxed.
+		// Re-pointed again by #625 (pre-review defect): the instant's seconds are OPTIONAL and normalised to
+		// seconds, so the grammar and its self-test rows grow by 28 — one relaxed component, not a relaxed
+		// check (a date and a naive instant are still refused).
+		// Re-pointed by #625 (review fix): the calendar check (`_real_instant`), the defensive `at is None`
+		// guard in `check_window_start`, and five `--selftest` rows for impossible days and the leap day
+		// (+54 source lines) — the same file, so the pin follows it rather than being relaxed.
+		const SKILLS_SOURCE_LOC = 9410;
 		const measured = measureSurface(surface("skills"), ROOT);
 		expect(measured.sourceLoc).toBe(SKILLS_SOURCE_LOC);
 		expect(measured.reference).toBeNull();

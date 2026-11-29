@@ -8,6 +8,7 @@ Verified: 97d62ea (2026-11-29)
 In flight: nothing
 Next action: #625 (open) — P0: the cycle boundary is not recorded, so the metrics window is inferred
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
+Cycle: guard-reach open 2026-11-29T02:19:00Z
 
 ## Invariants
 - (f) reads the provenance ledger; the recheck line is *resolved*, never typed

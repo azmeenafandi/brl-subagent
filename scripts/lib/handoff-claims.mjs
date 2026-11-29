@@ -2,7 +2,7 @@
 // without a repo, a network or a subprocess (issue #495, and #607 for the index).
 //
 // TWO DOCUMENTS since #607. `.development/HANDOFF.md` is an INDEX: a section-bounded front page whose
-// §STATE is four lines (Verified · In flight · Next action · Index) and whose §Invariants/§Pointers/
+// §STATE is five lines (Verified · In flight · Next action · Index · Cycle) and whose §Invariants/§Pointers/
 // §Resume protocol are bounded lists. The mechanical claims — dev sha, install, `Open:`, `Suite:`,
 // modules, ADRs, file sizes — live in a PAGE, `.development/handoff/state.md`, in the grammar this module
 // has always parsed. `parseClaims` is unchanged byte for byte: the page is read by the same function, so
@@ -57,7 +57,7 @@
 //
 // The INDEX pass (`evaluateIndex`, #607) runs on `.development/HANDOFF.md` and is what makes "no
 // history, no counts" mechanical rather than editorial: its contribution is STRUCTURE (the H2 set and
-// the absence of H3), FORM (four §STATE fields, every line bounded), SIZE (the per-session budget), SET
+// the absence of H3), FORM (five §STATE fields, every line bounded), SIZE (the per-session budget), SET
 // RELATIONS (every page indexed, every indexed page present), LIVENESS (an issue/sha/path citation is
 // still true) and the ONE next action. It never parses a claim grammar: there are no claims in the
 // index, which is the point. Residual, stated: this is structural smallness, not a proof that no prose
@@ -75,6 +75,7 @@
 //   suite-claim-missing · suite-count-drift · suite-red
 //   modules-missing · modules-drift · adrs-missing · adrs-drift
 //   file-missing · file-size-drift
+//   cycle-metrics-missing · cycle-metrics-drift
 
 /** "Cannot check" — no report, no `dev` ref, `gh` unavailable, an unreadable input. Exit 2, never drift. */
 export class InputError extends Error {}
@@ -115,6 +116,10 @@ export const CODES = Object.freeze({
 	nextActionAmbiguous: "next-action-ambiguous",
 	nextActionIssueMissing: "next-action-issue-missing",
 	nextActionStateMissing: "next-action-state-missing",
+	// #625 — the cycle boundary. A closed `Cycle:` line is a claim that a METRICS row records the same
+	// close instant, so the boundary the window is measured from is never a free-text guess.
+	cycleMetricsMissing: "cycle-metrics-missing",
+	cycleMetricsDrift: "cycle-metrics-drift",
 });
 
 const SHA = "[0-9a-f]{7,40}";
@@ -920,7 +925,7 @@ export function evaluateStatePage(claims, probe, options = {}) {
 //
 // The measurement that produced this: 62% of the old handoff was the `Since the last handover` chain —
 // loaded on every resume, at every compaction, and never acted on. Deleting it by hand would regrow, so
-// the guarantee is STRUCTURAL: a fixed H2 set, four §STATE lines, a bound on every section, a byte
+// the guarantee is STRUCTURAL: a fixed H2 set, five §STATE lines, a bound on every section, a byte
 // budget, no counts in prose, and every citation still true. Each rule has a named code, so the failure
 // mode is a red check rather than a judgement call about whether a paragraph is "history".
 //
@@ -972,13 +977,91 @@ const BACKTICK_SHA_RE = /`([0-9a-f]{7,40})`/g;
 const COUNT_UNIT_RE =
 	/(?<![\w#.,/-])\d[\d,]*(?!\d)[ \t]*(?:files?|tests?|lines?|modules?|ADRs?|issues?|commands?|dispatches?|spawns?)\b/g;
 
-/** The four §STATE fields, in order. `Verified:` carries a sha; the other three carry text. */
+/** A cycle label: lower-case, digits and dashes, never empty, at most 64 characters. */
+const CYCLE_LABEL = "[a-z0-9][a-z0-9-]{0,63}";
+/**
+ * A UTC instant with an explicit `Z` only, its SECONDS OPTIONAL (#625). The field is the boundary a
+ * metrics window is measured from, so a bare date is not enough to name it: a wrong start double-counted
+ * a whole cycle (66 dispatches instead of 54). The seconds are optional because the issue's own example
+ * is minute-precision (`closed 2026-11-28T15:35Z`) — a grammar that refuses its specification's example
+ * is the defect — and both forms are ONE instant, normalised to seconds before any comparison.
+ * Range-checked (month 01–12, day 01–31, hour 00–23, minute and second 00–59) — and, since the day range
+ * cannot know that February has 28 of them, CALENDAR-checked after the match by `cycleInstantIsReal`:
+ * a date that does not exist is not a boundary (see that function for why `Date.parse` is not the check).
+ */
+const CYCLE_INSTANT = "\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])T(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?Z";
+const CYCLE_RE = new RegExp(`^Cycle:[ \\t]*(${CYCLE_LABEL})[ \\t]+(open|closed)[ \\t]+(${CYCLE_INSTANT})[ \\t]*$`);
+/** The seconds component, which a minute-precision instant omits (`T15:35Z`). */
+const CYCLE_SECONDS_RE = /T\d{2}:\d{2}:\d{2}Z$/;
+
+/**
+ * The instant at SECOND precision: a minute-precision form gains its `:00` (#625). The two spellings are
+ * one boundary, so normalising here — before the closed-cycle and `--since` comparisons — is what makes
+ * `2026-11-28T15:35Z` and `2026-11-28T15:35:00Z` equal rather than a drift the maintainer must fix.
+ */
+function normaliseCycleInstant(instant) {
+	return CYCLE_SECONDS_RE.test(instant) ? instant : `${instant.slice(0, -1)}:00Z`;
+}
+
+/**
+ * True when the matched instant names a date that EXISTS (#625). `CYCLE_INSTANT` range-checks each
+ * component but cannot know how many days a month has, so `2026-02-30` matches it — and `Date.parse`
+ * is not the check, because it silently normalises that to March 2. The calendar comes from `Date`
+ * and the comparison is against the components the line itself wrote: a constructed instant whose
+ * UTC fields do not round-trip is impossible, whatever the regex allowed. Leap years are `Date`'s
+ * arithmetic, not a hand-rolled month table. The caller has already matched `CYCLE_RE`, which is what
+ * makes splitting the fixed-shape instant safe.
+ */
+function cycleInstantIsReal(instant) {
+	const [date, time] = instant.split("T");
+	const [year, month, day] = date.split("-").map(Number);
+	const [hour, minute, second = 0] = time.slice(0, -1).split(":").map(Number);
+	// `Date.UTC` maps a year of 0–99 to 1900–1999, so the matched year is set after construction.
+	const at = new Date(Date.UTC(2000, month - 1, day, hour, minute, second));
+	at.setUTCFullYear(year);
+	return (
+		at.getUTCFullYear() === year &&
+		at.getUTCMonth() === month - 1 &&
+		at.getUTCDate() === day &&
+		at.getUTCHours() === hour &&
+		at.getUTCMinutes() === minute &&
+		at.getUTCSeconds() === second
+	);
+}
+
+/**
+ * Parse a `Cycle:` line — `Cycle: <label> <open|closed> <ISO instant>` — or `null` (#625). Exported
+ * because the tests need the same grammar the shape check uses: a second spelling of the boundary is
+ * exactly the free-text record this replaces. `at` is always second precision, whatever the line wrote.
+ */
+export function parseCycle(line) {
+	const match = CYCLE_RE.exec(String(line ?? ""));
+	if (match === null) return null;
+	// A grammar-legal but non-existent date is refused here, so `state-shape` names the line: a
+	// boundary that is not a moment in time would otherwise travel as the `at` of a closed cycle.
+	if (!cycleInstantIsReal(match[3])) return null;
+	return { label: match[1], state: match[2], at: normaliseCycleInstant(match[3]) };
+}
+
+/**
+ * The five §STATE fields, in order. `Verified:` carries a sha, `Cycle:` a parsed boundary; the other
+ * three carry text. `Cycle:` is LAST so the four fields older readers know keep their positions.
+ */
 const STATE_FIELD_RES = Object.freeze([
 	{ name: "Verified", re: new RegExp(`^Verified:[ \\t]*(${SHA})\\b`) },
 	{ name: "In flight", re: /^In flight:[ \t]*(.+)$/ },
 	{ name: "Next action", re: /^Next action:[ \t]*(.+)$/ },
 	{ name: "Index", re: /^Index:[ \t]*(.+)$/ },
+	// `Cycle:` is accepted by the PARSER, not the regex: the day range cannot know that February has
+	// 28 of them, and a shape check trusting `CYCLE_RE` alone would pass a date that does not exist
+	// while every other check sees no boundary at all (#625). One acceptance authority, two readers.
+	{ name: "Cycle", re: CYCLE_RE, accept: (line) => parseCycle(line) !== null },
 ]);
+
+/** A §STATE field's acceptance test: its regex, unless the field names a stricter `accept`. */
+function acceptsField(field, line) {
+	return field.accept === undefined ? field.re.test(line) : field.accept(line);
+}
 
 /** Every `### text` heading, outside fenced code blocks — the same fence rule as `scanHeadings`. */
 function scanH3(text) {
@@ -1019,9 +1102,9 @@ function numberedLines(lines, spanOf) {
 }
 
 /**
- * The index as the checks need it: headings (H2 and H3), the four §STATE lines, the bounded sections,
- * the `## Pointers` links, and the citations the liveness check resolves. Pure parsing — no fact is
- * fetched here, so a fixture can pin the grammar without a repo.
+ * The index as the checks need it: headings (H2 and H3), the five §STATE lines, the parsed cycle
+ * boundary, the bounded sections, the `## Pointers` links, and the citations the liveness check
+ * resolves. Pure parsing — no fact is fetched here, so a fixture can pin the grammar without a repo.
  */
 export function parseIndex(text) {
 	const raw = String(text);
@@ -1035,6 +1118,12 @@ export function parseIndex(text) {
 	const numbered = (name) => numberedLines(lines, bodySpan(lines, boundaries, name));
 	const stateLines = numbered("STATE").filter((entry) => entry.line.trim() !== "");
 	const verifiedField = stateLines.length > 0 ? STATE_FIELD_RES[0].re.exec(stateLines[0].line) : null;
+	// The cycle boundary, wherever the line sits: a reordered `Cycle:` is the shape check's finding, but the
+	// boundary itself is still readable, and reading it is what makes a closed cycle checkable at all.
+	const cycleEntry = stateLines
+		.map((entry) => ({ entry, cycle: parseCycle(entry.line) }))
+		.find((found) => found.cycle !== null);
+	const cycle = cycleEntry === undefined ? null : { ...cycleEntry.cycle, line: cycleEntry.entry.number };
 	const firstH2 = structure.headings.length === 0 ? lines.length : structure.headings[0].line - 1;
 	const pointerRows = numbered("Pointers").filter((entry) => /^\|/.test(entry.line));
 	const pointerLinks = [];
@@ -1079,6 +1168,7 @@ export function parseIndex(text) {
 		h3,
 		stateLines,
 		verified: verifiedField === null ? null : { sha: verifiedField[1] },
+		cycle,
 		preamble: lines.slice(0, firstH2).filter((line) => line.trimStart().startsWith(">")),
 		invariants: numbered("Invariants").filter((entry) => /^- /.test(entry.line)),
 		pointers: pointerRows,
@@ -1089,6 +1179,58 @@ export function parseIndex(text) {
 		shas,
 		counts,
 	};
+}
+
+/**
+ * One table row's cells, `|`-stripped and trimmed — or `null` when the line is not a table row.
+ */
+function tableCells(line) {
+	const trimmed = String(line).trim();
+	if (!trimmed.startsWith("|")) return null;
+	return trimmed.slice(1).replace(/\|$/, "").split("|").map((cell) => cell.trim());
+}
+
+/** The cell a row is missing because the table predates the column (#625): an em dash, never a guess. */
+const ABSENT_CELL = "—";
+
+/**
+ * Parse a METRICS.md table cell as an epoch millisecond instant, or `null` (#625). An instant carries a
+ * time and a zone (`Z` or an offset), so a date-only cell, an em dash and a free-text bound are all
+ * `null` — and `null` never matches a closed cycle's close instant. The epoch is the normalisation:
+ * `02:19Z`, `02:19:00Z` and `02:19:00+00:00` are one instant.
+ */
+export function parseInstant(text) {
+	const trimmed = String(text ?? "").trim();
+	if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})$/.test(trimmed)) return null;
+	const ms = Date.parse(trimmed);
+	return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * The rows of a METRICS.md table, keyed by the header the file states (#625). A row with fewer cells than
+ * the header gets `—` for the missing ones: the table predates `Since`/`Until`, so its historical rows
+ * must parse as "no bounds recorded" rather than as drift-by-omission. Pure — the probe does the reading.
+ */
+export function parseMetricsRows(text) {
+	const rows = [];
+	let header = null;
+	for (const line of String(text).split("\n")) {
+		const cells = tableCells(line);
+		if (cells === null) continue;
+		if (header === null) {
+			if ((cells[0] ?? "").toLowerCase() === "sprint") header = cells.map((cell) => cell.toLowerCase());
+			continue;
+		}
+		// The `|---|` separator carries no data, in any of its alignment spellings.
+		if (cells.every((cell) => /^:?-{2,}:?$/.test(cell))) continue;
+		const cell = (name) => {
+			const at = header.indexOf(name);
+			const value = at === -1 ? "" : cells[at] ?? "";
+			return value === "" || value === ABSENT_CELL ? ABSENT_CELL : value;
+		};
+		rows.push({ sprint: cells[0] ?? "", since: cell("since"), until: cell("until") });
+	}
+	return rows;
 }
 
 /**
@@ -1132,14 +1274,15 @@ function checkIndexStructure(index) {
 }
 
 /**
- * Check 0b — the four §STATE lines, in order, and a bound on every line (`state-shape`). The four fields
+ * Check 0b — the five §STATE lines, in order, and a bound on every line (`state-shape`). The five fields
  * are what makes the injection self-sufficient: a session that sees only §STATE knows the tree, what is
- * running, what is next, and where the pages are.
+ * running, what is next, where the pages are, and which cycle it is in — the boundary included, because a
+ * window measured from a remembered date is a window that was inferred (#625).
  */
 function checkIndexShape(index) {
 	const results = [];
 	const fields = index.stateLines;
-	if (fields.length !== 4) {
+	if (fields.length !== STATE_FIELD_RES.length) {
 		const names = STATE_FIELD_RES.map((field) => field.name).join(" · ");
 		results.push(
 			drift(
@@ -1147,19 +1290,19 @@ function checkIndexShape(index) {
 				`STATE ${fields.length}`,
 				`exactly ${names}`,
 				`${fields.length} non-blank line(s)`,
-				`STATE ${fields.length} — §STATE has ${fields.length} non-blank line(s) and the contract is exactly the four lines ${names}, in that order; a snapshot that grew a paragraph is the shape #607 replaces`,
+				`STATE ${fields.length} — §STATE has ${fields.length} non-blank line(s) and the contract is exactly the five lines ${names}, in that order; a snapshot that grew a paragraph is the shape #607 replaces`,
 			),
 		);
 	} else {
 		for (const [at, field] of STATE_FIELD_RES.entries()) {
-			if (field.re.test(fields[at].line)) continue;
+			if (acceptsField(field, fields[at].line)) continue;
 			results.push(
 				drift(
 					CODES.stateShape,
 					`STATE line ${fields[at].number}`,
 					`the \`${field.name}:\` line`,
 					fields[at].line.slice(0, 80),
-					`STATE line ${fields[at].number} — not the \`${field.name}:\` line; the four fields are ordered, so a missing or reordered one is drift at the line that holds it`,
+					`STATE line ${fields[at].number} — not the \`${field.name}:\` line; the five fields are ordered (\`Cycle:\` last), so a missing or reordered one is drift at the line that holds it`,
 				),
 			);
 		}
@@ -1406,15 +1549,78 @@ function checkNextAction(index) {
 }
 
 /**
+ * Check 0d — the cycle boundary (`cycle-metrics-missing` / `cycle-metrics-drift`, #625). The `Cycle:`
+ * field is the ONLY record of when the cycle opened; a closed cycle is a claim that the METRICS table
+ * holds a row for that label whose `Until` is the close instant and whose `Since` is a recorded instant.
+ *
+ * An OPEN cycle needs no row — the row is written at close — so the probe is not read at all, and a
+ * clone with no METRICS.md still verifies while a cycle is open. A CLOSED cycle with no METRICS.md, or
+ * with no row for its label, is a DRIFT, not a cannot-check: the file lives in the repo the index
+ * describes, so its absence is evidence against the claim rather than an unreadable environment fact
+ * (an existing file that cannot be READ is still exit 2 — the probe throws `InputError` for that).
+ *
+ * A row whose bounds are `—` never matches: the table predates these columns, and inventing bounds for
+ * a historical row is the inference this issue exists to remove.
+ */
+function checkCycleMetrics(index, probe) {
+	const cycle = index.cycle;
+	// No parseable `Cycle:` line: `state-shape` already names it, and inventing a second finding for the
+	// same typo would bury the one that says what the line must look like.
+	if (cycle === null) return [];
+	const claim = `Cycle ${cycle.label} ${cycle.state}`;
+	if (cycle.state === "open") {
+		return [
+			pass(
+				claim,
+				`${claim} at ${cycle.at} — an open cycle needs no metrics row; the close writes it from this field`,
+			),
+		];
+	}
+	const rows = probe.metricsRows();
+	const row = rows.find((entry) => entry.sprint === cycle.label);
+	if (row === undefined) {
+		return [
+			drift(
+				CODES.cycleMetricsMissing,
+				claim,
+				`a METRICS row for \`${cycle.label}\` in <dir-of-index>/METRICS.md`,
+				`no row for \`${cycle.label}\` (${rows.length} row(s) read)`,
+				`${claim} — §STATE says the cycle closed at ${cycle.at} and the metrics table holds no row for \`${cycle.label}\`; the close writes that row from this field, so a closed cycle without one has no recorded window`,
+			),
+		];
+	}
+	const closedAt = parseInstant(cycle.at);
+	const since = parseInstant(row.since);
+	const until = parseInstant(row.until);
+	const problems = [];
+	if (since === null) problems.push(`Since is \`${row.since}\`, not a recorded instant`);
+	if (until === null || closedAt === null || until !== closedAt) problems.push(`Until is \`${row.until}\`, the cycle closed at ${cycle.at}`);
+	if (problems.length === 0) {
+		return [pass(claim, `${claim} — the \`${cycle.label}\` row records the same window (Since ${row.since} · Until ${row.until})`)];
+	}
+	return [
+		drift(
+			CODES.cycleMetricsDrift,
+			claim,
+			`Since <a recorded instant> · Until ${cycle.at}`,
+			`Since ${row.since} · Until ${row.until}`,
+			`${claim} — the \`${cycle.label}\` row does not record the boundary §STATE states: ${problems.join("; ")}`,
+		),
+	];
+}
+
+/**
  * The index pass, in the spec's fixed order: structure/shape, verified, budget, completeness, liveness,
  * counts, next action. `Verified:` is checked here (and only here) because the index owns it: the page
- * takes its sha as the head the suite report must match.
+ * takes its sha as the head the suite report must match. The cycle boundary rides with the shape group —
+ * it is a §STATE field, checked against the table the close writes.
  */
 export function evaluateIndex(index, probe, options = {}) {
 	const context = { noNetwork: options.noNetwork === true, injected: options.issuesInjected === true };
 	const shape = [...checkIndexStructure(index), ...checkIndexShape(index), ...checkIndexBounds(index)];
 	const results = [
 		...shape,
+		...checkCycleMetrics(index, probe),
 		checkVerified({ verified: index.verified }, probe),
 		checkIndexBudget(index),
 		...checkIndexCompleteness(index, probe),

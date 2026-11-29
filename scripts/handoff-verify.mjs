@@ -2,7 +2,7 @@
 // Purpose: Diffs the handoff against the repo — the INDEX's shape and citations (seven checks) and the
 // STATE PAGE's mechanical claims (checks 2–7) — one command (issue #495, index #607).
 //
-// TWO DOCUMENTS since #607. `.development/HANDOFF.md` is an index: four §STATE lines, bounded
+// TWO DOCUMENTS since #607. `.development/HANDOFF.md` is an index: five §STATE lines, bounded
 // §Invariants/§Pointers/§Resume protocol sections, no counts. The mechanical claims it used to carry live
 // in the page `.development/handoff/state.md` (below the index's own directory), in the SAME grammar
 // `parseClaims` has always read. Two passes, one verdict:
@@ -92,7 +92,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { countLines } from "./check-test-budget.mjs";
 import { collectDecisions } from "./docs-decisions.mjs";
 import { collectModules } from "./docs-arch.mjs";
-import { InputError, evaluateIndex, evaluateStatePage, isHandoffOwnCommit, parseClaims, parseIndex } from "./lib/handoff-claims.mjs";
+import {
+	InputError,
+	evaluateIndex,
+	evaluateStatePage,
+	isHandoffOwnCommit,
+	parseClaims,
+	parseIndex,
+	parseMetricsRows,
+} from "./lib/handoff-claims.mjs";
 import { resolveReport } from "./lib/suite-report.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -101,6 +109,8 @@ export const ROOT = join(HERE, "..");
 export const DEFAULT_FILE = join(".development", "HANDOFF.md");
 /** The page the index points at, relative to the index's own directory (#607 D1). */
 export const STATE_PAGE = join("handoff", "state.md");
+/** The metrics ledger, beside the index; read only when `Cycle:` says `closed` (#625). */
+export const METRICS = "METRICS.md";
 
 export const USAGE =
 	"usage: handoff-verify.mjs [--root <path>] [--file <handoff-index>] [--report <vitest-json-report>] [--report-dir <dir>] [--issues <gh-issue-list.json>] [--no-network] [--json]";
@@ -111,7 +121,7 @@ export const USAGE =
  * a bounded line can still hold a sentence, so the residual is stated rather than claimed away.
  */
 export const SCOPE =
-	"out of scope by design: the MEANING of the index's prose — a bounded line can still hold a sentence, so the guarantee is smallness with a named shape (H2 set · four §STATE fields · section bounds · budget · citations · no counts), and a page is opened on demand rather than read here";
+	"out of scope by design: the MEANING of the index's prose — a bounded line can still hold a sentence, so the guarantee is smallness with a named shape (H2 set · five §STATE fields · section bounds · budget · citations · no counts), and a page is opened on demand rather than read here";
 
 /** Exit codes, named so the docs and the tests cannot drift from the script. */
 export const EXIT = Object.freeze({ OK: 0, DRIFT: 1, USAGE: 2 });
@@ -288,6 +298,10 @@ export function resolveDevClaim(root) {
  * index's directory first and then the checkout root — the two places a row can name), an issue's state
  * (`issueState`, `gh issue view`), and dev ancestry for a cited sha (`isAncestorOfDev`, not `isAncestor`:
  * a citation names a commit on the branch the index describes, and a worktree's HEAD is not that branch).
+ * Its FIFTH fact is the cycle boundary (#625): `metricsRows()` reads `<dir-of-index>/METRICS.md` and
+ * parses the table, so the closed-cycle check can compare the field against the row the close wrote.
+ * A missing file is `[]` (the check reports the absent row as drift); a file that EXISTS but cannot be
+ * read is `InputError` (exit 2), because an unreadable ledger is an environment fault, not a claim.
  *
  * `indexFile` is the resolved index path, so `pages`/`pointerExists` resolve against the directory the
  * index actually lives in — `--file` may name any document, and its pages are its own.
@@ -328,6 +342,17 @@ export function createRepoProbe(root, { report = "", reportDir = "", issues = ""
 		// Index directory first (a page row reads `handoff/state.md`), then the checkout root (a skill row reads
 		// `.pi/skills/handoff/SKILL.md`). Both are places a `## Pointers` row legitimately names.
 		pointerExists: (target) => existsSync(resolve(indexDir, target)) || existsSync(resolve(root, target)),
+		// The cycle boundary's evidence (#625). An absent ledger yields no rows (drift when the field says
+		// `closed`: the row is the record the close owes); an unreadable one is a cannot-check, never a guess.
+		metricsRows: () => {
+			const path = join(indexDir, METRICS);
+			if (!existsSync(path)) return [];
+			try {
+				return parseMetricsRows(readFileSync(path, "utf8"));
+			} catch (error) {
+				throw new InputError(`${path}: ${describeError(error)}`);
+			}
+		},
 		issueState: (number) => {
 			const result = spawnSync("gh", ["issue", "view", String(number), "--json", "number,state"], { cwd: root, encoding: "utf8" });
 			if (result.error) throw new InputError(`gh issue view ${number}: ${describeError(result.error)}`);

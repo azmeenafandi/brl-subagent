@@ -8,6 +8,7 @@ Verified: 4c1d9ab (2026-11-08)
 In flight: nothing
 Next action: the fixture's next action
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → HANDOFF.md §Invariants · handoff/state.md
+Cycle: fixture-cycle open 2026-11-08T06:00:00Z
 
 ## Invariants
 - a page holds the mechanical claims, so the index holds none

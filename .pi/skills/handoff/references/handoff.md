@@ -2,7 +2,7 @@
 
 `.development/HANDOFF.md` holds the conductor's current state, and it is read by a fresh session that
 has none of the conversation's context — re-injected after every compaction. Since #607 it is an
-**index**: a front page with four §STATE lines and bounded lists. The mechanical claims live in the
+**index**: a front page with five §STATE lines and bounded lists. The mechanical claims live in the
 **page** `.development/handoff/state.md`, and the invariant list in `.development/handoff/invariants.md`.
 
 Why the split: 62% of the old handoff was the `### Since the last handover` chain — loaded on every
@@ -25,6 +25,7 @@ Verified: <sha> (<date>)
 In flight: <one line, or `nothing`>
 Next action: #<n> (open) — <one line>
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → <the pages>
+Cycle: <label> <open|closed> <YYYY-MM-DDTHH:MM[:SS]Z>
 
 ## Invariants
 - ≤ 8 bullet lines, each a rule, never a status
@@ -43,7 +44,7 @@ Rules the verifier enforces, one code each:
 | Rule | Code |
 |---|---|
 | the H2 set is exactly `STATE · Invariants · Pointers · Resume protocol`; no `### ` heading | `state-drift` |
-| §STATE is exactly the four lines, in that order; every index line ≤160 characters | `state-shape` |
+| §STATE is exactly the five lines, in that order (`Cycle:` LAST); every index line ≤160 characters | `state-shape` |
 | preamble ≤2 `>` lines · §Invariants ≤8 bullets · §Pointers ≤12 `|` rows · §Resume ≤3 commands | `section-over-bound` |
 | the whole file ≤80 lines and ≤8 KB | `over-budget` |
 | every `handoff/*.md` page is linked from §Pointers, and every linked page exists | `unindexed-page` / `dead-link` |
@@ -51,9 +52,39 @@ Rules the verifier enforces, one code each:
 | no bare count in prose, even inside a blockquote (units: files · tests · lines · modules · ADRs · issues · commands · dispatches · spawns) | `unattributed-count` |
 | exactly one `Next action:` line, citing `#<n>` in the state `(open)` | `next-action-ambiguous` / `next-action-issue-missing` / `next-action-state-missing` |
 | the index's `Verified:` is an ancestor of HEAD, and nothing on `dev` after it touches a non-handoff path | `verified-not-ancestor` / `verified-drift` / `verified-missing` |
+| a `closed` `Cycle:` names a METRICS row for its label whose `Since` is a recorded instant and whose `Until` is the close instant | `cycle-metrics-missing` / `cycle-metrics-drift` |
 
 The `Index:` line carries the **verify-before-acting** instruction, so a session that sees only the
 injected §STATE still knows to run the verifier first. `§STATE` ≤ 2,000 bytes is the measured receipt.
+
+## The `Cycle:` field — the window's start, recorded (#625)
+
+```
+Cycle: <label> <open|closed> <YYYY-MM-DDTHH:MM[:SS]Z>
+```
+
+- **label** `^[a-z0-9][a-z0-9-]{0,63}$` — the cycle's name, the METRICS row's `Sprint` cell.
+- **state** exactly `open` or `closed`.
+- **instant** a UTC ISO instant with an explicit `Z`, its **seconds optional** and normalised to
+  seconds before any comparison (`…T15:35Z` and `…T15:35:00Z` are ONE instant). A date is not the
+  boundary: a window measured from "the day the spec was written" double-counted a whole cycle
+  (66 dispatches instead of 54), which is why the grammar refuses one.
+- The line is **LAST** in §STATE, so the first four fields keep their positions for older readers
+  (the extension's injection included).
+
+`open` carries the **open** instant; `closed` carries the **close** instant (a closed cycle's open
+instant lives in its METRICS row's `Since`). The verifier recomputes the rest:
+
+- an **open** cycle needs no metrics row — the row is written at close;
+- a **closed** cycle must have a METRICS row whose `Sprint` cell is the label, whose `Since` is a
+  recorded instant (not `—`) and whose `Until` **is** the close instant (compared as instants, so
+  `Z` and `+00:00` agree). Missing ⇒ `cycle-metrics-missing`; mismatched ⇒ `cycle-metrics-drift`,
+  naming both values. The table predates these columns, so a historical row carries `—` — and a row
+  with `—` bounds never matches a closed cycle. Bounds are never invented; the close writes them.
+
+The field costs one line of the index's 80-line budget. It is the ONLY durable record of when the
+cycle opened: `sprint-metrics.py` refuses a `--since` that is not this instant (exit 2, naming both),
+so the close no longer infers a window from memory.
 
 ## The pages — `.development/handoff/`
 
@@ -122,7 +153,7 @@ permissive for a report captured by hand, and its success line names the head an
 **Exit 2 is "cannot check", never "holds".** No report, no `dev` ref, no `gh`, an injected board that
 cannot answer a `(closed)` claim, a bad flag, and since #607 a **missing page** (`state-page-missing`).
 Every exit-2 line starts `handoff-verify: cannot check (<code>) — <detail>`, so it can never be read as
-the `N drift(s)` summary; the summary (exit 0 or 1) names the claim count: `0 drift(s) across 16 claim(s)`.
+the `N drift(s)` summary; the summary (exit 0 or 1) names the claim count: `0 drift(s) across 17 claim(s)`.
 A drift is exit 1 and means the CLAIM is wrong — fix the claim, never the script.
 
 **Out of scope by design — the meaning of the prose.** The index is checked for shape, size, set

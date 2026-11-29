@@ -6,9 +6,10 @@
 ## STATE
 Verified: 4c1d9ab (2026-11-08)
 In flight: nothing
-Cycle: the fixture's cycle, an extra field §STATE does not promise
 Next action: #426 (open) — the fixture's next action
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → HANDOFF.md §Invariants · handoff/state.md
+Cycle: fixture-cycle open 2026-11-08T06:00:00Z
+Summary: an extra field §STATE does not promise
 
 ## Invariants
 - a page holds the mechanical claims, so the index holds none

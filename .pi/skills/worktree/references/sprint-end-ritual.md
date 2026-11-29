@@ -8,12 +8,16 @@
 
 **Trigger: a CYCLE boundary — never a worktree event.**
 
-A cycle **opens** when the conductor records one line in the HANDOFF STATE block —
-`Cycle: <theme>` — usually right after a release, or when a direction is agreed. It **closes**
-when the maintainer declares it: normally at release planning ("does this release close the
-cycle?"), with this ritual executed **BEFORE the release ritual** (its outputs — the metrics row,
-the board state, the candidates — feed the release docs and the next cycle's opening); or, for a
-release-less arc running longer than ~3 weeks, at the maintainer's call.
+A cycle **opens** when the conductor writes one line in the HANDOFF index's §STATE block —
+`Cycle: <label> open <YYYY-MM-DDTHH:MM[:SS]Z>` — usually right after a release, or when a direction is
+agreed. That instant is the metrics window's start (#625): it is a §STATE field the verifier checks,
+not a prose note, so `sprint-metrics.py --since` is **compared to it** (seconds optional in the
+field, normalised before the comparison, so `15:35Z` and `15:35:00Z` are one instant) and a
+mismatched window exits 2 naming both instants. It **closes** when the maintainer declares it:
+normally at release planning
+("does this release close the cycle?"), with this ritual executed **BEFORE the release ritual** (its
+outputs — the metrics row, the board state, the candidates — feed the release docs and the next
+cycle's opening); or, for a release-less arc running longer than ~3 weeks, at the maintainer's call.
 
 **The machine does not tire, the human does.** Do not infer a cycle end from a release, a merged
 PR, or a worktree teardown; wait to be told.
@@ -32,6 +36,19 @@ At cycle end, ALL FOUR run — they share one cadence:
    filters to the instant; naive bounds are read as UTC), so the window can end exactly at the
    declaration. Review the row alongside the friction log: the log answers WHY, the metrics
    answer HOW MANY.
+
+   **The start is the field, not a remembered date (#625).** `--since` is compared to the `Cycle:`
+   instant in `.development/HANDOFF.md` (override the path with `--handoff <path>`): while the cycle
+   is `open`, a `--since` that is not that exact instant exits **2**, naming both, so a plausible
+   date (the day the spec was written) can no longer double-count the previous cycle. `+00:00` and
+   `Z` are the same instant. A `closed` field carries the close instant, so `--since` is not
+   enforced there — **the close writes the row BEFORE flipping the field to `closed <instant>`**,
+   which is the only order that works: while the field is open its instant is the `--since` the run
+   must pass, and once the row exists the flip records the close. A handoff with no `Cycle:` field
+   proceeds with one line saying the window start is unrecorded — never silently. The row's
+   `Since`/`Until` cells are written from the same two flags, so the table and the field agree by
+   construction, and `handoff-verify` recomputes it (`cycle-metrics-missing` /
+   `cycle-metrics-drift`).
 
    **Count reconciliation is mechanical now (U4, #489).** The tool counts direct
    `delegate_task` calls **and** codemode-routed ones, then reconciles the dispatch count
