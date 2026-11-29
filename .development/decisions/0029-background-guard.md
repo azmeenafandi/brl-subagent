@@ -151,6 +151,12 @@ the new load. A set would be erased by whichever instance shut down first; the c
 deleted at zero so a guard that stops loading cannot keep the warning silent forever. Each instance
 releases at most once, so a duplicate shutdown cannot release somebody else's registration.
 
+The decrement is unconditional across reasons (`quit | reload | new | resume | fork`), which is safe
+because the warning's latch is per factory invocation: a reason that merely rebinds the session
+(`new`, `resume`, `fork`) releases the count but cannot produce a warning (the latch that saw the
+session start is the one that would fire, and it already answered), and the next `/reload` re-arms
+before any fresh latch can read the marker.
+
 At `session_start` the extension warns **once per process** when `processChecks` is on, a guard is
 named, and its count is zero. Absent or `"none"` is silent. The read fails open: a missing or foreign
 marker reads as empty counts, never as a throw.
