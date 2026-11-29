@@ -980,7 +980,11 @@ describe("main — the two streams and the exit codes", () => {
 		// Re-pointed by #625 (review fix): the calendar check (`_real_instant`), the defensive `at is None`
 		// guard in `check_window_start`, and five `--selftest` rows for impossible days and the leap day
 		// (+54 source lines) — the same file, so the pin follows it rather than being relaxed.
-		const SKILLS_SOURCE_LOC = 9410;
+		// Re-pointed by #632: `sprint-metrics.py` gained the acknowledged-exception pair (its argument-time
+		// refusal, the under-count-only bound, the line and the row's provenance comment) and the
+		// reconcile/argument self-test cases (+238 source lines) — same file, same surface, so the pin
+		// follows it rather than being relaxed.
+		const SKILLS_SOURCE_LOC = 9648;
 		const measured = measureSurface(surface("skills"), ROOT);
 		expect(measured.sourceLoc).toBe(SKILLS_SOURCE_LOC);
 		expect(measured.reference).toBeNull();
