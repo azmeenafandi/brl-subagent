@@ -985,9 +985,9 @@ const CYCLE_LABEL = "[a-z0-9][a-z0-9-]{0,63}";
  * a whole cycle (66 dispatches instead of 54). The seconds are optional because the issue's own example
  * is minute-precision (`closed 2026-11-28T15:35Z`) — a grammar that refuses its specification's example
  * is the defect — and both forms are ONE instant, normalised to seconds before any comparison.
- * Range-checked (month 01–12, day 01–31, hour 00–23, minute and second 00–59); the day-of-month is NOT
- * calendar-checked (2026-02-31 parses), a residual that costs nothing here — a close instant is written
- * by the close run, never typed from a calendar.
+ * Range-checked (month 01–12, day 01–31, hour 00–23, minute and second 00–59) — and, since the day range
+ * cannot know that February has 28 of them, CALENDAR-checked after the match by `cycleInstantIsReal`:
+ * a date that does not exist is not a boundary (see that function for why `Date.parse` is not the check).
  */
 const CYCLE_INSTANT = "\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])T(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?Z";
 const CYCLE_RE = new RegExp(`^Cycle:[ \\t]*(${CYCLE_LABEL})[ \\t]+(open|closed)[ \\t]+(${CYCLE_INSTANT})[ \\t]*$`);
@@ -1004,6 +1004,32 @@ function normaliseCycleInstant(instant) {
 }
 
 /**
+ * True when the matched instant names a date that EXISTS (#625). `CYCLE_INSTANT` range-checks each
+ * component but cannot know how many days a month has, so `2026-02-30` matches it — and `Date.parse`
+ * is not the check, because it silently normalises that to March 2. The calendar comes from `Date`
+ * and the comparison is against the components the line itself wrote: a constructed instant whose
+ * UTC fields do not round-trip is impossible, whatever the regex allowed. Leap years are `Date`'s
+ * arithmetic, not a hand-rolled month table. The caller has already matched `CYCLE_RE`, which is what
+ * makes splitting the fixed-shape instant safe.
+ */
+function cycleInstantIsReal(instant) {
+	const [date, time] = instant.split("T");
+	const [year, month, day] = date.split("-").map(Number);
+	const [hour, minute, second = 0] = time.slice(0, -1).split(":").map(Number);
+	// `Date.UTC` maps a year of 0–99 to 1900–1999, so the matched year is set after construction.
+	const at = new Date(Date.UTC(2000, month - 1, day, hour, minute, second));
+	at.setUTCFullYear(year);
+	return (
+		at.getUTCFullYear() === year &&
+		at.getUTCMonth() === month - 1 &&
+		at.getUTCDate() === day &&
+		at.getUTCHours() === hour &&
+		at.getUTCMinutes() === minute &&
+		at.getUTCSeconds() === second
+	);
+}
+
+/**
  * Parse a `Cycle:` line — `Cycle: <label> <open|closed> <ISO instant>` — or `null` (#625). Exported
  * because the tests need the same grammar the shape check uses: a second spelling of the boundary is
  * exactly the free-text record this replaces. `at` is always second precision, whatever the line wrote.
@@ -1011,6 +1037,9 @@ function normaliseCycleInstant(instant) {
 export function parseCycle(line) {
 	const match = CYCLE_RE.exec(String(line ?? ""));
 	if (match === null) return null;
+	// A grammar-legal but non-existent date is refused here, so `state-shape` names the line: a
+	// boundary that is not a moment in time would otherwise travel as the `at` of a closed cycle.
+	if (!cycleInstantIsReal(match[3])) return null;
 	return { label: match[1], state: match[2], at: normaliseCycleInstant(match[3]) };
 }
 
@@ -1023,8 +1052,16 @@ const STATE_FIELD_RES = Object.freeze([
 	{ name: "In flight", re: /^In flight:[ \t]*(.+)$/ },
 	{ name: "Next action", re: /^Next action:[ \t]*(.+)$/ },
 	{ name: "Index", re: /^Index:[ \t]*(.+)$/ },
-	{ name: "Cycle", re: CYCLE_RE },
+	// `Cycle:` is accepted by the PARSER, not the regex: the day range cannot know that February has
+	// 28 of them, and a shape check trusting `CYCLE_RE` alone would pass a date that does not exist
+	// while every other check sees no boundary at all (#625). One acceptance authority, two readers.
+	{ name: "Cycle", re: CYCLE_RE, accept: (line) => parseCycle(line) !== null },
 ]);
+
+/** A §STATE field's acceptance test: its regex, unless the field names a stricter `accept`. */
+function acceptsField(field, line) {
+	return field.accept === undefined ? field.re.test(line) : field.accept(line);
+}
 
 /** Every `### text` heading, outside fenced code blocks — the same fence rule as `scanHeadings`. */
 function scanH3(text) {
@@ -1258,7 +1295,7 @@ function checkIndexShape(index) {
 		);
 	} else {
 		for (const [at, field] of STATE_FIELD_RES.entries()) {
-			if (field.re.test(fields[at].line)) continue;
+			if (acceptsField(field, fields[at].line)) continue;
 			results.push(
 				drift(
 					CODES.stateShape,

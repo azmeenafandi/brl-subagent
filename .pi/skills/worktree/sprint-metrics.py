@@ -281,7 +281,10 @@ def _window_end(bound):
 # and OPTIONAL seconds — restated here because this file may not import JavaScript and a
 # second spelling of the boundary would be the free-text record again. Seconds are optional
 # because the issue's own example is minute-precision (`closed 2026-11-28T15:35Z`); both
-# spellings are normalised to seconds before any comparison, so they are one instant.
+# spellings are normalised to seconds before any comparison, so they are one instant. The day range
+# cannot know that February has 28 of them, so the date is CALENDAR-checked after the match
+# (`_real_instant`): a date that does not exist is not a boundary, and must never reach
+# `_fmt_instant` as None (#625).
 CYCLE_LABEL = r"[a-z0-9][a-z0-9-]{0,63}"
 CYCLE_INSTANT = r"\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?Z"
 CYCLE_RE = re.compile(
@@ -309,6 +312,26 @@ def _normalise_instant(instant):
     return instant[:-1] + ":00Z"
 
 
+def _real_instant(instant):
+    """The parsed instant when it names a date that exists, else None (#625).
+
+    `CYCLE_INSTANT` range-checks each component but cannot know how many days a month has, so
+    `2026-02-30` matches it. `datetime.fromisoformat` already refuses such a day, and the round-trip
+    below is the explicit claim: the constructed value must print back the components the line wrote,
+    so no parser leniency can normalise an impossible day into the next month. Leap years are
+    `datetime`'s arithmetic, not a hand-rolled month table.
+    """
+    moment = _parse_ts(instant)
+    if moment is None:
+        return None
+    moment = moment.astimezone(timezone.utc)
+    round_trip = (
+        f"{moment.year:04d}-{moment.month:02d}-{moment.day:02d}"
+        f"T{moment.hour:02d}:{moment.minute:02d}:{moment.second:02d}Z"
+    )
+    return moment if round_trip == instant else None
+
+
 def parse_cycle_field(text):
     """The FIRST `Cycle:` line in a handoff, as a CycleField (#625).
 
@@ -326,7 +349,12 @@ def parse_cycle_field(text):
         match = CYCLE_RE.match(line)
         if match is None:
             return CycleField("malformed", "", None, line)
-        return CycleField(match.group(2), match.group(1), _parse_ts(_normalise_instant(match.group(3))), line)
+        # A grammar-legal but non-existent date is malformed too: `open`/`closed` promise an instant,
+        # and `at=None` in either state used to reach `_fmt_instant` as an `AttributeError` (#625).
+        at = _real_instant(_normalise_instant(match.group(3)))
+        if at is None:
+            return CycleField("malformed", "", None, line)
+        return CycleField(match.group(2), match.group(1), at, line)
     return NO_CYCLE
 
 
@@ -348,12 +376,16 @@ def check_window_start(since, since_given, cycle, handoff_path):
                 enforced: the close run writes the row before flipping the field;
       absent    today's behaviour, with one line saying the window start is unrecorded;
       malformed refuse — an unparseable boundary would be measured as a guess again.
+
+    A `closed`/`open` field whose `at` is None is malformed as well: the two states PROMISE an instant,
+    so the guard is here rather than only in `parse_cycle_field`, and no future caller can hand a
+    missing instant to `_fmt_instant` (#625 — that was an uncaught `AttributeError`, never a refusal).
     """
     if cycle.state == "absent":
         print(f"  window start:    UNRECORDED — {handoff_path} has no `Cycle:` §STATE field, so "
               f"the --since instant is unchecked; `Cycle: <label> open <instant>` records it (#625)")
         return 0
-    if cycle.state == "malformed":
+    if cycle.state == "malformed" or cycle.at is None:
         print(f"  window start:    REFUSED — the `Cycle:` field in {handoff_path} is not "
               f"`Cycle: <label> <open|closed> <YYYY-MM-DDTHH:MM[:SS]Z>` (#625): {cycle.line!r}. Fix the "
               f"field; a window measured from an unparseable boundary is a guess.",
@@ -474,6 +506,28 @@ CYCLE_SELFTEST_CASES = [
      "since": "2026-11-27T12:30:00Z",
      "handoff": "Cycle: front-door open 2026-11-27T12:30:00\n",
      "code": 2, "stderr": ["REFUSED", "Cycle: <label>"]},
+    # An impossible calendar date used to reach `_fmt_instant(None)` and crash with an uncaught
+    # `AttributeError`. The crash shape IS the regression: the row asserts the named refusal.
+    {"name": "an IMPOSSIBLE date (2026-02-30) is REFUSED by name — no AttributeError traceback",
+     "since": "2026-02-30T00:00:00Z",
+     "handoff": "Cycle: front-door open 2026-02-30T00:00Z\n",
+     "code": 2, "stderr": ["REFUSED", "Cycle: <label>", "2026-02-30T00:00Z"]},
+    {"name": "an IMPOSSIBLE date (2026-04-31) is REFUSED by name (a 30-day month)",
+     "since": "2026-04-30T00:00:00Z",
+     "handoff": "Cycle: front-door open 2026-04-31T00:00Z\n",
+     "code": 2, "stderr": ["REFUSED", "2026-04-31T00:00Z"]},
+    {"name": "an IMPOSSIBLE date (2026-06-31) is REFUSED by name (a 30-day month)",
+     "since": "2026-06-30T00:00:00Z",
+     "handoff": "Cycle: front-door open 2026-06-31T00:00Z\n",
+     "code": 2, "stderr": ["REFUSED", "2026-06-31T00:00Z"]},
+    {"name": "a LEAP DAY (2024-02-29) is a real date and is CHECKED, not refused",
+     "since": "2024-02-29T00:00:00Z",
+     "handoff": "Cycle: front-door open 2024-02-29T00:00Z\n",
+     "code": 0, "stdout": ["CHECKED", "2024-02-29T00:00:00Z"]},
+    {"name": "a NON-leap 2026-02-29 is REFUSED by name",
+     "since": "2026-02-28T00:00:00Z",
+     "handoff": "Cycle: front-door open 2026-02-29T00:00Z\n",
+     "code": 2, "stderr": ["REFUSED", "2026-02-29T00:00Z"]},
     {"name": "an open cycle with no --since says the default is not the recorded start",
      "since": "2026-11-28",
      "since_given": False,

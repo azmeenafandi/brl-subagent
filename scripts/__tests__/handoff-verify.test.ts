@@ -1270,6 +1270,13 @@ describe("handoff-verify — the cycle boundary (#625)", () => {
 		expect(parseCycle("Cycle: front-door closed 2026-11-28T15:35Z")?.at).toBe(
 			parseCycle("Cycle: front-door closed 2026-11-28T15:35:00Z")?.at,
 		);
+		// A LEAP DAY names a date that exists, so it is a boundary like any other — the calendar check
+		// must refuse impossible days WITHOUT learning a month table that says February never has 29.
+		expect(parseCycle("Cycle: guard-reach open 2024-02-29T00:00Z")).toEqual({
+			label: "guard-reach",
+			state: "open",
+			at: "2024-02-29T00:00:00Z",
+		});
 		for (const malformed of [
 			"Cycle: guard reach open 2026-11-29T02:19:00Z", // a space in the label
 			"Cycle: Guard-reach open 2026-11-29T02:19:00Z", // upper case
@@ -1282,6 +1289,15 @@ describe("handoff-verify — the cycle boundary (#625)", () => {
 			"Cycle: guard-reach open 2026-11-29", // a date is not an instant
 			"Cycle: guard-reach open 2026-13-29T02:19:00Z", // month range
 			"Cycle: guard-reach open 2026-11-29T24:19:00Z", // hour range
+			// The regex cannot know how many days a month has: these match it and are NOT dates. `Date.parse`
+			// is not the check — it normalises `2026-02-30` to March 2 — so the parser round-trips the
+			// components the line wrote against the constructed instant (#625).
+			"Cycle: guard-reach open 2026-02-30T00:00Z", // February has no 30th
+			"Cycle: guard-reach open 2026-04-31T00:00Z", // April has no 31st
+			"Cycle: guard-reach open 2026-06-31T00:00Z",
+			"Cycle: guard-reach open 2026-02-29T00:00Z", // 2026 is not a leap year
+			"Cycle: guard-reach open 2026-00-10T00:00Z", // month 00 is outside the range
+			"Cycle: guard-reach open 2026-13-01T00:00Z",
 			"Cycle:",
 			"Cycle: guard-reach",
 			"",
@@ -1325,6 +1341,26 @@ describe("handoff-verify — the cycle boundary (#625)", () => {
 			// The message names the exact shape, so the fix is a shape and not a hunt.
 			expect(results.find((entry: { ok: boolean }) => !entry.ok).line, malformed).toContain("`Cycle:` last");
 		}
+	});
+
+	it("names state-shape at the Cycle: line for an impossible calendar date, and passes the leap day", () => {
+		// The regression (#625): the regex accepts `2026-02-30`, and before the calendar check the line
+		// passed the shape arm while every boundary reader saw NO cycle — drift that named nothing.
+		for (const impossible of ["2026-02-30T00:00Z", "2026-04-31T00:00Z", "2026-06-31T00:00Z"]) {
+			const { results, drifts } = evaluateIndex(
+				parseIndex(indexWithState([...FIVE.slice(0, 4), `Cycle: fixture-cycle open ${impossible}`])),
+				stub(),
+			);
+			expect(drifts.map((entry: { code: string }) => entry.code), impossible).toEqual([CODES.stateShape]);
+			expect(drifts[0].claim, impossible).toBe("STATE line 11");
+			// The message names the exact shape, so the fix is a shape and not a hunt.
+			expect(results.find((entry: { ok: boolean }) => !entry.ok).line, impossible).toContain("`Cycle:` last");
+		}
+		// The leap day is a real instant: no drift, and the boundary is readable from the same parse.
+		const leap = "Cycle: fixture-cycle open 2024-02-29T00:00Z";
+		const parsed = parseIndex(indexWithState([...FIVE.slice(0, 4), leap]));
+		expect(parsed.cycle?.at).toBe("2024-02-29T00:00:00Z");
+		expect(evaluateIndex(parsed, stub()).drifts).toEqual([]);
 	});
 
 	it("passes an OPEN cycle without reading the metrics ledger", () => {

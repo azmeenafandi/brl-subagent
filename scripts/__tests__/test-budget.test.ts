@@ -977,7 +977,10 @@ describe("main — the two streams and the exit codes", () => {
 		// Re-pointed again by #625 (pre-review defect): the instant's seconds are OPTIONAL and normalised to
 		// seconds, so the grammar and its self-test rows grow by 28 — one relaxed component, not a relaxed
 		// check (a date and a naive instant are still refused).
-		const SKILLS_SOURCE_LOC = 9356;
+		// Re-pointed by #625 (review fix): the calendar check (`_real_instant`), the defensive `at is None`
+		// guard in `check_window_start`, and five `--selftest` rows for impossible days and the leap day
+		// (+54 source lines) — the same file, so the pin follows it rather than being relaxed.
+		const SKILLS_SOURCE_LOC = 9410;
 		const measured = measureSurface(surface("skills"), ROOT);
 		expect(measured.sourceLoc).toBe(SKILLS_SOURCE_LOC);
 		expect(measured.reference).toBeNull();
