@@ -1789,23 +1789,6 @@ export async function spawnBackgroundSession(
   
   try {
   const id = generateUUID();
-  // Issue #511 (U2): the scratch seam for the BACKGROUND surface. This function
-  // is the single place a background agent record and run entry are created
-  // (single, fan-out and the transport retry all pass through it), so the run's
-  // directory is resolved and created HERE — before the SDK is asked for a
-  // session, and therefore before `session.prompt()` can start the child.
-  //
-  // A refusal is PRE-SPAWN and NAMED: it throws before any record exists, and
-  // both pipeline callers translate a throw from this function into their
-  // ordinary "Failed to spawn background agent: …" result — the same shape as
-  // every other spawn failure.
-  //
-  // NOTE, stated rather than implied: a background run is an IN-PROCESS SDK
-  // session, so there is no child environment to carry `BRL_SCRATCH` (the SDK
-  // composes the shell env from `process.env` at command time, which a per-run
-  // value cannot vary without race). The directory and the record's
-  // `scratchDir` are this surface's whole carrier.
-  //
   // Issue #620: the conductor's required background guard is RESOLVED AND
   // CONTAINED here — before the SDK is imported, before the loader exists, and
   // therefore before any agent record or run entry can exist. The resolution
