@@ -53,6 +53,7 @@ Rules the verifier enforces, one code each:
 | exactly one `Next action:` line, citing `#<n>` in the state `(open)` | `next-action-ambiguous` / `next-action-issue-missing` / `next-action-state-missing` |
 | the index's `Verified:` is an ancestor of HEAD, and nothing on `dev` after it touches a non-handoff path | `verified-not-ancestor` / `verified-drift` / `verified-missing` |
 | a `closed` `Cycle:` names a METRICS row for its label whose `Since` is a recorded instant and whose `Until` is the close instant | `cycle-metrics-missing` / `cycle-metrics-drift` |
+| `--close` only: the `Verified:` commit's own index and ledger carry the declared close (a commit cannot be re-measured after the flip) | `cycle-not-captured` |
 
 The `Index:` line carries the **verify-before-acting** instruction, so a session that sees only the
 injected §STATE still knows to run the verifier first. `§STATE` ≤ 2,000 bytes is the measured receipt.
@@ -78,7 +79,9 @@ instant lives in its METRICS row's `Since`). The verifier recomputes the rest:
 - an **open** cycle needs no metrics row — the row is written at close;
 - a **closed** cycle must have a METRICS row whose `Sprint` cell is the label, whose `Since` is a
   recorded instant (not `—`) and whose `Until` **is** the close instant (compared as instants, so
-  `Z` and `+00:00` agree). Missing ⇒ `cycle-metrics-missing`; mismatched ⇒ `cycle-metrics-drift`,
+  `Z` and `+00:00` agree). Missing ⇒ `cycle-metrics-missing`; mismatched ⇒ `cycle-metrics-drift`;
+and at the close itself, `handoff-verify --close` compares the capture's own cycle line and row with
+the declaration ⇒ `cycle-not-captured` when the capture predates the flip,
   naming both values. The table predates these columns, so a historical row carries `—` — and a row
   with `—` bounds never matches a closed cycle. Bounds are never invented; the close writes them.
 

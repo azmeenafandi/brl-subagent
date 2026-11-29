@@ -87,7 +87,7 @@
 //     contract promises and nothing else — prose is not parsed, nothing is rewritten, nothing is fixed.
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { countLines } from "./check-test-budget.mjs";
 import { collectDecisions } from "./docs-decisions.mjs";
@@ -357,6 +357,11 @@ export function createRepoProbe(root, { report = "", reportDir = "", issues = ""
 		// what cycle that commit's index declared and what its ledger held. An absent file at that
 		// commit is a fact (empty), an unknown revision is a cannot-check, never an empty answer.
 		captureFacts: (sha) => {
+			// The index's own directory, as the ledger beside it — the same resolution `metricsRows` uses,
+			// so `--file <elsewhere>` cannot make the two faces read different trees (review 637, finding 4).
+			const rel = relative(root, indexDir);
+			const prefix = rel === "" ? "" : `${rel.split(/[\\/]/).join("/")}/`;
+			const indexName = basename(indexFile === "" ? join(root, DEFAULT_FILE) : indexFile);
 			const fileAt = (rel) => {
 				const shown = git(root, ["show", `${sha}:${rel}`]);
 				if (shown.error) throw new InputError(`${sha}:${rel}: ${describeError(shown.error)}`);
@@ -366,8 +371,8 @@ export function createRepoProbe(root, { report = "", reportDir = "", issues = ""
 				if (known.status !== 0) throw new InputError(`${sha}: not a commit in this checkout`);
 				return "";
 			};
-			const indexText = fileAt(".development/HANDOFF.md");
-			const metricsText = fileAt(".development/METRICS.md");
+			const indexText = fileAt(`${prefix}${indexName}`);
+			const metricsText = fileAt(`${prefix}${METRICS}`);
 			return {
 				cycle: indexText === "" ? null : parseIndex(indexText).cycle,
 				rows: metricsText === "" ? [] : parseMetricsRows(metricsText),

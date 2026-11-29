@@ -1267,10 +1267,15 @@ function checkCycleCaptured(index, probe) {
 	if (cycle.state === "closed") {
 		const treeRow = probe.metricsRows().find((entry) => entry.sprint === cycle.label);
 		const capturedRow = captured.rows.find((entry) => entry.sprint === cycle.label);
+		// A tree with NO row is `cycle-metrics-missing`'s finding, not this check's: one missing row must
+		// not be reported twice, and the receipt's job is the row the tree DECLARES. Stated, because the
+		// arm is otherwise silently dead in that state (review 637, finding 2).
 		if (treeRow !== undefined) {
 			if (capturedRow === undefined) {
 				problems.push(`the captured ledger has no row for \`${cycle.label}\``);
-			} else if (capturedRow.since !== treeRow.since || capturedRow.until !== treeRow.until) {
+			} else if (parseInstant(capturedRow.since) !== parseInstant(treeRow.since) || parseInstant(capturedRow.until) !== parseInstant(treeRow.until)) {
+				// Instants, not spellings: `05:00Z` and `05:00:00Z` are one moment (#625's rule), and the
+				// same comparison one check earlier already normalises this way.
 				problems.push(`the captured row records Since ${capturedRow.since} · Until ${capturedRow.until}`);
 			}
 		}

@@ -134,10 +134,9 @@ function stub(overrides: Record<string, unknown> = {}) {
 		// The cycle boundary's evidence (#625): no METRICS rows unless a test injects them. An OPEN cycle
 		// never reads this, so the correct fixture verifies without a metrics ledger on disk.
 		metricsRows: () => [],
-		// The CLOSE receipt (#631): read only in `--close` mode, and only a closed cycle can disagree
-		// with it. A default that answers "no capture" would drift every closed fixture, so the default
-		// answers exactly what the index it stubs already says — an empty capture is only reachable by a
-		// test that asks for it.
+		// The CLOSE receipt (#631): read only in `--close` mode. The default answers "no capture", which
+		// is why every closed-cycle fixture that opts into `--close` must state what its capture carried —
+		// the loud default is the point (a fixture cannot opt into the check by accident and pass).
 		captureFacts: () => ({ cycle: null, rows: [] }),
 		issueState: () => "open",
 		lineCount: (name: string) => SIZES[name] ?? null,
@@ -1100,13 +1099,30 @@ describe("handoff-verify — the index (#607)", () => {
 		});
 
 	it("refuses a capture taken while the cycle was still open — the close it did not measure", () => {
+		// THE REAL SHAPE (the `guard-reach` close): the ledger row was already written, the flip was not,
+		// so the captured index says `open` while its ledger already holds the row. With `rows: []` this
+		// row passed through the ledger arm and never pinned the cycle comparison (review 637, finding 1).
 		const index = parseIndex(closedIndexText("2026-11-08T12:00:00Z"));
-		const probe = closedProbe(() => ({ cycle: { label: "fixture-cycle", state: "open", at: "2026-11-08T06:00:00Z" }, rows: [] }));
+		const probe = closedProbe(() => ({
+			cycle: { label: "fixture-cycle", state: "open", at: "2026-11-08T06:00:00Z" },
+			rows: [{ sprint: "fixture-cycle", since: "2026-11-08T06:00:00Z", until: "2026-11-08T12:00:00Z" }],
+		}));
 
 		const { drifts } = evaluateIndex(index, probe, { noNetwork: true, close: true });
 
 		expect(drifts.map((drift: { code: string }) => drift.code)).toEqual(["cycle-not-captured"]);
 		expect(drifts[0].actual).toContain("fixture-cycle open 2026-11-08T06:00:00Z");
+	});
+
+	it("compares the ledger row as INSTANTS, not spellings — the same moment in two renderings is one", () => {
+		const index = parseIndex(closedIndexText("2026-11-08T12:00:00Z"));
+		const probe = closedProbe(() => ({
+			cycle: { label: "fixture-cycle", state: "closed", at: "2026-11-08T12:00:00Z" },
+			rows: [{ sprint: "fixture-cycle", since: "2026-11-08T06:00Z", until: "2026-11-08T12:00Z" }],
+		}));
+
+		const { drifts } = evaluateIndex(index, probe, { noNetwork: true, close: true });
+		expect(drifts).toEqual([]);
 	});
 
 	it("accepts a capture whose index and ledger carry the declared close", () => {
@@ -1148,9 +1164,36 @@ describe("handoff-verify — the index (#607)", () => {
 		expect(drifts).toEqual([]);
 	});
 
-	it("an unknown capture sha is a cannot-check, never an empty receipt", () => {
-		const probe = createRepoProbe(ROOT, { indexFile: LIVE_INDEX });
-		expect(() => probe.captureFacts("0000000000000000000000000000000000000000")).toThrow(InputError);
+	it("reads the index and the ledger BESIDE it, at that commit — an absent ledger is a fact, an unknown sha is a cannot-check", () => {
+		const dir = mkdtempSync(join(tmpdir(), "brl-handoff-capture-"));
+		const runGit = (...args: string[]) => spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+		try {
+			runGit("init", "-q");
+			runGit("config", "user.email", "capture@example.com");
+			runGit("config", "user.name", "capture");
+			// The index at the CHECKOUT ROOT: `relative(root, indexDir)` is "" there, the path prefix must
+			// not become a leading slash (review 637, finding 4 pinned by its own tree).
+			writeFileSync(join(dir, "HANDOFF.md"), "## STATE\n\nCycle: capture-fixture open 2026-11-08T06:00:00Z\n");
+			runGit("add", "-A");
+			runGit("commit", "-q", "-m", "index only");
+			const indexOnly = runGit("rev-parse", "HEAD").stdout.trim();
+			writeFileSync(
+				join(dir, "METRICS.md"),
+				"| Sprint | Since | Until |\n| --- | --- | --- |\n| capture-fixture | 2026-11-08T06:00:00Z | 2026-11-08T12:00:00Z |\n",
+			);
+			runGit("add", "-A");
+			runGit("commit", "-q", "-m", "ledger");
+			const withLedger = runGit("rev-parse", "HEAD").stdout.trim();
+
+			const probe = createRepoProbe(dir, { indexFile: join(dir, "HANDOFF.md") });
+			// `parseIndex` adds the source `line`; the check compares the three facts, not the wrapper.
+			expect(probe.captureFacts(indexOnly).cycle).toMatchObject({ label: "capture-fixture", state: "open", at: "2026-11-08T06:00:00Z" });
+			expect(probe.captureFacts(indexOnly).rows).toEqual([]);
+			expect(probe.captureFacts(withLedger).rows).toHaveLength(1);
+			expect(() => probe.captureFacts("0000000000000000000000000000000000000000")).toThrow(InputError);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("the live page is the index's page — one command, two passes, no drift", () => {
