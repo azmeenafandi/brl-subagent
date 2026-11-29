@@ -14,6 +14,7 @@ Usage:
   python3 sprint-metrics.py [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--log <path>]
                             [--spawn-log <path>] [--out .development/METRICS.md]
                             [--sprint "2026-08-16"] [--handoff .development/HANDOFF.md]
+                            [--reconcile-exception N --reason "<why>"]
   python3 sprint-metrics.py --candidates <path> [--sprint <cycle>] [--since ..] [--until ..]
   python3 sprint-metrics.py --transport [--records <dir>] [--signatures <path>] [--limit N]
   python3 sprint-metrics.py --selftest   # window-boundary + reconcile + candidates guard (CI-wired)
@@ -136,6 +137,21 @@ LOUD failure: a named `RECONCILE FAILED:` line, no row appended, exit 3. The lin
 `refused: N` / `failed after spawn: N` / `unresolved: N` / `duplicate: N` when (and only when)
 they are non-zero, so a window with no such call prints exactly what it always printed.
 
+Acknowledged exception (issue #632). One kind of under-count is not a missing dispatch: a
+conductor live probe that ran without saving a session (`pi -ne -e <tree> --no-session`) spawns a
+child through the extension — the spawn is in the extension log and the `delegate_task` call is in
+no session log at all — so the arithmetic is CORRECT about a start that was never a dispatch.
+`--reconcile-exception <n> --reason "<why>"` raises the under-count bound by `n`; when the
+exception is USED (Δ above the allowance) the run proceeds, prints one line
+`ACKNOWLEDGED — Δ <d> exceeds the allowance <a> by <n>: <reason>`, and records the same line as a
+one-line HTML comment immediately above the appended row. `--reason` is mandatory and non-empty
+(either flag alone is a usage refusal, exit 2, before any log is read), because an exception is
+acknowledged and named, never silent — the shape of `.pi/jev-dispatch-exceptions.txt` plus
+`jev-check --exceptions`. SCOPE: the under-count branch only. A negative Δ is a counted dispatch
+that produced no spawn, which no reason can excuse, and a Δ above allowance + exception still
+fails, naming all of the numbers. `--reconcile-exception 0` is a no-op: it prints and appends
+exactly what a run without the flag does.
+
 The output table is designed to be appended to .development/METRICS.md (one row per
 sprint — the only manual step, sharing the friction-log review cadence).
 """
@@ -148,6 +164,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from collections import Counter, defaultdict, namedtuple
@@ -621,59 +638,114 @@ def _retry():
             "message": RETRY_SPAWN_MESSAGE, "data": {"agentId": "agent-1"}}
 
 
-# (name, session entries, spawn entries, expected direct, expected codemode,
-#  expected spawns, expected reconcile ok)
+# One reconcile fixture: `name`, the two entry lists, the `expect`ed figures + reconcile verdict, and —
+# for an acknowledged-exception case (#632) — `exception` / `reason` plus whatever the case pins about
+# the printed outcome (`acknowledged` line, `failure` text, `row_carries` provenance).
+#
+# Dicts, not tuples: the exception fields would be the fixture's 8th-10th positional slot, and a
+# 10-slot tuple is where a case starts passing for the wrong reason.
 RECONCILE_SELFTEST_CASES = [
-    ("codemode-routed dispatch reconciles",
-     [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1"),
-      _tool_call("codemode",
-                 {"code": "const d = await tools.delegate_task({ task: 'x', background: true });"},
-                 "cm-1")],
-     [_spawn("agent-1"), _spawn("agent-2")],
-     1, 1, 2, True),
-    ("a spawn with no session-log dispatch fails loud",
-     [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1")],
-     [_spawn("agent-1"), _spawn("agent-2")],
-     1, 0, 2, False),
+    {"name": "codemode-routed dispatch reconciles",
+     "session": [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1"),
+                 _tool_call("codemode",
+                            {"code": "const d = await tools.delegate_task({ task: 'x', background: true });"},
+                            "cm-1")],
+     "spawn": [_spawn("agent-1"), _spawn("agent-2")],
+     "expect": {"direct": 1, "codemode": 1, "spawns": 2, "ok": True}},
+    {"name": "a spawn with no session-log dispatch fails loud",
+     "session": [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1")],
+     "spawn": [_spawn("agent-1"), _spawn("agent-2")],
+     "expect": {"direct": 1, "codemode": 0, "spawns": 2, "ok": False}},
     # The counting-rule pin: a commented-out call and prose that mentions the tool
     # are not dispatches. The paren is required and comments are stripped first.
-    ("a commented-out delegate_task( is not a dispatch",
-     [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1"),
-      _tool_call("codemode",
-                 {"code": "// tools.delegate_task({ task: 'x' });\n"
-                          "const note = 'the delegate_task execute is 1,200 lines';"},
-                 "cm-1")],
-     [_spawn("agent-1")],
-     1, 0, 1, True),
+    {"name": "a commented-out delegate_task( is not a dispatch",
+     "session": [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1"),
+                 _tool_call("codemode",
+                            {"code": "// tools.delegate_task({ task: 'x' });\n"
+                                     "const note = 'the delegate_task execute is 1,200 lines';"},
+                            "cm-1")],
+     "spawn": [_spawn("agent-1")],
+     "expect": {"direct": 1, "codemode": 0, "spawns": 1, "ok": True}},
     # The span rule: a stray `background: false` before the call must not flip it.
-    ("a stray background flag outside the call is not attributed to it",
-     [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1"),
-      _tool_call("codemode",
-                 {"code": "const note = 'set background: false';\n"
-                          "await tools.delegate_task({ task: 'x' });"},
-                 "cm-1")],
-     [_spawn("agent-1"), _spawn("agent-2")],
-     1, 1, 2, True),
+    {"name": "a stray background flag outside the call is not attributed to it",
+     "session": [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1"),
+                 _tool_call("codemode",
+                            {"code": "const note = 'set background: false';\n"
+                                     "await tools.delegate_task({ task: 'x' });"},
+                            "cm-1")],
+     "spawn": [_spawn("agent-1"), _spawn("agent-2")],
+     "expect": {"direct": 1, "codemode": 1, "spawns": 2, "ok": True}},
     # The allowance's two legitimate shapes: one call, N spawns (a `tasks` fan-out)
     # and a transport auto-retry start, which has no dispatch call at all.
-    ("a tasks fan-out raises the allowance by its extra units",
-     [_tool_call("delegate_task", {"task": "x", "background": True,
-                                  "tasks": [{"task": "a"}, {"task": "b"}]}, "direct-1")],
-     [_spawn("agent-1"), _spawn("agent-2")],
-     1, 0, 2, True),
-    ("a transport auto-retry raises the allowance by one start",
-     [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1")],
-     [_spawn("agent-1"), _spawn("agent-2"), _retry()],
-     1, 0, 2, True),
+    {"name": "a tasks fan-out raises the allowance by its extra units",
+     "session": [_tool_call("delegate_task", {"task": "x", "background": True,
+                                              "tasks": [{"task": "a"}, {"task": "b"}]}, "direct-1")],
+     "spawn": [_spawn("agent-1"), _spawn("agent-2")],
+     "expect": {"direct": 1, "codemode": 0, "spawns": 2, "ok": True}},
+    {"name": "a transport auto-retry raises the allowance by one start",
+     "session": [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1")],
+     "spawn": [_spawn("agent-1"), _spawn("agent-2"), _retry()],
+     "expect": {"direct": 1, "codemode": 0, "spawns": 2, "ok": True}},
+    # (#632) a — the motivating window in miniature: one session-log dispatch, two spawns, one
+    # acknowledged exception. The line and the row's provenance must both carry the reason, or the
+    # exception would be permission granted in a terminal and forgotten in the artifact.
+    {"name": "an acknowledged exception covers one probe spawn and names it",
+     "session": [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1")],
+     "spawn": [_spawn("agent-1"), _spawn("agent-2")],
+     "expect": {"direct": 1, "codemode": 0, "spawns": 2, "ok": True},
+     "exception": 1,
+     "reason": "conductor #620 no-opt-in control probe: a --no-session spawn with no dispatch",
+     "acknowledged": "ACKNOWLEDGED — Δ 1 exceeds the allowance 0 by 1: "
+                     "conductor #620 no-opt-in control probe: a --no-session spawn with no dispatch",
+     "row_carries": "#620 no-opt-in control probe"},
+    # (#632) c — an exception is a BOUND, not a permission: Δ 2 against allowance 0 + exception 1
+    # still fails, and the message names every number so the reader can see which one to change.
+    {"name": "an exception smaller than the excess still fails, naming the numbers",
+     "session": [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1")],
+     "spawn": [_spawn("agent-1"), _spawn("agent-2"), _spawn("agent-3")],
+     "expect": {"direct": 1, "codemode": 0, "spawns": 3, "ok": False},
+     "exception": 1,
+     "reason": "one probe spawn",
+     "failure_names": ["3 spawns exceed 1 dispatches", "0 allowed + 1 acknowledged", "Δ 2"]},
+    # (#632) d — the over-count branch is NEVER exemptible: a counted dispatch produced no spawn,
+    # and a reason cannot conjure one back.
+    {"name": "a negative delta is never exemptible",
+     "session": [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1"),
+                 _tool_call("delegate_task", {"task": "y", "background": True}, "direct-2")],
+     "spawn": [_spawn("agent-1")],
+     "expect": {"direct": 2, "codemode": 0, "spawns": 1, "ok": False},
+     "exception": 5,
+     "reason": "a generous handler should not buy an over-count",
+     "failure_names": ["over-count", "Δ -1"]},
+    # (#632) e — exception 0 is a no-op: the failure is the pre-#632 message, byte for byte.
+    {"name": "exception 0 fails exactly as today",
+     "session": [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1")],
+     "spawn": [_spawn("agent-1"), _spawn("agent-2")],
+     "expect": {"direct": 1, "codemode": 0, "spawns": 2, "ok": False},
+     "exception": 0,
+     "reason": "present but worthless: an exception of zero excused nothing before either",
+     "failure": "under-count — 2 spawns exceed 1 dispatches + 0 allowed (Δ 1); "
+                "dispatch calls are missing from the scan"},
+    # (#632) e — and an exception that is not needed acknowledges nothing: no ACK line, and the row
+    # gains no provenance comment, so an ordinary window still appends exactly one row.
+    {"name": "an exception that is not needed is not acknowledged",
+     "session": [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1")],
+     "spawn": [_spawn("agent-1")],
+     "expect": {"direct": 1, "codemode": 0, "spawns": 1, "ok": True},
+     "exception": 2,
+     "reason": "a spare exception on a window that reconciles cleanly",
+     "acknowledged": None},
 ]
 
 
-def metrics_for(session_entries, spawn_entries, window=SELFTEST_WINDOW):
+def metrics_for(session_entries, spawn_entries, window=SELFTEST_WINDOW, exception=0, reason=None):
     """(metrics, reconcile ok, reason, dispatch line) for one fixture pair in a temp dir.
 
     One runner for both selftest families: the dispatch classification reads
     `load_call_results`, exactly as the CLI does, so a case cannot pass on a fixture the
-    production two-pass read would classify differently.
+    production two-pass read would classify differently. `exception`/`reason` reach
+    `reconcile` the way the CLI's two flags do (#632), so an exception case is measured
+    through the same seam as a real run.
     """
     with tempfile.TemporaryDirectory() as tmp:
         session_path = os.path.join(tmp, "session.jsonl")
@@ -681,26 +753,85 @@ def metrics_for(session_entries, spawn_entries, window=SELFTEST_WINDOW):
         _write_jsonl(session_path, session_entries)
         _write_jsonl(spawn_path, spawn_entries)
         m = compute(load_events([session_path], *window), load_call_results([session_path]))
-        ok, reason = reconcile(m, [spawn_path], *window)
+        ok, reason = reconcile(m, [spawn_path], *window, exception=exception, reason=reason)
         return m, ok, reason, fmt_dispatches(m)
 
 
 def run_reconcile_case(case):
     """Run one reconcile fixture in a temp dir; return (ok, line, reason, problems)."""
-    _name, session_entries, spawn_entries, exp_direct, exp_codemode, exp_spawns, exp_ok = case
-    m, ok, reason, line = metrics_for(session_entries, spawn_entries)
+    expect = case["expect"]
+    m, ok, reason, line = metrics_for(case["session"], case["spawn"],
+                                     exception=case.get("exception", 0),
+                                     reason=case.get("reason"))
     problems = []
-    if m["direct"] != exp_direct:
-        problems.append(f"direct {m['direct']} != {exp_direct}")
-    if m["codemode"] != exp_codemode:
-        problems.append(f"codemode {m['codemode']} != {exp_codemode}")
-    if m["spawns"] != exp_spawns:
-        problems.append(f"spawns {m['spawns']} != {exp_spawns}")
-    if ok != exp_ok:
-        problems.append(f"reconcile ok {ok} != {exp_ok}")
-    if not exp_ok and "under-count" not in reason and "over-count" not in reason:
+    for key, want in expect.items():
+        if key != "ok" and m[key] != want:
+            problems.append(f"{key} {m[key]} != {want}")
+    if ok != expect["ok"]:
+        problems.append(f"reconcile ok {ok} != {expect['ok']}")
+    if not expect["ok"] and "under-count" not in reason and "over-count" not in reason:
         problems.append(f"the failure is not named: {reason!r}")
+    if "acknowledged" in case and m.get("reconcile_acknowledged") != case["acknowledged"]:
+        problems.append(f"the acknowledged line {m.get('reconcile_acknowledged')!r} "
+                        f"!= {case['acknowledged']!r}")
+    if "failure" in case and reason != case["failure"]:
+        problems.append(f"the failure {reason!r} != {case['failure']!r}")
+    for needle in case.get("failure_names", []):
+        if needle not in reason:
+            problems.append(f"the failure does not name {needle!r}: {reason!r}")
+    # The provenance travel is the half of #632 a terminal cannot prove: the line the reconcile
+    # returns must be the line the row's comment carries, or the reason dies with the session.
+    row = fmt_row_block(m, "selftest", *SELFTEST_WINDOW)
+    if m.get("reconcile_acknowledged"):
+        if f"<!-- {m['reconcile_acknowledged']} -->\n" not in row:
+            problems.append(f"the row lost the acknowledged comment: {row!r}")
+    elif row.count("\n") != 1:
+        problems.append(f"a run with no acknowledgement appended more than its row: {row!r}")
+    if "row_carries" in case and case["row_carries"] not in row:
+        problems.append(f"the row's provenance does not carry {case['row_carries']!r}: {row!r}")
     return (not problems), line, reason, problems
+
+
+# (#632) The usage refusals are the CLI's, not a fixture's: each case is `(name, argv, the flag the
+# refusal must NAME, why)`, run as a child process so the exit status and the diagnostic are the
+# shipped ones. The missing flag is named on purpose — "invalid arguments" tells a conductor nothing.
+ARGUMENT_SELFTEST_CASES = [
+    ("--reconcile-exception with no --reason is refused", ["--reconcile-exception", "1"],
+     "--reason <text>", "an exception with no reason would be a silent bypass"),
+    ("--reason with no --reconcile-exception is refused", ["--reason", "because"],
+     "--reconcile-exception", "a reason with no exception acknowledges nothing"),
+    ("a blank --reason is not a reason", ["--reconcile-exception", "1", "--reason", "   "],
+     "--reason <text>", "whitespace is not a justification"),
+    ("a negative exception is refused", ["--reconcile-exception", "-1", "--reason", "x"],
+     ">= 0", "a negative exception would tighten the bound it was meant to widen"),
+]
+
+
+def run_argument_selftest():
+    """The CLI's own usage refusals (#632), proven by running this file as a child process.
+
+    A fixture cannot produce an exit code 2 that comes from argument parsing, and the ordering is
+    half the contract: the pair is judged before a log, a handoff or a report is opened, so a
+    refused invocation costs a shell, never a scan. `--reconcile-exception 1` with no reason is
+    the case the issue names; the other three are the same seam from the other sides.
+    """
+    checks = []
+    for name, argv, needle, why in ARGUMENT_SELFTEST_CASES:
+        try:
+            proc = subprocess.run([sys.executable, os.path.abspath(__file__), *argv],
+                                  capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:  # noqa: BLE001 — a named failure
+            checks.append((name, False, f"{type(exc).__name__}: {exc}"))
+            continue
+        problems = []
+        if proc.returncode != 2:
+            problems.append(f"exit {proc.returncode} != 2")
+        if needle not in proc.stderr:
+            problems.append(f"stderr does not name {needle!r}: {proc.stderr.strip()!r}")
+        checks.append((name, not problems,
+                       f"exit 2, names {needle!r} — {why}" if not problems
+                       else "; ".join(problems)))
+    return checks
 
 
 # Dispatch-result self-test (issue #591 §2). The window fixture is the reconcile one, and the
@@ -806,15 +937,17 @@ def run_selftest() -> int:
     cycle_checks = run_cycle_selftest()
     candidate_checks = run_candidate_selftest()
     transport_checks = run_transport_selftest()
+    argument_checks = run_argument_selftest()
     legacy_total = len(SELFTEST_CASES) + len(RECONCILE_SELFTEST_CASES)
     total = (legacy_total + len(DISPATCH_SELFTEST_CASES) + len(cycle_checks)
-             + len(candidate_checks) + len(transport_checks))
+             + len(candidate_checks) + len(transport_checks) + len(argument_checks))
     print(f"sprint-metrics --selftest: {len(SELFTEST_CASES)} boundary cases "
           f"+ {len(RECONCILE_SELFTEST_CASES)} reconcile cases "
           f"+ {len(DISPATCH_SELFTEST_CASES)} dispatch-result cases "
           f"+ {len(cycle_checks)} window-start cases "
           f"+ {len(candidate_checks)} candidate cases "
-          f"+ {len(transport_checks)} transport-death cases ({legacy_total} legacy)")
+          f"+ {len(transport_checks)} transport-death cases "
+          f"+ {len(argument_checks)} argument cases ({legacy_total} legacy)")
     failures = 0
     for name, ts, since, until, expected in SELFTEST_CASES:
         got = in_range(ts, since, until)
@@ -827,7 +960,7 @@ def run_selftest() -> int:
         ok, line, reason, problems = run_reconcile_case(case)
         mark = "✓" if ok else "✗"
         detail = f"{line} — {reason}" + (f" [{', '.join(problems)}]" if problems else "")
-        print(f"  {mark} {case[0]}: {detail}")
+        print(f"  {mark} {case['name']}: {detail}")
         if not ok:
             failures += 1
     for case in DISPATCH_SELFTEST_CASES:
@@ -835,6 +968,14 @@ def run_selftest() -> int:
         mark = "✓" if ok else "✗"
         detail = line + (f" [{'; '.join(problems)}]" if problems else "")
         print(f"  {mark} {case['name']}: {detail}")
+        if not ok:
+            failures += 1
+    # (#632) the fixture cannot prove a USAGE refusal — that is the CLI's own argument check, so it
+    # runs this file as a child process and reads the exit status plus the diagnostic. Nothing in
+    # any case reads a log, a handoff or a report: the pair is refused before any of them is opened.
+    for name, ok, detail in argument_checks:
+        mark = "✓" if ok else "✗"
+        print(f"  {mark} {name}: {detail}")
         if not ok:
             failures += 1
     for name, ok, detail in cycle_checks:
@@ -1275,7 +1416,12 @@ def read_spawn_starts(spawn_paths, since, until):
             "foreground": fg, "spawns": len(bg_ids) + fg, "retry_starts": retry_starts}
 
 
-def reconcile(m, spawn_paths, since, until):
+# The acknowledged-exception line (issue #632): printed in the reconcile block and recorded above the
+# appended row, so the reason lives in the artifact and not only in a terminal.
+ACK_RECONCILE_TEMPLATE = "ACKNOWLEDGED — Δ {delta} exceeds the allowance {allowance} by {excess}: {reason}"
+
+
+def reconcile(m, spawn_paths, since, until, exception=0, reason=None):
     """Attach the spawn-side figures and Δ to `m`; return (ok, reason).
 
     Allowance: spawns legitimately exceed dispatch calls by (a) every transport
@@ -1284,6 +1430,18 @@ def reconcile(m, spawn_paths, since, until):
     the window, so the allowance is derived rather than guessed. A fan-out issued
     INSIDE a codemode script is not statically parseable; it trips the loud failure,
     which is the safe direction.
+
+    Acknowledged exception (issue #632): `exception` raises the UNDER-count bound by
+    that many starts, for a spawn that is not a dispatch — a `--no-session` probe
+    whose `delegate_task` call reached no session log. It is USED when Δ exceeds the
+    allowance; then `m["reconcile_acknowledged"]` carries the one line to print and
+    record, so the run proceeds with the reason attached instead of a phantom
+    under-count. The over-count branch (`delta < 0`) is NEVER exemptible: a counted
+    dispatch that produced no spawn is a real gap, and no reason can excuse it. An
+    unused exception (Δ within the allowance) acknowledges nothing.
+
+    Usage validation (a non-empty reason, `exception >= 0`) lives in `main()`, at
+    argument time — this function trusts its caller and never re-checks it.
 
     Coverage: a missing spawn log (a worktree, a fresh checkout) leaves `spawns`
     None and returns ok — an absent source is reported as unavailable, never as a
@@ -1297,6 +1455,8 @@ def reconcile(m, spawn_paths, since, until):
     m["spawns"] = starts["spawns"] if starts["found"] else None
     m["spawn_foreground"] = starts["foreground"]
     m["spawn_background"] = starts["background"]
+    m["reconcile_exception"] = exception
+    m["reconcile_acknowledged"] = None
     if not starts["found"]:
         m["delta"] = None
         return True, "reconcile unavailable — the spawn log was not found"
@@ -1306,11 +1466,21 @@ def reconcile(m, spawn_paths, since, until):
             f"over-count — {m['total_dispatches']} dispatches exceed {starts['spawns']} spawns "
             f"(Δ {m['delta']}); a counted delegate_task( produced no spawn"
         )
-    if m["delta"] > m["allowance"]:
+    # `until` the exception the bound is the bare allowance, so exception 0 keeps this message
+    # byte-identical to the pre-#632 one (the selftest pins it).
+    bound = f"{m['allowance']} allowed"
+    if exception:
+        bound += f" + {exception} acknowledged"
+    if m["delta"] > m["allowance"] + exception:
         return False, (
             f"under-count — {starts['spawns']} spawns exceed {m['total_dispatches']} dispatches "
-            f"+ {m['allowance']} allowed (Δ {m['delta']}); dispatch calls are missing from the scan"
+            f"+ {bound} (Δ {m['delta']}); dispatch calls are missing from the scan"
         )
+    excess = m["delta"] - m["allowance"]
+    if exception and excess > 0:
+        m["reconcile_acknowledged"] = ACK_RECONCILE_TEMPLATE.format(
+            delta=m["delta"], allowance=m["allowance"], excess=excess, reason=reason)
+        return True, m["reconcile_acknowledged"]
     return True, f"Δ {m['delta']} within allowance {m['allowance']}"
 
 
@@ -2336,6 +2506,53 @@ def fmt_table(m, sprint, since=None, until=None):
     )
 
 
+def fmt_row_block(m, sprint, since=None, until=None):
+    """The bytes `--out` appends: the provenance line (when one exists) then the row.
+
+    METRICS.md has no provenance column, and its existing caveats are hand-written blockquotes
+    BELOW a row, which no reader can tie to a machine run. An HTML comment immediately above the
+    row is the one shape that travels with the row, is invisible in the rendered table, and is
+    skipped by every reader of it — `tableCells` treats a line that does not start with `|` as
+    not-a-row. It is written ONLY when the reconcile acknowledged an exception (#632), so an
+    ordinary window appends exactly the row it always appended.
+    """
+    lines = []
+    if m.get("reconcile_acknowledged"):
+        lines.append(f"<!-- {m['reconcile_acknowledged']} -->")
+    lines.append(fmt_table(m, sprint, since, until))
+    return "\n".join(lines) + "\n"
+
+
+def check_reconcile_exception(exception, reason, candidates=None, transport=False, selftest=False):
+    """0 when the `--reconcile-exception` / `--reason` pair is usable, else 2 after naming why.
+
+    The pair is one argument, not two (#632): an exception with no reason is a silent bypass of
+    the reconcile, and a reason with no exception acknowledges nothing — both are usage refusals.
+    The exception also belongs to the metrics reconcile alone, so a mode that never reconciles
+    (candidates, transport, selftest) refuses it rather than accepting a flag it cannot honour.
+    """
+    if exception is None:
+        if reason is not None:
+            print("--reason needs --reconcile-exception <n>: a reason with no exception "
+                  "acknowledges nothing (issue #632)", file=sys.stderr)
+            return 2
+        return 0
+    if exception < 0:
+        print(f"--reconcile-exception must be >= 0 (got {exception}): a negative exception "
+              f"would tighten the under-count bound, not widen it", file=sys.stderr)
+        return 2
+    if reason is None or not reason.strip():
+        print("--reconcile-exception needs --reason <text> (a non-empty reason): an exception is "
+              "acknowledged and named, never silent (issue #632)", file=sys.stderr)
+        return 2
+    if candidates or transport or selftest:
+        print("--reconcile-exception applies to the metrics reconcile only (refused with "
+              "--candidates, --transport and --selftest): a mode that never reconciles cannot "
+              "honour an exception", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="Derive sprint metrics from the pi session log.")
     # `--since` defaults BELOW, after parsing, because "given" and "defaulted" are different
@@ -2368,7 +2585,23 @@ def main():
                     help="labels listed in the --transport block (default: %(default)s)")
     ap.add_argument("--selftest", action="store_true",
                     help="run the window-boundary + reconcile + candidates self-test and exit (no logs needed)")
+    ap.add_argument("--reconcile-exception", type=int, default=None, metavar="N",
+                    help="raise the under-count bound by N starts for a spawn that is not a "
+                         "dispatch, e.g. a --no-session conductor probe; requires --reason "
+                         "(issue #632). Never applies to the over-count branch")
+    ap.add_argument("--reason", default=None,
+                    help="why --reconcile-exception is justified (non-empty); printed as "
+                         "ACKNOWLEDGED and recorded above the appended row")
     args = ap.parse_args()
+
+    # Argument-time validation (issue #632): an exception is a claim about a window, so an unusable
+    # one must cost nothing and must never half-apply to a reading. Both refusals happen before any
+    # log, handoff or report is read.
+    exception_code = check_reconcile_exception(args.reconcile_exception, args.reason,
+                                               args.candidates, args.transport, args.selftest)
+    if exception_code != 0:
+        sys.exit(exception_code)
+
     since_given = args.since is not None
     if args.since is None:
         args.since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -2419,7 +2652,8 @@ def main():
     sprint = args.sprint or args.since
 
     spawn_paths = args.spawn_log or default_spawn_logs()
-    reconcile_ok, reconcile_reason = reconcile(m, spawn_paths, args.since, args.until)
+    reconcile_ok, reconcile_reason = reconcile(m, spawn_paths, args.since, args.until,
+                                               args.reconcile_exception or 0, args.reason)
     spawn_label = spawn_paths[0]
     if m["spawn_files"] > 1:
         spawn_label = f"{spawn_label} (+{m['spawn_files'] - 1} rotated)"
@@ -2450,6 +2684,8 @@ def main():
     else:
         print(f"  spawn source:    {spawn_label} (NOT FOUND) — reconcile unavailable; "
               f"the dispatch count is a session-log floor")
+    if m.get("reconcile_acknowledged"):
+        print(f"  {m['reconcile_acknowledged']}")
     if not reconcile_ok:
         print(f"  RECONCILE FAILED: {reconcile_reason}")
     print(f"  runs:            {m['runs_total']} total, {m['runs_settled']} settled "
@@ -2486,8 +2722,10 @@ def main():
             if "| Sprint | Dispatches |" not in content:
                 out_path.write_text(content.rstrip() + "\n\n" + header + "\n", encoding="utf-8")
         with open(out_path, "a", encoding="utf-8") as f:
-            f.write(fmt_table(m, sprint, args.since, args.until) + "\n")
-        print(f"  → appended row to {out_path}")
+            f.write(fmt_row_block(m, sprint, args.since, args.until))
+        print(f"  → appended row to {out_path}"
+              + (" (with the acknowledged exception recorded above it)"
+                 if m.get("reconcile_acknowledged") else ""))
 
     if not reconcile_ok:
         sys.exit(3)
