@@ -285,6 +285,24 @@ describe("F5 — resolveGuardPath: a single component, resolved and contained", 
 		}
 	});
 
+	it("refuses a guard resolving to a SIBLING of the project root — the `sep` anchor, pinned (F4)", () => {
+		// The mutation that stayed green before the PR #627 review: `startsWith(realRoot)`
+		// instead of `startsWith(realRoot + sep)`. `<root>-evil` shares the bare prefix, so
+		// this row is the one that must fail under that mutation (verified by hand, and
+		// reported in the PR's evidence).
+		const project = projectNaming("worktree-guard");
+		const realRoot = realpathSync(project);
+		const sibling = `${realRoot}-evil`;
+		mkdirSync(sibling, { recursive: true });
+		writeFileSync(join(sibling, "index.ts"), GOOD_GUARD, "utf8");
+		try {
+			symlinkSync(sibling, join(project, ".pi", "extensions", "evil-sibling"), "dir");
+			expect(() => resolveGuardPath(project, "evil-sibling")).toThrow(/OUTSIDE the project root/);
+		} finally {
+			rmSync(sibling, { recursive: true, force: true });
+		}
+	});
+
 	it("refuses a guard whose entry point is a directory", () => {
 		const project = projectNaming("worktree-guard");
 		mkdirSync(join(project, ".pi", "extensions", "dir-entry", "index.ts"), { recursive: true });
