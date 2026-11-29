@@ -8,7 +8,7 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
 - **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#626` closed by #629 (`02f32c3`)**; **`#628` filed** (process checks read from the child's cwd for background delegations).
   Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #625, #628.
 - **Suite:** 158 files / **3690** (3689 passed, 0 failed, 1 skipped) captured at `97d62ea` — measured on
-  pi 1.7.0; typecheck clean; docs guards current (**66 modules**, **29 ADRs**). Sizes: `index.ts` 382; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,533; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `background-guard.ts` 295; `lib/handoff-claims.mjs` 1,429; `handoff-verify.mjs` 530.
+  pi 1.7.0; typecheck clean; docs guards current (**66 modules**, **29 ADRs**). Sizes: `index.ts` 382; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,533; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `background-guard.ts` 295; `lib/handoff-claims.mjs` 1,584; `handoff-verify.mjs` 555.
 
 ## Open items
 
@@ -128,9 +128,10 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   Focused review `approve-with-nits` (C2, record `916c9f23…`), three mutations red as predicted. Carried nits: a quoted
   path keeps its quotes in the refusal message, and `BARE_PATH_RE` truncates at `:` (a rare false negative).
 
-- **Cycle `guard-reach` — OPEN 2026-11-29** (opened 2026-11-29T02:19Z, recorded in the friction log because #625 is still
-  open — the verifier's §STATE shape is exactly four fields, so a `Cycle:` line there would fail `state-shape`). Theme:
-  the guard's reach — rule #5 enforced for the *default* (background) dispatch shape. First unit: **#620**.
+- **Cycle `guard-reach` — OPEN 2026-11-29** (opened 2026-11-29T02:19Z, recorded in the §STATE field
+  `Cycle: guard-reach open 2026-11-29T02:19:00Z` since #625 made the boundary a verifier-recomputed field; the
+  friction-log OPEN row keeps the same instant). Theme: the guard's reach — rule #5 enforced for the *default*
+  (background) dispatch shape. First unit: **#620**.
 
 - **Filed separately:** the `noJev` guard accepts exponent-form numbers (`1e+21`, `1e-7`) through the real coercion
   path — a shipped-code defect, not a Unit 1 deliverable.

@@ -10,7 +10,7 @@ description: >
 # Handoff
 
 `.development/HANDOFF.md` is the conductor's durable state, and since #607 it is an **index**, not a
-record: a front page of four §STATE lines plus bounded lists of invariants, pointers and resume
+record: a front page of five §STATE lines plus bounded lists of invariants, pointers and resume
 commands. The mechanical claims — dev sha, install, board, suite, modules, ADRs, file sizes — live in
 the PAGE `.development/handoff/state.md`, and the invariant list in `handoff/invariants.md`. A page is
 opened on demand; the index is what every session pays for.
@@ -31,10 +31,11 @@ non-project cwds. It reads; it never writes (except `/handoff mark`, which touch
 
 ## The four rules
 
-1. **Read §STATE, then verify before acting.** §STATE names four things: the tree (`Verified:`), what
-   is in flight, the one next action, and where the pages are. Run `node scripts/handoff-verify.mjs`
-   before trusting any of it: exit 0 every claim holds · 1 a claim is wrong · 2 cannot check.
-2. **The index is REPLACED, never appended.** Four §STATE fields, a bound on every section, and no
+1. **Read §STATE, then verify before acting.** §STATE names five things: the tree (`Verified:`), what
+   is in flight, the one next action, where the pages are, and the cycle boundary (`Cycle:`). Run
+   `node scripts/handoff-verify.mjs` before trusting any of it: exit 0 every claim holds · 1 a claim is
+   wrong · 2 cannot check.
+2. **The index is REPLACED, never appended.** Five §STATE fields, a bound on every section, and no
    counts in prose — a count belongs in `handoff/state.md`, where the verifier recomputes it.
 3. **History is retired, not migrated.** A section that stops being current state moves verbatim to
    `.development/HANDOFF-ARCHIVE-<date>.md`. The index never carries it "just this once": a section
@@ -47,7 +48,7 @@ non-project cwds. It reads; it never writes (except `/handoff mark`, which touch
 ```
 # Handoff
 > 2 lines of preamble at most
-## STATE             Verified: · In flight: · Next action: #<n> (open) · Index:
+## STATE             Verified: · In flight: · Next action: #<n> (open) · Index: · Cycle:
 ## Invariants        ≤8 `- ` bullets
 ## Pointers          ≤12 `|` rows — markdown links, one per page
 ## Resume protocol   ≤3 command lines
@@ -57,11 +58,16 @@ The whole index is **≤80 lines and ≤8 KB**, every line ≤160 characters, no
 prose. Those are not style notes: `handoff-verify` fails on each of them with a named code
 (`over-budget`, `state-shape`, `section-over-bound`, `state-drift`, `unattributed-count`).
 
+`Cycle: <label> <open|closed> <instant>` is the fifth line and the only durable record of the cycle
+boundary (#625): a **closed** cycle must carry a METRICS row whose `Until` is that close instant
+(`cycle-metrics-missing` / `cycle-metrics-drift`), and an **open** one needs none — the row is written
+at close. The field costs one of the 80 lines and saves the window from being inferred.
+
 ## Before committing the handoff
 
 Run the verifier — it makes TWO passes and prints both:
 
-- **the index**: structure (H2 set, no H3), shape (four §STATE fields, per-line bound), budget,
+- **the index**: structure (H2 set, no H3), shape (five §STATE fields, per-line bound), budget,
   index completeness (`unindexed-page` / `dead-link`), citation liveness (`#<n> (open|closed|merged)`
   against `gh`, a backticked sha against `dev`, a `## Pointers` target against the filesystem), no
   counts in prose, and one open next action;
