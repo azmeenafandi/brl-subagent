@@ -113,7 +113,7 @@ export const STATE_PAGE = join("handoff", "state.md");
 export const METRICS = "METRICS.md";
 
 export const USAGE =
-	"usage: handoff-verify.mjs [--root <path>] [--file <handoff-index>] [--report <vitest-json-report>] [--report-dir <dir>] [--issues <gh-issue-list.json>] [--no-network] [--json]";
+	"usage: handoff-verify.mjs [--root <path>] [--file <handoff-index>] [--report <vitest-json-report>] [--report-dir <dir>] [--issues <gh-issue-list.json>] [--no-network] [--json] [--close]";
 
 /**
  * The claims this tool refuses to check, printed with every verdict: a scope nobody states is a scope the
@@ -353,6 +353,26 @@ export function createRepoProbe(root, { report = "", reportDir = "", issues = ""
 				throw new InputError(`${path}: ${describeError(error)}`);
 			}
 		},
+		// The CLOSE receipt (#631, `handoff-verify --close`). A capture names a commit; the check asks
+		// what cycle that commit's index declared and what its ledger held. An absent file at that
+		// commit is a fact (empty), an unknown revision is a cannot-check, never an empty answer.
+		captureFacts: (sha) => {
+			const fileAt = (rel) => {
+				const shown = git(root, ["show", `${sha}:${rel}`]);
+				if (shown.error) throw new InputError(`${sha}:${rel}: ${describeError(shown.error)}`);
+				if (shown.status === 0) return shown.stdout;
+				const known = git(root, ["cat-file", "-e", `${sha}^{commit}`]);
+				if (known.error) throw new InputError(`${sha}: ${describeError(known.error)}`);
+				if (known.status !== 0) throw new InputError(`${sha}: not a commit in this checkout`);
+				return "";
+			};
+			const indexText = fileAt(".development/HANDOFF.md");
+			const metricsText = fileAt(".development/METRICS.md");
+			return {
+				cycle: indexText === "" ? null : parseIndex(indexText).cycle,
+				rows: metricsText === "" ? [] : parseMetricsRows(metricsText),
+			};
+		},
 		issueState: (number) => {
 			const result = spawnSync("gh", ["issue", "view", String(number), "--json", "number,state"], { cwd: root, encoding: "utf8" });
 			if (result.error) throw new InputError(`gh issue view ${number}: ${describeError(result.error)}`);
@@ -427,13 +447,14 @@ const VALUE_FLAGS = new Map([
 const BOOLEAN_FLAGS = new Map([
 	["--no-network", "noNetwork"],
 	["--json", "json"],
+	["--close", "close"],
 ]);
 
 /** `{ ok: true, options }` or `{ ok: false, message }` — never throws, never exits. */
 export function parseArgs(argv) {
 	// `root: ""` is the DEFAULT, not just a map entry: `--root` absent must resolve to the checkout this script
 	// lives in, and `resolve(undefined)` would throw on it. `""` keeps "absent" and "empty" one state.
-	const options = { root: "", file: "", report: "", reportDir: "", issues: "", noNetwork: false, json: false };
+	const options = { root: "", file: "", report: "", reportDir: "", issues: "", noNetwork: false, json: false, close: false };
 	for (let index = 0; index < argv.length; index += 1) {
 		const argument = argv[index];
 		const booleanKey = BOOLEAN_FLAGS.get(argument);
@@ -520,7 +541,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
 	let drifts;
 	try {
 		const probe = io.probe ?? createRepoProbe(root, { ...options, indexFile: filePath });
-		const context = { noNetwork: options.noNetwork, issuesInjected: options.issues !== "" };
+		const context = { noNetwork: options.noNetwork, issuesInjected: options.issues !== "", close: options.close === true };
 		// Pass A then pass B, in that order: the index's `Verified:` is what pass B's suite check needs, and a
 		// reader follows the document the same way.
 		const indexPass = evaluateIndex(index, probe, context);

@@ -50,6 +50,15 @@ At cycle end, ALL FOUR run — they share one cadence:
    construction, and `handoff-verify` recomputes it (`cycle-metrics-missing` /
    `cycle-metrics-drift`).
 
+   **The capture must measure the close, not the open (#631).** Commit the row and the
+   `Cycle: closed <instant>` flip TOGETHER, capture at that commit, and let only `Verified:`,
+   `In flight:` and `Next action:` change afterwards. `handoff-verify --close` refuses a
+   `Verified:` commit whose own index still said `open` (or whose ledger lacked the row), because
+   a commit cannot be re-measured: a capture taken before the flip covers a state the branch no
+   longer has, and the shipped tree's suite is red for a close whose own capture passed. The
+   `${'`'}guard-reach${'`'} close was exactly that — the flip sat in the handoff commit, after the
+   capture, and the first test to notice was the shipped suite.
+
    **Count reconciliation is mechanical now (U4, #489).** The tool counts direct
    `delegate_task` calls **and** codemode-routed ones, then reconciles the dispatch count
    against the extension log's spawn starts over the SAME window. Run it from the cockpit

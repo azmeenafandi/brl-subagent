@@ -62,6 +62,9 @@ prose. Those are not style notes: `handoff-verify` fails on each of them with a 
 boundary (#625): a **closed** cycle must carry a METRICS row whose `Until` is that close instant
 (`cycle-metrics-missing` / `cycle-metrics-drift`), and an **open** one needs none — the row is written
 at close. The field costs one of the 80 lines and saves the window from being inferred.
+`handoff-verify --close` recomputes the CLOSE RECEIPT too: the `Verified:` commit must itself carry
+the declared closed field and its metrics row, because a commit cannot be re-measured after the flip
+(#631). Run it as the last step of a close, after the final handoff edits.
 
 ## Before committing the handoff
 
