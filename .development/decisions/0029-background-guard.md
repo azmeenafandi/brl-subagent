@@ -83,10 +83,13 @@ absolute entry is resolved once, by us, before the loader exists.
 - an extension whose realpathed advertised path equals the guard path, and
 - that extension to have non-empty `tool_call` **and** `before_agent_start` handlers.
 
-Absent, errored or handler-less ⇒ the spawn is **refused pre-spawn**: the throw happens before any
-agent record and before any run entry, and the pipeline's existing `catch` renders it as an
-ordinary "Failed to spawn background agent: …" result. The resolved path and the verification are
-logged at info level, so a run's log shows which guard was required.
+Absent, errored or handler-less ⇒ the spawn is **refused pre-spawn**: the throw happens before the
+per-run scratch directory, before any agent record and before any run entry, and the pipeline's
+existing `catch` renders it as an ordinary "Failed to spawn background agent: …" result. (Order:
+resolve → reload → verify → `prepareRunScratch` → `createAgentSession`. Verification moved ahead of
+the scratch seam in the PR #627 fix round: a refusal that left an orphan `runs/<uuid>` contradicted
+its own "no record, no run entry" promise.) The resolved path and the verification are logged at info
+level, so a run's log shows which guard was required.
 
 Why the second handler is required: `tool_call` is the enforcement, but `before_agent_start` is the
 only signal for the `bash` blind spot (§7). A guard that only blocks is a guard that will be
@@ -132,13 +135,33 @@ is the contract #621 pinned and this decision does not get to reword it. `.pi/ex
 prefix inside it that is now refused, and the refusal message says so by name — so the model gets the
 correction at the moment it matters rather than in the reminder.
 
-### 8. The marker: how a loaded guard reaches the conductor's warning
+### 8. The marker: how an ARMED guard reaches the conductor's warning
 
-A guard factory, when it runs, adds its own directory basename to a process-level
-`Set<string>` under `Symbol.for("brl-subagent.loaded-guards")`. At `session_start` the extension
-warns **once per process** when `processChecks` is on, a guard is named, and that name is absent
-from the marker. Absent or `"none"` is silent. A guard that never loads cannot write the marker,
-which is exactly what makes its absence meaningful.
+The guard factory registers `tool_call`, `before_agent_start` **and** a `session_shutdown` release,
+and only then — as its last statement — adds its directory basename to a process-level count under
+`Symbol.for("brl-subagent.loaded-guards")`. The marker therefore means **armed**, not "the module
+was imported": a factory that throws mid-registration, or registers nothing the guard exists for,
+leaves no entry, so it cannot suppress the warning that exists to report exactly that failure shape.
+
+The marker is `Map<string, number>`, not a `Set`. One process can hold several instances of the same
+guard — the conductor's own runtime plus one per background delegation, which loads it from an
+absolute path — and `/reload` emits `session_shutdown` (reason `"reload"`) to the OLD runner before
+the new load. A set would be erased by whichever instance shut down first; the count nets a reload
+(shutdown then load) to unchanged, survives one instance's shutdown while another is armed, and is
+deleted at zero so a guard that stops loading cannot keep the warning silent forever. Each instance
+releases at most once, so a duplicate shutdown cannot release somebody else's registration.
+
+At `session_start` the extension warns **once per process** when `processChecks` is on, a guard is
+named, and its count is zero. Absent or `"none"` is silent. The read fails open: a missing or foreign
+marker reads as empty counts, never as a throw.
+
+What the warning SAYS was corrected after the PR #627 review, because the first wording was
+falsifiable and falsified: it claimed every background delegation would be REFUSED until the guard
+loaded. The spawn seam loads the guard explicitly, so that is not true. The text now names the
+guard, states that **this conductor session is not guarded** (no extension named X registered its
+handlers in this process, so its own `write`/`edit` calls are unchecked), says that background
+delegations are still guarded because each one loads the guard explicitly, and names both fixes
+(enable project extensions and trust this project, or remove the setting).
 
 The symbol key is a literal on both sides (`.pi/extensions/worktree-guard` and
 `src/background-guard.ts`) and is documented on both: the guard is not shipped, and shipped code must
@@ -173,6 +196,15 @@ rules live in a non-shipped `.pi/` extension while the verification lives in shi
   exec-string is not matched.
 - A project whose guard lives outside `.pi/extensions/` cannot opt in — by design, one resolution
   surface whose containment is provable beats a configurable one whose containment is not.
+- **The marker's `/reload` residual, named rather than closed.** A background child's guard instance
+  is never torn down by the SDK: `createAgentSession` hands back an `AgentSession` whose `dispose()`
+  invalidates the extension runner without emitting `session_shutdown`, and the spawn seam only ever
+  calls `session.abort()`. So each background spawn's count persists for the process lifetime. It can
+  only SUPPRESS a later warning, never a refusal, and the warning is latched once per process at the
+  first `session_start` — so the surfaced case is `/reload` after a background spawn in the same
+  process: the reload's fresh latch stays silent even if the reloaded session's own guard failed to
+  arm. Closing it needs either the SDK emitting shutdown for background sessions or this seam doing
+  so; neither belongs to this decision.
 - Live-provider end-to-end probes of falsifiers 1/2/6 are the conductor's before merge; the test
   suite proves the classifier and the loader seam, not a model's behaviour.
 
@@ -181,8 +213,9 @@ rules live in a non-shipped `.pi/` extension while the verification lives in shi
 - The default dispatch shape is guarded again, and a project that names a guard cannot spawn
   unguarded by accident: any shape that loses the guard (missing, renamed, broken, handler-less)
   is a named refusal and leaves no record.
-- The conductor start-up warns once when a named guard never loaded, ending the silence that let
-  #620 hide behind a disabled loader.
+- The conductor start-up warns once when a named guard never ARMED (marker count zero), ending the
+  silence that let #620 hide behind a disabled loader; the widget is a count because several
+  instances of one guard can share a process, and `/reload` must net to unchanged.
 - `PROCESS_CHECK_KEYS` is now `["processChecks", "backgroundGuard"]`; the ratchet's two-direction
   check (one reader, listed fields) is unchanged and still fails a third field.
 - Background spawns in an opted-in project now pay one extension import and one `getExtensions()`
