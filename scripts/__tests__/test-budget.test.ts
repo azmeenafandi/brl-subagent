@@ -982,9 +982,9 @@ describe("main — the two streams and the exit codes", () => {
 		// (+54 source lines) — the same file, so the pin follows it rather than being relaxed.
 		// Re-pointed by #632: `sprint-metrics.py` gained the acknowledged-exception pair (its argument-time
 		// refusal, the under-count-only bound, the line and the row's provenance comment) and the
-		// reconcile/argument self-test cases (+238 source lines) — same file, same surface, so the pin
+		// reconcile/argument self-test cases (+240 source lines) — same file, same surface, so the pin
 		// follows it rather than being relaxed.
-		const SKILLS_SOURCE_LOC = 9648;
+		const SKILLS_SOURCE_LOC = 9650;
 		const measured = measureSurface(surface("skills"), ROOT);
 		expect(measured.sourceLoc).toBe(SKILLS_SOURCE_LOC);
 		expect(measured.reference).toBeNull();

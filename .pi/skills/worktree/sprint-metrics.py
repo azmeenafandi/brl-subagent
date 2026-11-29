@@ -804,6 +804,9 @@ ARGUMENT_SELFTEST_CASES = [
      "--reason <text>", "whitespace is not a justification"),
     ("a negative exception is refused", ["--reconcile-exception", "-1", "--reason", "x"],
      ">= 0", "a negative exception would tighten the bound it was meant to widen"),
+    ("an exception is refused by a mode that never reconciles",
+     ["--candidates", "out.json", "--reconcile-exception", "1", "--reason", "x"],
+     "--candidates", "a flag a mode cannot honour is refused, never silently ignored"),
 ]
 
 
@@ -2523,13 +2526,13 @@ def fmt_row_block(m, sprint, since=None, until=None):
     return "\n".join(lines) + "\n"
 
 
-def check_reconcile_exception(exception, reason, candidates=None, transport=False, selftest=False):
+def check_reconcile_exception(exception, reason):
     """0 when the `--reconcile-exception` / `--reason` pair is usable, else 2 after naming why.
 
     The pair is one argument, not two (#632): an exception with no reason is a silent bypass of
     the reconcile, and a reason with no exception acknowledges nothing — both are usage refusals.
-    The exception also belongs to the metrics reconcile alone, so a mode that never reconciles
-    (candidates, transport, selftest) refuses it rather than accepting a flag it cannot honour.
+    Run at argument time, before any log, handoff or report is read: an unusable exception costs
+    nothing and can never half-apply to a reading.
     """
     if exception is None:
         if reason is not None:
@@ -2544,11 +2547,6 @@ def check_reconcile_exception(exception, reason, candidates=None, transport=Fals
     if reason is None or not reason.strip():
         print("--reconcile-exception needs --reason <text> (a non-empty reason): an exception is "
               "acknowledged and named, never silent (issue #632)", file=sys.stderr)
-        return 2
-    if candidates or transport or selftest:
-        print("--reconcile-exception applies to the metrics reconcile only (refused with "
-              "--candidates, --transport and --selftest): a mode that never reconciles cannot "
-              "honour an exception", file=sys.stderr)
         return 2
     return 0
 
@@ -2597,8 +2595,7 @@ def main():
     # Argument-time validation (issue #632): an exception is a claim about a window, so an unusable
     # one must cost nothing and must never half-apply to a reading. Both refusals happen before any
     # log, handoff or report is read.
-    exception_code = check_reconcile_exception(args.reconcile_exception, args.reason,
-                                               args.candidates, args.transport, args.selftest)
+    exception_code = check_reconcile_exception(args.reconcile_exception, args.reason)
     if exception_code != 0:
         sys.exit(exception_code)
 
@@ -2615,6 +2612,11 @@ def main():
     if args.transport and (args.selftest or args.candidates):
         print("--transport is a mode of its own (--selftest and --candidates refused together "
               "with it): one invocation, one reading", file=sys.stderr)
+        sys.exit(2)
+    if args.reconcile_exception is not None and (args.candidates or args.transport or args.selftest):
+        print("--reconcile-exception applies to the metrics reconcile only (refused with "
+              "--candidates, --transport and --selftest): a mode that never reconciles cannot "
+              "honour an exception", file=sys.stderr)
         sys.exit(2)
 
     if args.selftest:
