@@ -120,6 +120,7 @@ export const CODES = Object.freeze({
 	// close instant, so the boundary the window is measured from is never a free-text guess.
 	cycleMetricsMissing: "cycle-metrics-missing",
 	cycleMetricsDrift: "cycle-metrics-drift",
+	cycleNotCaptured: "cycle-not-captured",
 });
 
 const SHA = "[0-9a-f]{7,40}";
@@ -1234,6 +1235,66 @@ export function parseMetricsRows(text) {
 }
 
 /**
+ * Check 0e — the CLOSE receipt (`cycle-not-captured`, #631). `Verified:` names the tree the suite
+ * measured; `Cycle:` names the cycle the tree DECLARES. A close flips the field to `closed`, and a
+ * capture taken before that flip measured a tree whose cycle was still `open` — the shipped tree's
+ * suite then covers a state the branch no longer has (the `guard-reach` close did exactly this: the
+ * capture at 274153a passed while the flip was uncommitted, and the shipped tree was red).
+ *
+ * This check runs only in `--close` mode, and deliberately: the steady-state claim "the shipped tree's
+ * capture carries its current cycle" is false at every merge boundary — the capture legitimately
+ * predates the merge that moves `dev`. The close is the one moment the claim is owed, and the one
+ * moment a wrong order is silent. A commit cannot be re-measured, so the remedy is always "capture
+ * again after the close is committed", never an edit here.
+ *
+ * A capture that cannot answer (unknown sha, unreadable object) is a cannot-check: the probe raises
+ * `InputError` and the verifier renders it as exit 2 — the check never guesses a receipt.
+ */
+function checkCycleCaptured(index, probe) {
+	const { cycle, verified } = index;
+	// A missing field/sha is `state-shape` / `verified-*`'s finding; a second finding for one typo buries it.
+	if (cycle === null || verified === null) return [];
+	const short = verified.sha.slice(0, 7);
+	const claim = `Capture ${short} measured the cycle §STATE declares`;
+	const captured = probe.captureFacts(verified.sha);
+	const problems = [];
+	if (captured.cycle === null) {
+		problems.push("the captured index states no parseable `Cycle:` line");
+	} else if (captured.cycle.label !== cycle.label || captured.cycle.state !== cycle.state || captured.cycle.at !== cycle.at) {
+		problems.push(`the captured index states \`${captured.cycle.label} ${captured.cycle.state} ${captured.cycle.at}\``);
+	}
+	const expected = `\`${cycle.label} ${cycle.state} ${cycle.at}\``;
+	if (cycle.state === "closed") {
+		const treeRow = probe.metricsRows().find((entry) => entry.sprint === cycle.label);
+		const capturedRow = captured.rows.find((entry) => entry.sprint === cycle.label);
+		// A tree with NO row is `cycle-metrics-missing`'s finding, not this check's: one missing row must
+		// not be reported twice, and the receipt's job is the row the tree DECLARES. Stated, because the
+		// arm is otherwise silently dead in that state (review 637, finding 2).
+		if (treeRow !== undefined) {
+			if (capturedRow === undefined) {
+				problems.push(`the captured ledger has no row for \`${cycle.label}\``);
+			} else if (parseInstant(capturedRow.since) !== parseInstant(treeRow.since) || parseInstant(capturedRow.until) !== parseInstant(treeRow.until)) {
+				// Instants, not spellings: `05:00Z` and `05:00:00Z` are one moment (#625's rule), and the
+				// same comparison one check earlier already normalises this way.
+				problems.push(`the captured row records Since ${capturedRow.since} · Until ${capturedRow.until}`);
+			}
+		}
+	}
+	if (problems.length === 0) {
+		return [pass(claim, `${claim} — the captured tree carried ${expected}${cycle.state === "closed" ? " and its metrics row" : ""}`)];
+	}
+	return [
+		drift(
+			CODES.cycleNotCaptured,
+			claim,
+			`${expected}${cycle.state === "closed" ? " and its metrics row" : ""} at ${short}`,
+			problems.join("; "),
+			`${claim} — the suite receipt names ${short}, and a commit cannot be re-measured: ${problems.join("; ")}. Capture again after the close is committed`,
+		),
+	];
+}
+
+/**
  * Check 0a — the H2 set and the absence of H3s (`state-drift`). Both are the same failure: the document
  * grew a section, or grew a sub-section inside one, which is where history reappears.
  */
@@ -1621,6 +1682,7 @@ export function evaluateIndex(index, probe, options = {}) {
 	const results = [
 		...shape,
 		...checkCycleMetrics(index, probe),
+		...(options.close === true ? checkCycleCaptured(index, probe) : []),
 		checkVerified({ verified: index.verified }, probe),
 		checkIndexBudget(index),
 		...checkIndexCompleteness(index, probe),
