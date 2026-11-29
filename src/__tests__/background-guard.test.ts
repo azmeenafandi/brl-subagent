@@ -485,6 +485,13 @@ function runDirs(): string[] {
 	}
 }
 
+/** One guard instance armed with a capturing `pi`: one call = one registration (the refcount rows). */
+function armedGuardHandlers(): Map<string, (event: unknown, ctx: unknown) => unknown> {
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+	initWorktreeGuard({ on: (event, handler) => handlers.set(event, handler) });
+	return handlers;
+}
+
 describe("F3/F4/F5 — a refused spawn leaves no agent record and no run entry", () => {
 	it("F3: the named guard is missing → refused, named, nothing recorded", async () => {
 		const project = projectNaming("worktree-guard");
@@ -724,9 +731,7 @@ describe("F1/F2/F6 — a background child's cwd buys nothing", () => {
 
 describe("F7 — the reminder composes, and only when the repositories differ", () => {
 	const reminder = async (cwd: string): Promise<string> => {
-		const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
-		initWorktreeGuard({ on: (event, handler) => handlers.set(event, handler) });
-		const result = (await handlers.get("before_agent_start")?.({}, { cwd })) as { message?: { content?: string } };
+		const result = (await armedGuardHandlers().get("before_agent_start")?.({}, { cwd })) as { message?: { content?: string } };
 		return String(result?.message?.content ?? "");
 	};
 
@@ -756,17 +761,11 @@ describe("#620 F2 — the marker is a REFCOUNT, and it means ARMED (PR #627 revi
 	const reset = (): void => {
 		delete (globalThis as Record<symbol, unknown>)[MARKER];
 	};
-	/** Load one guard instance and hand back the handlers it registered. */
-	const load = (): Map<string, (event: unknown, ctx: unknown) => unknown> => {
-		const captured = new Map<string, (event: unknown, ctx: unknown) => unknown>();
-		initWorktreeGuard({ on: (event, handler) => captured.set(event, handler) });
-		return captured;
-	};
 
 	it("two loads survive one shutdown; the second shutdown deletes the entry", async () => {
 		reset();
-		const first = load();
-		const second = load();
+		const first = armedGuardHandlers();
+		const second = armedGuardHandlers();
 		expect(counts().get("worktree-guard")).toBe(2);
 		// `session_shutdown` is the SDK's teardown event (reasons: quit | reload | new |
 		// resume | fork); invoking the registered handler is the observable half of it.
@@ -778,18 +777,18 @@ describe("#620 F2 — the marker is a REFCOUNT, and it means ARMED (PR #627 revi
 
 	it("a reload-shaped shutdown+load pair leaves the count unchanged", async () => {
 		reset();
-		const before = load();
+		const before = armedGuardHandlers();
 		expect(counts().get("worktree-guard")).toBe(1);
 		// `/reload` emits session_shutdown to the OLD runner BEFORE the new load.
 		await before.get("session_shutdown")?.({ type: "session_shutdown", reason: "reload" }, {});
-		load();
+		armedGuardHandlers();
 		expect(counts().get("worktree-guard")).toBe(1);
 	});
 
 	it("a duplicate shutdown for ONE instance cannot release another instance's registration", async () => {
 		reset();
-		const first = load();
-		const second = load();
+		const first = armedGuardHandlers();
+		const second = armedGuardHandlers();
 		const shutdown = first.get("session_shutdown");
 		if (!shutdown) throw new Error("the guard registered no session_shutdown handler");
 		await shutdown({}, {});
@@ -800,7 +799,7 @@ describe("#620 F2 — the marker is a REFCOUNT, and it means ARMED (PR #627 revi
 
 	it("a release with no marker at all is a no-op, never a throw", () => {
 		reset();
-		const loaded = load();
+		const loaded = armedGuardHandlers();
 		reset();
 		expect(async () => loaded.get("session_shutdown")?.({}, {})).not.toThrow();
 		expect(counts().has("worktree-guard")).toBe(false);
@@ -812,22 +811,18 @@ describe("#620 F2 — the marker is a REFCOUNT, and it means ARMED (PR #627 revi
 // ---------------------------------------------------------------------------
 
 describe("#620 F5 — the SHIPPED handler drives the matrix (PR #627 review)", () => {
-	// The handler resolves its scope from the module's own location, so "the cockpit" here is
-	// THIS repository's main worktree — the real one, not the fixture (a separate repository by
-	// construction, and therefore out of scope for the shipped handler).
+	// The handler resolves its scope from the module's own location, so "the cockpit" here is THIS
+	// repository's main worktree — the real one, not the fixture (a separate repo, therefore out of scope).
 	const durableRoot = dirname(CONDUCTOR_REPO.commonGitDir);
 	type Decision = { block?: boolean; reason?: string } | undefined;
 	const write = async (path: string, cwd: string): Promise<Decision> => {
-		const captured = new Map<string, (event: unknown, ctx: unknown) => unknown>();
-		initWorktreeGuard({ on: (event, handler) => captured.set(event, handler) });
-		const handler = captured.get("tool_call");
+		const handler = armedGuardHandlers().get("tool_call");
 		if (!handler) throw new Error("the guard registered no tool_call handler");
 		return (await handler({ toolName: "write", input: { path } }, { cwd })) as Decision;
 	};
 
 	it("F1: a child in a LINKED WORKTREE cannot write the cockpit's src/ through the shipped handler", async () => {
-		// `scratchWorktree` is a real linked worktree (on a feature branch) of the fixture
-		// repository — the F1 shape: the child's own tree is scratch, and it buys it nothing.
+		// `scratchWorktree` is a real linked worktree (feature branch) of the fixture repository — F1's shape.
 		expect(resolveTreeIdentity(scratchWorktree).clause).toBeNull();
 		const result = await write(join(durableRoot, "src", "tui.ts"), scratchWorktree);
 		expect(result?.block).toBe(true);
