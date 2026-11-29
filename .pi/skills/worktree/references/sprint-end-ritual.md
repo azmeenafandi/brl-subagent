@@ -77,8 +77,9 @@ At cycle end, ALL FOUR run — they share one cadence:
      so the correct reconcile refuses a window that is right. Say which start it is:
      `--reconcile-exception <n> --reason "<why>"` raises the under-count bound by `n`, prints
      `ACKNOWLEDGED — Δ <d> exceeds the allowance <a> by <n>: <reason>`, and records the same
-     line as an HTML comment immediately above the appended row, so the exception lives in the
-     artifact and not only in a terminal (the shape of `.pi/jev-dispatch-exceptions.txt` plus
+     line as an HTML comment above the table header, so the table stays contiguous (a comment
+     between rows would end the table) and the exception lives in the artifact and not only in a
+     terminal (the shape of `.pi/jev-dispatch-exceptions.txt` plus
      `jev-check --exceptions`). The reason is **mandatory** — either flag alone is exit 2 — and
      the exception **never** covers the over-count branch (a counted dispatch that produced no
      spawn is a real gap). The plain run stays the default; prefer the probe recipe's saved

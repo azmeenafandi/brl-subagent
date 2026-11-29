@@ -144,13 +144,14 @@ no session log at all — so the arithmetic is CORRECT about a start that was ne
 `--reconcile-exception <n> --reason "<why>"` raises the under-count bound by `n`; when the
 exception is USED (Δ above the allowance) the run proceeds, prints one line
 `ACKNOWLEDGED — Δ <d> exceeds the allowance <a> by <n>: <reason>`, and records the same line as a
-one-line HTML comment immediately above the appended row. `--reason` is mandatory and non-empty
-(either flag alone is a usage refusal, exit 2, before any log is read), because an exception is
-acknowledged and named, never silent — the shape of `.pi/jev-dispatch-exceptions.txt` plus
-`jev-check --exceptions`. SCOPE: the under-count branch only. A negative Δ is a counted dispatch
-that produced no spawn, which no reason can excuse, and a Δ above allowance + exception still
-fails, naming all of the numbers. `--reconcile-exception 0` is a no-op: it prints and appends
-exactly what a run without the flag does.
+one-line HTML comment ABOVE the table header, so the table stays contiguous (`--out` writes it
+there, never between rows: a line that is not a row ends a markdown table). `--reason` is
+mandatory and non-empty (either flag alone is a usage refusal, exit 2, before any log is read),
+because an exception is acknowledged and named, never silent — the shape of
+`.pi/jev-dispatch-exceptions.txt` plus `jev-check --exceptions`. SCOPE: the under-count branch
+only. A negative Δ is a counted dispatch that produced no spawn, which no reason can excuse, and
+a Δ above allowance + exception still fails, naming all of the numbers. `--reconcile-exception 0`
+is a no-op: it prints and appends exactly what a run without the flag does.
 
 The output table is designed to be appended to .development/METRICS.md (one row per
 sprint — the only manual step, sharing the friction-log review cadence).
@@ -780,15 +781,19 @@ def run_reconcile_case(case):
         if needle not in reason:
             problems.append(f"the failure does not name {needle!r}: {reason!r}")
     # The provenance travel is the half of #632 a terminal cannot prove: the line the reconcile
-    # returns must be the line the row's comment carries, or the reason dies with the session.
+    # returns must be the line the file carries, or the reason dies with the session. The ROW is
+    # exactly one line (#632 review): anything else it emitted would end the table.
     row = fmt_row_block(m, "selftest", *SELFTEST_WINDOW)
+    if row.count("\n") != 1 or not row.startswith("| selftest |"):
+        problems.append(f"the row renderer returned more than one row line: {row!r}")
+    provenance = fmt_provenance(m)
     if m.get("reconcile_acknowledged"):
-        if f"<!-- {m['reconcile_acknowledged']} -->\n" not in row:
-            problems.append(f"the row lost the acknowledged comment: {row!r}")
-    elif row.count("\n") != 1:
-        problems.append(f"a run with no acknowledgement appended more than its row: {row!r}")
-    if "row_carries" in case and case["row_carries"] not in row:
-        problems.append(f"the row's provenance does not carry {case['row_carries']!r}: {row!r}")
+        if provenance != f"<!-- {m['reconcile_acknowledged']} -->":
+            problems.append(f"the provenance lost the acknowledged line: {provenance!r}")
+    elif provenance is not None:
+        problems.append(f"a run with no acknowledgement carries provenance: {provenance!r}")
+    if "row_carries" in case and case["row_carries"] not in (provenance or ""):
+        problems.append(f"the provenance does not carry {case['row_carries']!r}: {provenance!r}")
     return (not problems), line, reason, problems
 
 
@@ -834,6 +839,123 @@ def run_argument_selftest():
         checks.append((name, not problems,
                        f"exit 2, names {needle!r} — {why}" if not problems
                        else "; ".join(problems)))
+    return checks
+
+
+# (#632 review) The `--out` SHAPE — the half of the acknowledgement a metric dict cannot prove. The
+# defect these cases pin is PLACEMENT, not content: a line that is not a table row ends a markdown
+# table, so a comment between the header and a row (or between two rows) renders them as loose text.
+# `parseMetricsRows` skips non-row lines, so the verifier stays green while the document breaks —
+# which is exactly why the artifact needs its own proof.
+OUT_ACK_REASON = "conductor #620 no-opt-in control probe: a --no-session spawn with no dispatch"
+
+
+def _table_shape(lines):
+    """(header index, separator index or None) for a metrics table; (None, None) when it has none.
+
+    `None` for the separator means the header is not immediately followed by its `|---|` line —
+    the broken shape, where something was squeezed in between.
+    """
+    for index, line in enumerate(lines):
+        if line.startswith(METRICS_HEADER_MARK):
+            nxt = lines[index + 1] if index + 1 < len(lines) else ""
+            return index, (index + 1 if nxt.startswith("|---") else None)
+    return None, None
+
+
+def run_out_selftest():
+    """(#632 review) The written file: the comment above the header, the table contiguous.
+
+    Every case writes a REAL file in a temp dir through `write_out_row` — the function a run goes
+    through — and reads the bytes back, because the defect was invisible to every in-memory check.
+    The identity that stops a retried run from writing its acknowledgement twice is the exact
+    comment line (it carries that run's own numbers and reason), pinned by the last case.
+    """
+    direct = [_tool_call("delegate_task", {"task": "x", "background": True}, "direct-1")]
+    acknowledged, _, _, _ = metrics_for(direct, [_spawn("agent-1"), _spawn("agent-2")],
+                                       exception=1, reason=OUT_ACK_REASON)
+    plain, _, _, _ = metrics_for(direct, [_spawn("agent-1")])
+    checks = []
+    with tempfile.TemporaryDirectory() as tmp:
+        # (a) one acknowledged run: one comment, directly above the header, reason intact, row last.
+        path = os.path.join(tmp, "acked.md")
+        write_out_row(path, acknowledged, "selftest", *SELFTEST_WINDOW)
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        header, separator = _table_shape(lines)
+        comments = [i for i, line in enumerate(lines) if line.startswith("<!--")]
+        rows = [i for i, line in enumerate(lines) if line.startswith("| selftest |")]
+        last = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), None)
+        problems = []
+        if len(comments) != 1:
+            problems.append(f"{len(comments)} comment line(s), expected 1")
+        if header is None:
+            problems.append(f"no table header: {lines}")
+        elif comments and comments[0] != header - 1:
+            problems.append(f"the comment is not immediately above the header: {lines}")
+        if separator is None:
+            problems.append(f"the header is not immediately followed by its separator: {lines}")
+        if len(rows) != 1 or last != rows[0]:
+            problems.append(f"the data row is not the last non-empty line: {lines}")
+        if not any(OUT_ACK_REASON in lines[i] for i in comments):
+            problems.append(f"the comment does not carry the reason: {lines}")
+        checks.append(("an acknowledged run writes the comment above the header, row last",
+                       not problems, "; ".join(problems) or
+                       "one comment at header-1, separator at header+1, record row last"))
+
+        # (b) a run with no acknowledgement writes no comment, and exactly one row.
+        path = os.path.join(tmp, "plain.md")
+        write_out_row(path, plain, "selftest", *SELFTEST_WINDOW)
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        problems = []
+        if any(line.startswith("<!--") for line in lines):
+            problems.append(f"an unacknowledged run wrote a comment: {lines}")
+        if sum(1 for line in lines if line.startswith("| selftest |")) != 1:
+            problems.append(f"expected exactly one row: {lines}")
+        checks.append(("a run with no acknowledgement writes no comment and one row",
+                       not problems, "; ".join(problems) or "0 comments, 1 row"))
+
+        # (c) two consecutive appends keep ONE contiguous table: header, separator, row, row.
+        path = os.path.join(tmp, "two.md")
+        write_out_row(path, acknowledged, "selftest", *SELFTEST_WINDOW)
+        write_out_row(path, plain, "selftest", *SELFTEST_WINDOW)
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        header, separator = _table_shape(lines)
+        comments = [i for i, line in enumerate(lines) if line.startswith("<!--")]
+        body = [line for line in lines[separator + 1:] if line.strip()] if separator is not None \
+            else []
+        problems = []
+        if separator is None:
+            problems.append(f"the header is not immediately followed by its separator: {lines}")
+        if len(body) != 2 or not all(line.startswith("| selftest |") for line in body):
+            problems.append(f"the two rows are not contiguous under the separator: {lines}")
+        if len(comments) != 1 or (header is not None and comments[0] != header - 1):
+            problems.append(f"the comment is not above the header, once: {lines}")
+        checks.append(("two consecutive appends keep the table contiguous",
+                       not problems, "; ".join(problems) or
+                       "comment at header-1, separator at header+1, rows at +2 and +3"))
+
+        # (d) the row renderer is ONE line: an embedded comment here is the defect itself.
+        row = fmt_row_block(acknowledged, "selftest", *SELFTEST_WINDOW)
+        problems = []
+        if row.count("\n") != 1:
+            problems.append(f"the row renderer emitted {row.count(chr(10))} line(s): {row!r}")
+        if "<!--" in row or "ACKNOWLEDGED" in row:
+            problems.append(f"the row renderer embedded provenance: {row!r}")
+        checks.append(("the row renderer returns exactly one line, no provenance",
+                       not problems, "; ".join(problems) or "1 line, no comment"))
+
+        # (e) a retried run is identified by its own comment line: written twice, recorded once.
+        path = os.path.join(tmp, "retried.md")
+        write_out_row(path, acknowledged, "selftest", *SELFTEST_WINDOW)
+        write_out_row(path, acknowledged, "selftest", *SELFTEST_WINDOW)
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        problems = []
+        if sum(1 for line in lines if line.startswith("<!--")) != 1:
+            problems.append(f"the same acknowledgement was recorded twice: {lines}")
+        if sum(1 for line in lines if line.startswith("| selftest |")) != 2:
+            problems.append(f"the retried run's rows are not both present: {lines}")
+        checks.append(("a retried run records its acknowledgement once (exact-line identity)",
+                       not problems, "; ".join(problems) or "1 comment, 2 rows"))
     return checks
 
 
@@ -941,16 +1063,19 @@ def run_selftest() -> int:
     candidate_checks = run_candidate_selftest()
     transport_checks = run_transport_selftest()
     argument_checks = run_argument_selftest()
+    out_checks = run_out_selftest()
     legacy_total = len(SELFTEST_CASES) + len(RECONCILE_SELFTEST_CASES)
     total = (legacy_total + len(DISPATCH_SELFTEST_CASES) + len(cycle_checks)
-             + len(candidate_checks) + len(transport_checks) + len(argument_checks))
+             + len(candidate_checks) + len(transport_checks) + len(argument_checks)
+             + len(out_checks))
     print(f"sprint-metrics --selftest: {len(SELFTEST_CASES)} boundary cases "
           f"+ {len(RECONCILE_SELFTEST_CASES)} reconcile cases "
           f"+ {len(DISPATCH_SELFTEST_CASES)} dispatch-result cases "
           f"+ {len(cycle_checks)} window-start cases "
           f"+ {len(candidate_checks)} candidate cases "
           f"+ {len(transport_checks)} transport-death cases "
-          f"+ {len(argument_checks)} argument cases ({legacy_total} legacy)")
+          f"+ {len(argument_checks)} argument cases "
+          f"+ {len(out_checks)} out-shape cases ({legacy_total} legacy)")
     failures = 0
     for name, ts, since, until, expected in SELFTEST_CASES:
         got = in_range(ts, since, until)
@@ -992,6 +1117,13 @@ def run_selftest() -> int:
         if not ok:
             failures += 1
     for name, ok, detail in transport_checks:
+        mark = "✓" if ok else "✗"
+        print(f"  {mark} {name}: {detail}")
+        if not ok:
+            failures += 1
+    # (#632 review) the written FILE, not the printed line: the comment above the header and the
+    # table contiguous are what an in-memory assertion cannot see and what the defect broke.
+    for name, ok, detail in out_checks:
         mark = "✓" if ok else "✗"
         print(f"  {mark} {name}: {detail}")
         if not ok:
@@ -1419,8 +1551,8 @@ def read_spawn_starts(spawn_paths, since, until):
             "foreground": fg, "spawns": len(bg_ids) + fg, "retry_starts": retry_starts}
 
 
-# The acknowledged-exception line (issue #632): printed in the reconcile block and recorded above the
-# appended row, so the reason lives in the artifact and not only in a terminal.
+# The acknowledged-exception line (issue #632): printed in the reconcile block and recorded ABOVE the
+# table header, so the reason lives in the artifact and not only in a terminal.
 ACK_RECONCILE_TEMPLATE = "ACKNOWLEDGED — Δ {delta} exceeds the allowance {allowance} by {excess}: {reason}"
 
 
@@ -2510,20 +2642,84 @@ def fmt_table(m, sprint, since=None, until=None):
 
 
 def fmt_row_block(m, sprint, since=None, until=None):
-    """The bytes `--out` appends: the provenance line (when one exists) then the row.
+    """The bytes `--out` APPENDS: exactly one table row, and nothing else.
+
+    One line, deliberately (#632): a line that does not start with `|` ends a markdown table, so
+    anything this function put above the row — a comment, a blank line — would render that row as
+    loose text and any row appended after it too. The provenance that travels with a run is
+    `fmt_provenance`, written ABOVE the table header by `write_out_row`, never between rows.
+    """
+    return fmt_table(m, sprint, since, until) + "\n"
+
+
+def fmt_provenance(m):
+    """The acknowledged exception as one HTML comment line, or None when nothing was acknowledged.
 
     METRICS.md has no provenance column, and its existing caveats are hand-written blockquotes
-    BELOW a row, which no reader can tie to a machine run. An HTML comment immediately above the
-    row is the one shape that travels with the row, is invisible in the rendered table, and is
-    skipped by every reader of it — `tableCells` treats a line that does not start with `|` as
-    not-a-row. It is written ONLY when the reconcile acknowledged an exception (#632), so an
-    ordinary window appends exactly the row it always appended.
+    BELOW a row, which no reader can tie to a machine run. A comment ABOVE the table header is the
+    one shape that travels with the file, renders as nothing, and interrupts nothing; a comment
+    between rows would break the table it was meant to annotate. Written ONLY when the reconcile
+    acknowledged an exception (#632), so an ordinary window's file gains no line at all.
     """
-    lines = []
-    if m.get("reconcile_acknowledged"):
-        lines.append(f"<!-- {m['reconcile_acknowledged']} -->")
-    lines.append(fmt_table(m, sprint, since, until))
-    return "\n".join(lines) + "\n"
+    acknowledged = m.get("reconcile_acknowledged")
+    return f"<!-- {acknowledged} -->" if acknowledged else None
+
+
+METRICS_PREAMBLE = "# Sprint Metrics (Trust Protocol — derived from session logs, never vibed)"
+METRICS_HEADER = (
+    "| Sprint | Dispatches | FG/BG | Success | Failed | Retries | Retry succ | "
+    "Zero-work | Poll/dispatch | Steer | Stop | Since | Until |\n"
+    "|--------|-----------|-------|---------|--------|---------|------------|----------|--------------|-------|------|-------|-------|"
+)
+# What a file is recognised BY: the first header cell pair, not the whole header row.
+METRICS_HEADER_MARK = "| Sprint | Dispatches |"
+
+
+def insert_provenance(content, provenance):
+    """`content` with `provenance` above the table header — unchanged when it is already there.
+
+    The comment cannot sit above the appended row: it would end the table. Above the header it is
+    adjacent to nothing that renders. An EXACT line match is the identity that keeps a retried run
+    from writing its acknowledgement twice: the line carries the run's own numbers and reason, so
+    two different acknowledged windows never collide and the same one reproduced is a duplicate.
+    """
+    if provenance is None:
+        return content
+    lines = content.splitlines()
+    if provenance in lines:
+        return content
+    out = []
+    for line in lines:
+        if line.startswith(METRICS_HEADER_MARK):
+            out.append(provenance)
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def write_out_row(out_path, m, sprint, since=None, until=None):
+    """Create or extend the metrics table at `out_path` with ONE row and its provenance.
+
+    Shape, and the header keeps its separator adjacent (#632):
+
+        preamble
+        <!-- ACKNOWLEDGED … -->   (only when an exception was acknowledged)
+        | Sprint | … |
+        |---…---|
+        | <row> |
+
+    A comment anywhere below the header would break the table for every row after it, so the
+    provenance goes above the header and the row goes last. Returns the path.
+    """
+    path = Path(out_path)
+    provenance = fmt_provenance(m)
+    content = path.read_text(encoding="utf-8") if path.exists() else f"{METRICS_PREAMBLE}\n\n"
+    if METRICS_HEADER_MARK not in content:
+        # A file that was created empty, or hand-started: give it the header it lacks.
+        content = content.rstrip() + "\n\n" + METRICS_HEADER + "\n"
+    path.write_text(insert_provenance(content, provenance), encoding="utf-8")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(fmt_row_block(m, sprint, since, until))
+    return path
 
 
 def check_reconcile_exception(exception, reason):
@@ -2589,7 +2785,7 @@ def main():
                          "(issue #632). Never applies to the over-count branch")
     ap.add_argument("--reason", default=None,
                     help="why --reconcile-exception is justified (non-empty); printed as "
-                         "ACKNOWLEDGED and recorded above the appended row")
+                         "ACKNOWLEDGED and recorded above the table header")
     args = ap.parse_args()
 
     # Argument-time validation (issue #632): an exception is a claim about a window, so an unusable
@@ -2707,26 +2903,9 @@ def main():
         print(f"  → row NOT appended to {args.out}: the reconcile failed (fix the count first)",
               file=sys.stderr)
     elif args.out:
-        out_path = Path(args.out)
-        header = (
-            "| Sprint | Dispatches | FG/BG | Success | Failed | Retries | Retry succ | "
-            "Zero-work | Poll/dispatch | Steer | Stop | Since | Until |\n"
-            "|--------|-----------|-------|---------|--------|---------|------------|----------|--------------|-------|------|-------|-------|"
-        )
-        if not out_path.exists():
-            out_path.write_text(
-                f"# Sprint Metrics (Trust Protocol — derived from session logs, never vibed)\n\n{header}\n",
-                encoding="utf-8",
-            )
-        else:
-            # Ensure the header exists if the file was created empty/manually
-            content = out_path.read_text(encoding="utf-8")
-            if "| Sprint | Dispatches |" not in content:
-                out_path.write_text(content.rstrip() + "\n\n" + header + "\n", encoding="utf-8")
-        with open(out_path, "a", encoding="utf-8") as f:
-            f.write(fmt_row_block(m, sprint, args.since, args.until))
+        out_path = write_out_row(args.out, m, sprint, args.since, args.until)
         print(f"  → appended row to {out_path}"
-              + (" (with the acknowledged exception recorded above it)"
+              + (" (with the acknowledged exception recorded above the table header)"
                  if m.get("reconcile_acknowledged") else ""))
 
     if not reconcile_ok:

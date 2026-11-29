@@ -984,7 +984,11 @@ describe("main — the two streams and the exit codes", () => {
 		// refusal, the under-count-only bound, the line and the row's provenance comment) and the
 		// reconcile/argument self-test cases (+240 source lines) — same file, same surface, so the pin
 		// follows it rather than being relaxed.
-		const SKILLS_SOURCE_LOC = 9650;
+		// Re-pointed by the #632 review defect: the provenance moved OUT of the appended row block and
+		// above the table header (`fmt_provenance` / `insert_provenance` / `write_out_row`), and five
+		// out-shape self-test cases measure the written file itself (+179 source lines) — the same
+		// file, so the pin follows it once more.
+		const SKILLS_SOURCE_LOC = 9829;
 		const measured = measureSurface(surface("skills"), ROOT);
 		expect(measured.sourceLoc).toBe(SKILLS_SOURCE_LOC);
 		expect(measured.reference).toBeNull();
