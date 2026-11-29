@@ -375,6 +375,43 @@ describe("#620 — the module resolves its OWN protected repository, never the s
 		expect(result?.reason).toContain("must only be changed through a worktree");
 	});
 
+	describe("#620 F5 — the SHIPPED handler drives the matrix, not just the predicate (PR #627 review)", () => {
+	// The handler resolves its scope from the module's own location, so "the cockpit" here is
+	// THIS repository's main worktree — the real one, not the fixture (a separate repository by
+	// construction, and therefore out of scope for the shipped handler).
+	const durableRoot = dirname((PROTECTED_REPO as { commonGitDir: string }).commonGitDir);
+	type Decision = { block?: boolean; reason?: string } | undefined;
+	const write = async (path: string, cwd: string): Promise<Decision> => {
+		const handler = handlers.get("tool_call");
+		if (!handler) throw new Error("the guard registered no tool_call handler");
+		return (await handler({ toolName: "write", input: { path } }, { cwd })) as Decision;
+	};
+
+	it("F1: a child in a LINKED WORKTREE cannot write the cockpit's src/ through the shipped handler", async () => {
+		// `scratch` is a real linked worktree (on a feature branch) of the fixture repository —
+		// the F1 shape: the child's own tree is scratch, and that must buy it nothing.
+		expect(resolveTreeIdentity(scratch).clause).toBeNull();
+		const result = await write(join(durableRoot, "src", "tui.ts"), scratch);
+		expect(result?.block).toBe(true);
+		expect(result?.reason).toContain("must only be changed through a worktree");
+	});
+
+	it("F2: a child in a FOREIGN cwd cannot write the cockpit's src/ or presets/ through the shipped handler", async () => {
+		expect(resolveTreeIdentity(foreignOutside).commonGitDir).not.toBe(PROTECTED);
+		for (const target of [join(durableRoot, "src", "tui.ts"), join(durableRoot, "presets", "dev-agent.md")]) {
+			const result = await write(target, foreignOutside);
+			expect(result?.block, target).toBe(true);
+		}
+	});
+
+	it("Q16: `.pi/extensions/**` is refused through the shipped handler while the rest of `.pi/` is allowed", async () => {
+		const refused = await write(join(durableRoot, ".pi", "extensions", "worktree-guard", "index.ts"), plain);
+		expect(refused?.block).toBe(true);
+		const allowed = await write(join(durableRoot, ".pi", "skills", "worktree", "SKILL.md"), plain);
+		expect(allowed?.block ?? false).toBe(false);
+	});
+});
+
 	it("a child cwd in an unrelated directory cannot change the protected subject", async () => {
 		const handler = handlers.get("tool_call");
 		const target = join(cockpit, "src", "tui.ts");
