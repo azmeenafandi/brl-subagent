@@ -37,6 +37,12 @@ jobs:
       # it. Bump the claim there with `scripts/check-readme-test-count.mjs <report> --bump`
       # (release ritual, step 5). `GITHUB_BASE_REF` is empty on `push`, hence the explicit ref arm.
       - run: npx vitest run --reporter=default --reporter=json --outputFile=vitest-report.json
+        env:
+          # Issue #631: every command a delegation runs executes inside a child harness that
+          # carries these. CI runs the suite as that nested conductor would, so an ambient
+          # dependence reddens here instead of in a subagent far from the diff.
+          BRL_SUBAGENT_DEPTH: "1"
+          BRL_SUBAGENT_CHILD_MARKER: "ci-nested-conductor"
       - name: README count — truth (every branch)
         if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         run: node scripts/check-readme-test-count.mjs vitest-report.json
