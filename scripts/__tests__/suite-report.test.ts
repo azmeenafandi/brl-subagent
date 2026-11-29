@@ -26,7 +26,7 @@
  *    property of the host. The message shape is what the change is about; the mount is pinned in
  *    `scratch-root.test.ts`.
  */
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -45,7 +45,7 @@ import {
 	reportsDir,
 	resolveReport,
 } from "../lib/suite-report.mjs";
-import { EXIT, captureReport, describeCapture, main, markRefusal, markReport, parseArgs, testedTree } from "../suite-report.mjs";
+import { EXIT, captureReport, describeCapture, dirtyTreeRefusal, main, markRefusal, markReport, parseArgs, testedTree } from "../suite-report.mjs";
 
 const REPO = process.cwd();
 const FIXTURES = join(REPO, "scripts", "__tests__", "fixtures", "handoffs");
@@ -588,6 +588,8 @@ describe("suite-report — the producer: --mark and --capture", () => {
 		expect(result.record.head).toBe(head);
 		expect(describeCapture(result)).toContain("[unit]");
 		expect(describeCapture(result)).toContain("12 tests in 2 files");
+		// #626: the success line names the TREE, not only the counts — a capture is a claim about a commit.
+		expect(describeCapture(result)).toContain(`head ${head}, tree clean`);
 		// #520: the capture's report is 0600 like its sidecar — the mode travels with the file.
 		expect(statSync(result.path).mode & 0o777).toBe(0o600);
 		// The default path is a path the gate can then read with its provenance intact.
@@ -626,6 +628,60 @@ describe("suite-report — the producer: --mark and --capture", () => {
 		).toBe(CODES.UNREADABLE);
 	});
 
+	/**
+	 * #626, regression row 1: `suite-report --capture` on a dirty tree exited 0 and wrote a report the
+	 * reader labelled `unattributed (dirty tree)` — the conductor had to notice the parenthetical. The
+	 * predicate is now stated: a report must name the tree it measured, so a dirty tree is refused BEFORE
+	 * the suite runs, and the refusal says which paths made it dirty.
+	 */
+	it("refuses a dirty tree before running the suite, naming the paths (#626)", () => {
+		const { root, reports } = rootWith("capture-dirty");
+		const repo = gitRepo("capture-dirty-repo");
+		const head = String(spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout).trim();
+		writeFileSync(join(repo, "a.txt"), "a changed\n"); // a tracked file, modified
+		writeFileSync(join(repo, "notes.txt"), "n\n"); // an untracked one
+		const calls: string[][] = [];
+		const message = messageOf(() =>
+			captureReport({
+				root,
+				repo,
+				run: (command: string, args: string[]) => {
+					calls.push([command, ...args]);
+					return { status: 0, stdout: "", stderr: "" };
+				},
+			}),
+		);
+		expect(message).toContain(CODES.DIRTY_TREE);
+		expect(message).toContain(head);
+		expect(message).toContain("a.txt");
+		expect(message).toContain("notes.txt");
+		expect(message).toContain("commit or stash first");
+		// NOTHING ran and nothing landed: a refusal that still spends a suite run is a slow refusal.
+		expect(calls).toEqual([]);
+		expect(readdirSync(reports)).toEqual([]);
+
+		// The CLI answers 1 with the code in the message — the degraded input is not a usage fault.
+		const out: string[] = [];
+		const err: string[] = [];
+		const code = main(["--capture", "--root", root], {
+			out: (line: string) => void out.push(line),
+			err: (line: string) => void err.push(line),
+			capture: () => captureReport({ root, repo }),
+		});
+		expect(code).toBe(EXIT.REFUSED);
+		expect(err.join("\n")).toContain(CODES.DIRTY_TREE);
+		expect(out.join("\n")).toBe(""); // no success line for a report that was never written
+	});
+
+	it("counts the dirty paths it does not name, so a long list stays a message (#626)", () => {
+		const paths = Array.from({ length: 13 }, (_unused, index) => `f${index}.ts`);
+		const message = dirtyTreeRefusal("abc1234", paths);
+		expect(message).toContain("13 uncommitted path(s)");
+		expect(message).toContain("f9.ts");
+		expect(message).not.toContain("f10.ts");
+		expect(message).toContain("+3 more");
+	});
+
 	it("parses the documented flags, and refuses the shapes a marker cannot have", () => {
 		expect(parseArgs(["--mark", "r.json"]).options).toMatchObject({ command: "mark", report: "r.json" });
 		expect(parseArgs(["--capture", "--label", "dev", "--", "--bail"]).options).toMatchObject({ command: "capture", label: "dev", extra: ["--bail"] });
@@ -649,7 +705,18 @@ describe("suite-report — the producer: --mark and --capture", () => {
 		const marked = run(["--mark", path]);
 		expect(marked.code).toBe(EXIT.OK);
 		expect(marked.out).toContain("marked");
+		// #626: the success line names the record it wrote — the head and the dirty flag, not only a label.
+		expect(marked.out).toContain(`head ${testedTree(repo).head}, dirty: false`);
 		expect(readProvenance(path).provenance?.head).toBe(testedTree(repo).head);
+
+		// `--mark` stays PERMISSIVE on a dirty tree (#513): a hand-captured report is allowed, and labelled —
+		// but the line has to say `dirty: true`, which is the fact the reader's label stands on.
+		writeFileSync(join(repo, "dirty.txt"), "d\n");
+		const dirtyMark = run(["--mark", path]);
+		expect(dirtyMark.code).toBe(EXIT.OK);
+		expect(dirtyMark.out).toContain(", dirty: true;");
+		expect(dirtyMark.out).toContain(LABELS.DIRTY);
+		rmSync(join(repo, "dirty.txt"));
 
 		const usage = run([]);
 		expect(usage.code).toBe(EXIT.USAGE);
