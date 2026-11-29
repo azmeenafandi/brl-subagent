@@ -753,7 +753,9 @@ mechanics, verdict format: `references/review-dispatch.md`.
   and never pass a line: `--recheck` is gone (#596). `--selftest` covers the record parsing with
   temp fixtures.
 - **Re-capture before the gate after ANY post-verdict commit.** The order is
-  `git commit` → `node scripts/suite-report.mjs --capture` → `merge-guard.sh`. The sidecar
+  `git commit` → `node scripts/suite-report.mjs --capture` → `merge-guard.sh`. The capture refuses a
+  DIRTY tree (`dirty-tree`, exit 1) before it runs the suite, so the commit really does come first —
+  a report must name the tree it measured (#626). The sidecar
   records the head the suite was tested at, and `pr-evidence --check` compares it against the
   PR's `headRefOid`: a report of another head is refused `provenance-mismatch`, **exit 2, never
   a drift**. A docs-only commit moves the expected head exactly as a code commit does, so the

@@ -40,12 +40,18 @@
 //   rejected-reports               candidates exist, every one was refused; the codes are in the message
 //   no-report                      nothing to validate under the directory that was scanned
 //   root-invalid                   the private root is absent/invalid, so there is no default directory
+//   git-unavailable                HEAD or the working-tree status cannot be read
+//   capture-failed                 the suite runner could not be spawned
+//   dirty-tree                     a CAPTURE on a dirty tree (#626): the report would name no tree
 //
 // PROVENANCE (1.3). `vitest --reporter=json` records no tree, so a report alone cannot say what it
 // tested. The sidecar `<report>.provenance.json` carries `{head, dirty, capturedAt}`, written by
 // `node scripts/suite-report.mjs --mark <report>`. Three rules, and they are the whole contract:
 //   mismatch  REFUSED when the caller supplies an expected head (`provenance-mismatch`);
 //   dirty     ACCEPTED, labelled `unattributed (dirty tree)` — the bytes were measured, the tree was not;
+//             the PRODUCER refuses it (`dirty-tree`, #626), because a capture that exits 0 with a label
+//             nobody reads is the artifact this rule exists to prevent. `--mark` stays permissive (#513):
+//             a report captured by hand is still a legacy report, and it must say what it recorded;
 //   absent    ACCEPTED, labelled `provenance: absent`.
 // Nothing here invents a producer beyond that command: `--capture` runs the suite and marks the result
 // so the DEFAULT path always has provenance, and no other path pretends to.
@@ -97,6 +103,9 @@ export const CODES = Object.freeze({
 	ROOT_INVALID: "root-invalid",
 	GIT_UNAVAILABLE: "git-unavailable",
 	CAPTURE_FAILED: "capture-failed",
+	// #626: the tree a capture would measure is not a commit, so the artifact it would write names no
+	// tree. A degraded input is refused BEFORE the run, never labelled after it.
+	DIRTY_TREE: "dirty-tree",
 });
 
 /** The sidecar's suffix — the one place a name is spelled, so the marker and the reader agree. */

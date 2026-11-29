@@ -99,7 +99,7 @@ wrote is `dead-link`.
 ## Mechanical claims — run the checker
 
 ```
-node scripts/suite-report.mjs --capture             # run the suite into <root>/reports/<head>.json + provenance
+node scripts/suite-report.mjs --capture             # run the suite into <root>/reports/<head>.json + provenance (a DIRTY tree is refused)
 node scripts/handoff-verify.mjs                     # two passes: index, then page. 0 · 1 drift · 2 cannot check
 node scripts/handoff-verify.mjs --report <json>     # pin the suite report (default: <root>/reports — one per head)
 node scripts/handoff-verify.mjs --report-dir <dir>  # scan another directory (two candidates = a refusal)
@@ -114,8 +114,15 @@ report is refused by name, and the count line carries the report's provenance (i
 `unattributed (dirty tree)`, or `provenance: absent`). The report that proves a page's `Suite:` line is
 the one captured at the head the **index's** `Verified:` names (#520).
 
+**`--capture` refuses a dirty tree (#626), exit 1, code `dirty-tree`.** The report's name IS its head, so
+a tree that is not a commit would produce a file whose name answers the one question the gate asks. It
+refuses BEFORE the suite runs and names the dirty paths: commit or stash, then capture. `--mark` stays
+permissive for a report captured by hand, and its success line names the head and `dirty: true|false`.
+
 **Exit 2 is "cannot check", never "holds".** No report, no `dev` ref, no `gh`, an injected board that
 cannot answer a `(closed)` claim, a bad flag, and since #607 a **missing page** (`state-page-missing`).
+Every exit-2 line starts `handoff-verify: cannot check (<code>) — <detail>`, so it can never be read as
+the `N drift(s)` summary; the summary (exit 0 or 1) names the claim count: `0 drift(s) across 16 claim(s)`.
 A drift is exit 1 and means the CLAIM is wrong — fix the claim, never the script.
 
 **Out of scope by design — the meaning of the prose.** The index is checked for shape, size, set

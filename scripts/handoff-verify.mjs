@@ -26,6 +26,13 @@
 // #607 a missing state page: `state-page-missing`). A drift and an unanswerable check are never
 // conflated: "cannot check" is exit 2, never a silent pass.
 //
+// ONE VOCABULARY PER OUTCOME (#626). Exit 2 used to print a bare `handoff-verify: <message>`, so a refusal
+// a human met in a filtered run read like a drift claim — the friction row `handoff-verify-exit-2-unreadable`
+// is a conductor sent to fix a claim that was never wrong. So every early return goes through
+// `cannotCheckLine`: `handoff-verify: cannot check (<code>) — <detail>`, with a stable code (below). Exit 2
+// therefore never prints the `N drift(s)` wording, and the summary an exit 0/1 prints names what was
+// checked — `<d> drift(s) across <n> claim(s)` — so a green run is a statement about a count, not a mood.
+//
 // OUT OF SCOPE BY DESIGN (said in the output, not just here): the MEANING of the index's prose. The index
 // is checked for shape, size, set relations, citation liveness and counts — never for whether a sentence
 // is wise, and never for what a page says beyond the claims it states. The old scope sentence named
@@ -108,6 +115,30 @@ export const SCOPE =
 
 /** Exit codes, named so the docs and the tests cannot drift from the script. */
 export const EXIT = Object.freeze({ OK: 0, DRIFT: 1, USAGE: 2 });
+
+/**
+ * The stable tokens an exit-2 line may carry, one spelling each (#626). They are what makes a refusal
+ * greppable and distinguishable from the `N drift(s)` summary: a reader who sees `cannot check
+ * (no-provenance-match)` knows to fix the INPUT, and one who sees `✗ ... drift` knows to fix the CLAIM.
+ */
+export const CANNOT_CHECK = Object.freeze({
+	USAGE: "usage",
+	ROOT_INVALID: "root-invalid",
+	UNREADABLE_FILE: "unreadable-file",
+	NO_STATE_SECTION: "no-state-section",
+	STATE_PAGE_MISSING: "state-page-missing",
+	NO_PAGE_STATE: "no-page-state",
+	PROBE_FAILED: "probe-failed",
+});
+
+/**
+ * The one line an exit-2 return prints, in one spelling: what this run could NOT establish, and why. The
+ * code comes first because it is the half a filter can keep, and the detail carries the report's own
+ * refusal code (`no-provenance-match`, `hollow-report`, …) where the input is the thing at fault.
+ */
+export function cannotCheckLine(code, detail) {
+	return `handoff-verify: cannot check (${code}) — ${detail}`;
+}
 
 function describeError(error) {
 	return error instanceof Error ? error.message : String(error);
@@ -406,7 +437,10 @@ export function main(argv = process.argv.slice(2), io = {}) {
 	const err = io.err ?? console.error;
 	const parsed = parseArgs(argv);
 	if (!parsed.ok) {
-		err(`${USAGE}\n${parsed.message}`);
+		// A usage fault is a cannot-check like any other: the run established nothing, so it must not read
+		// like a verdict. The usage text stays, because the fix is a flag.
+		err(USAGE);
+		err(cannotCheckLine(CANNOT_CHECK.USAGE, parsed.message));
 		return EXIT.USAGE;
 	}
 	const options = parsed.options;
@@ -416,7 +450,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
 	try {
 		root = options.root === "" ? ROOT : resolveRoot(options.root);
 	} catch (error) {
-		err(`handoff-verify: ${describeError(error)}`);
+		err(cannotCheckLine(CANNOT_CHECK.ROOT_INVALID, describeError(error)));
 		return EXIT.USAGE;
 	}
 	// `--file` still wins and stays cwd-relative: it names one document, not another checkout.
@@ -425,7 +459,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
 	try {
 		text = readFileSync(filePath, "utf8");
 	} catch (error) {
-		err(`handoff-verify: cannot read ${filePath} (${describeError(error)})`);
+		err(cannotCheckLine(CANNOT_CHECK.UNREADABLE_FILE, `cannot read ${filePath} (${describeError(error)})`));
 		return EXIT.USAGE;
 	}
 	const index = parseIndex(text);
@@ -433,7 +467,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
 	// and no injection. A `## STATE` that EXISTS with the wrong body is drift (`state-shape`), which is the
 	// distinction the reader needs — a wrong file vs. a wrong section.
 	if (!index.structure.headings.some((heading) => heading.text === "STATE")) {
-		err(`handoff-verify: ${filePath} has no "## STATE" section — nothing mechanical to check`);
+		err(cannotCheckLine(CANNOT_CHECK.NO_STATE_SECTION, `${filePath} has no "## STATE" section — nothing mechanical to check`));
 		return EXIT.USAGE;
 	}
 	// Pass B's subject, derived from the index rather than named by a second flag (#607 D1): `--file` names
@@ -444,12 +478,17 @@ export function main(argv = process.argv.slice(2), io = {}) {
 	try {
 		pageText = readFileSync(pagePath, "utf8");
 	} catch (error) {
-		err(`handoff-verify: state-page-missing: ${pagePath} (${describeError(error)}) — the index's mechanical claims live in a page at <dir-of-index>/${STATE_PAGE}`);
+		err(
+			cannotCheckLine(
+				CANNOT_CHECK.STATE_PAGE_MISSING,
+				`${pagePath} (${describeError(error)}) — the index's mechanical claims live in a page at <dir-of-index>/${STATE_PAGE}`,
+			),
+		);
 		return EXIT.USAGE;
 	}
 	const pageClaims = parseClaims(pageText);
 	if (pageClaims.state === null) {
-		err(`handoff-verify: ${pagePath} has no "## STATE" section — nothing mechanical to check`);
+		err(cannotCheckLine(CANNOT_CHECK.NO_PAGE_STATE, `${pagePath} has no "## STATE" section — nothing mechanical to check`));
 		return EXIT.USAGE;
 	}
 	let results;
@@ -467,7 +506,9 @@ export function main(argv = process.argv.slice(2), io = {}) {
 		results = [...indexPass.results, ...pagePass.results];
 		drifts = [...indexPass.drifts, ...pagePass.drifts];
 	} catch (error) {
-		err(`handoff-verify: ${describeError(error)}`);
+		// The probe is the input: an unreadable report, a git that cannot answer, a `gh` that is absent all
+		// arrive here. The detail keeps the report reader's own refusal code, so the two layers agree.
+		err(cannotCheckLine(CANNOT_CHECK.PROBE_FAILED, describeError(error)));
 		return EXIT.USAGE;
 	}
 
@@ -479,7 +520,9 @@ export function main(argv = process.argv.slice(2), io = {}) {
 	} else {
 		for (const result of results) out(result.line);
 		out(`handoff-verify: ${SCOPE}`);
-		out(`handoff-verify: ${drifts.length} drift(s)`);
+		// What was checked, not only what failed (#626): a total with no denominator is a mood. The literal
+		// `drift(s)` shape stays, because every existing filter greps for it.
+		out(`handoff-verify: ${drifts.length} drift(s) across ${results.length} claim(s)`);
 	}
 	return drifts.length === 0 ? EXIT.OK : EXIT.DRIFT;
 }
