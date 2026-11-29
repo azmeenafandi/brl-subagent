@@ -3,17 +3,12 @@
 The mechanical snapshot #607 moved out of the index. Read by `node scripts/handoff-verify.mjs` — every
 line below is a claim it recomputes, and a drift means the claim is wrong, never the checker.
 
-- **dev** @ `417d456` — **#616 fixed** (PR #624 `stop_subagent` stops the dispatch; PR #623 the settle row carries
-  attempt and cause); on top of #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the
-  pi 1.7.0 SDK parity (`#611`).
-  #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
-- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 417d456`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
-- **Board:** `#611`/`#610` closed, `#612` (`370774f`), `#614` (`7940302`), `#606` closed with all three units
-  delivered, `#615` closed by `#618` (`700fe07`), `#617` closed by `#619` (`812b492`), `#621` closed by `#622`
-  (`ff7b2e6`), **`#623` merged (`9c419b9`)** and **`#616` closed by `#624` (`518261f`)**.
-  Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #620, #625, #626.
-- **Suite:** 157 files / **3616** (3615 passed, 0 failed, 1 skipped) captured at `417d456` — measured on
-  pi 1.7.0; typecheck clean; docs guards current (**65 modules**, **28 ADRs**). Sizes: `index.ts` 367; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,493; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `lib/handoff-claims.mjs` 1,378; `handoff-verify.mjs` 487.
+- **dev** @ `52230cd` — **#620 fixed** (PR #627 `52230cd`: a background delegation carries the conductor-named guard, verified by handler registration before any record; the guard's subject is the conductor's repository; `.pi/extensions/**` is protected; ADR 0029); on top of #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
+- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 52230cd`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
+- **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#628` filed** (process checks read from the child's cwd for background delegations).
+  Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #625, #626, #628.
+- **Suite:** 158 files / **3675** (3674 passed, 0 failed, 1 skipped) captured at `c7846a7` — measured on
+  pi 1.7.0; typecheck clean; docs guards current (**66 modules**, **29 ADRs**). Sizes: `index.ts` 382; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,533; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `background-guard.ts` 295; `lib/handoff-claims.mjs` 1,378; `handoff-verify.mjs` 487.
 
 ## Open items
 
@@ -112,15 +107,18 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   peer floor unchanged in both versions; no `@vitest/coverage-v8` or `@vitest/ui` installed, so no paired-version drift. Recorded
   as a post-close friction finding that the cockpit's install was still 5.1.0 when the first capture ran (stale-input class, #626).
 
-- **#620 — brief stamped 2026-11-29, impl in flight** (2026-11-29): brief `briefs/background-guard.md` — eight decisions (Q12–Q19)
-  and nine falsifiers, from a codegraph recon plus two explorer dispatches (`probe-620-sdk` executed the SDK loader/hook
-  contract; `design-620-shapes` produced the shape table). The shape: discovery stays off; a **name-only** opt-in
-  (`brl-subagent.backgroundGuard`) resolves inside the conductor's `.pi/extensions/`, is loaded by pi's own loader as an
-  **absolute** path (`noExtensions` does not drop explicit paths; a *relative* one resolves in the child cwd — probe fact),
-  verified for **handler registration** (reload never throws; failures land in `getExtensions().errors`), and the spawn is
-  **refused** when it is absent. The guard's subject becomes the **conductor's** repository, `.pi/extensions/**` joins the
-  protected set, and the reminder names the protected root when the child's repository differs. The brief's `confirmed:` is
-  **2026-11-29 by Azmeen**; the impl runs in a scratch worktree off `origin/dev` and ships as one C1 PR.
+- **Landed: #620 / PR #627** (`52230cd`) — a background delegation carries the conductor-named guard. Discovery stays
+  off; a **name-only** opt-in (`brl-subagent.backgroundGuard`) resolves inside the conductor's `.pi/extensions/`, is
+  loaded by pi's own loader as an **absolute** path, and is verified for **both** handlers before `createAgentSession`;
+  absent / broken / handler-less ⇒ **refused pre-record**, after review round 1 also with no orphan `runs/<uuid>`.
+  The guard's subject is the **conductor's** repository (common gitdir, from the guard's own module location — never
+  `ctx.cwd`); `.pi/extensions/**` is protected; the reminder names the protected root for a foreign child; the conductor
+  warns once when a named guard never **armed** (refcount, released on `session_shutdown`). ADR `0029`. Round 1 was
+  `changes-requested` (5 findings, record `a08e77d5…`); round 2 `approve-with-nits` (`ae379e69…`, C1, head `d7fe322`).
+  **Live probes** (conductor, real provider): F1/F2/F6 refused with the text visible; controls allowed (own scratch
+  worktree; a conductor without the opt-in), record `~/.cache/brl-subagent/probe-620/`. **Carried:** the marker residual
+  (a background child's count is never released by `dispose()` — suppression-only, never a false warning or refusal) and
+  the reminder's byte-identical `.pi/` wording (ADR §7). Filed **#628** (process checks read from the child's cwd).
 
 - **Cycle `guard-reach` — OPEN 2026-11-29** (opened 2026-11-29T02:19Z, recorded in the friction log because #625 is still
   open — the verifier's §STATE shape is exactly four fields, so a `Cycle:` line there would fail `state-shape`). Theme:
