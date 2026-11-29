@@ -1392,9 +1392,18 @@ describe("handoff-verify — the cycle boundary (#625)", () => {
 	it("the shipped METRICS.md parses, and its history records no invented bounds", () => {
 		const shipped = parseMetricsRows(readFileSync(join(ROOT, ".development", "METRICS.md"), "utf8"));
 		expect(shipped.length).toBeGreaterThan(20);
-		// The migration's receipt: every historical row carries `—` for both new columns. Backfilling an
-		// instant from memory is the inference #625 removes, so a row that gained one would fail here.
-		expect(shipped.filter((entry) => entry.since === "—" && entry.until === "—")).toHaveLength(shipped.length);
+		// The migration's receipt: the rows that predate the columns carry `—` on BOTH, and none carries
+		// half a window. Backfilling an instant from memory is the inference #625 removes. A row written by
+		// a future close has both bounds, so it is checked for the instant grammar instead — the assertion
+		// stays true as the table grows.
+		const unbounded = shipped.filter((entry) => entry.since === "—" || entry.until === "—");
+		expect(unbounded.length).toBeGreaterThan(20);
+		for (const entry of unbounded) expect([entry.since, entry.until]).toEqual(["—", "—"]);
+		for (const entry of shipped) {
+			if (entry.since === "—") continue;
+			expect(parseInstant(entry.since), entry.sprint).not.toBeNull();
+			expect(parseInstant(entry.until), entry.sprint).not.toBeNull();
+		}
 	});
 
 	it("createRepoProbe reads the ledger beside the index, and refuses one it cannot read", () => {
