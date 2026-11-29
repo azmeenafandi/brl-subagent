@@ -1073,6 +1073,12 @@ describe("handoff-verify — the index (#607)", () => {
 			// ancestry both answer TRUE, because this row measures the DOCUMENT's bounds, not git.
 			isAncestor: () => true,
 			isAncestorOfDev: () => true,
+			// #634: the cycle check READS A LEDGER, and the live row must read the live one. The stub's
+			// `[]` default ("an OPEN cycle never reads this") verified for every fixture and for every real
+			// index until the first close; at `e7e0aec` this row was the shipped tree's only red test. The
+			// production probe keeps the distinctions the check depends on: a missing ledger is `[]` (a
+			// closed cycle then drifts with `cycle-metrics-missing`), an unreadable one is a cannot-check.
+			metricsRows: createRepoProbe(ROOT, { indexFile: LIVE_INDEX }).metricsRows,
 		});
 		const { drifts } = evaluateIndex(live, probe, { noNetwork: true });
 		expect(drifts).toEqual([]);
