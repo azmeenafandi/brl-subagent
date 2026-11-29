@@ -240,10 +240,15 @@ export function missingGuardWarning(cwd: string | undefined): string | null {
 	if (named === null) return null;
 	if (!readProcessChecks(cwd)) return null;
 	if (readLoadedGuards().has(named)) return null;
+	// The consequence must be the TRUE one (review of PR #627, F1): a background
+	// delegation loads this guard EXPLICITLY from its absolute path, so it is
+	// guarded whether or not this conductor's own session is. What is missing is
+	// the conductor's own enforcement, and that is what the text must say.
 	return (
-		`${SETTING} names "${named}", but no extension named "${named}" registered its handlers in this process — ` +
-		`every background delegation from here will be REFUSED until .pi/extensions/${named}/index.ts loads ` +
-		`(project extensions enabled and this project trusted).`
+		`${SETTING} names "${named}", but no extension named "${named}" registered its handlers in this process, ` +
+		`so THIS conductor session is not guarded — its own write/edit calls are not checked. ` +
+		`Background delegations are still guarded: each one loads .pi/extensions/${named}/index.ts explicitly. ` +
+		`To guard this session too, enable project extensions and trust this project (or remove the setting).`
 	);
 }
 

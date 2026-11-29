@@ -556,13 +556,21 @@ describe("F8 — an absent or `none` setting leaves the loader exactly as it was
 // ---------------------------------------------------------------------------
 
 describe("F8/Q14 — the conductor-start warning fires ONCE, only when it should", () => {
-	it("warns once when the setting names a guard the process never loaded", () => {
+	it("warns once when the setting names a guard the process never armed", () => {
 		const project = projectNaming("worktree-guard");
 		const notice = createGuardStartNotice();
 		const first = notice(project);
 		expect(first).toContain("brl-subagent.backgroundGuard");
 		expect(first).toContain('"worktree-guard"');
-		expect(first).toContain("REFUSED");
+		// F1 of the PR #627 review: the consequence must be the TRUE one. Background
+		// delegations load the guard explicitly, so they are NOT refused; what is missing
+		// is this conductor's own enforcement. The old wording ("every background
+		// delegation … REFUSED") was falsified by two live probes.
+		expect(first).toContain("THIS conductor session is not guarded");
+		expect(first).toContain("Background delegations are still guarded");
+		expect(first).toContain("loads .pi/extensions/worktree-guard/index.ts explicitly");
+		expect(first).toContain("trust this project");
+		expect(first).not.toContain("REFUSED");
 		// One flag, no repeats — the second session_start says nothing.
 		expect(notice(project)).toBeNull();
 	});
