@@ -100,4 +100,4 @@ The `bash` blind spot (unchanged and documented); skills in background sessions 
 extension allowlist for background sessions; moving policy into shipped `src/`; any hash pin (Q16's rejected option);
 `processChecks`' own fail-open reading.
 
-confirmed: PENDING
+confirmed: 2026-11-29 by Azmeen
