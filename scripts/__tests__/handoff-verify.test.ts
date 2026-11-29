@@ -211,6 +211,21 @@ function without(needle: string): string {
 }
 
 /**
+ * A synthetic PAGE carrying exactly the install line a test needs — the §STATE is the parser's precondition,
+ * and nothing else is added, so the one claim under test is the only claim-shaped sentence in the document.
+ */
+function pageWithInstall(line: string): string {
+	return ["## STATE", "Cycle: fixture cycle.", "- **dev** @ `4c1d9ab`.", line].join("\n");
+}
+
+/** The install verdict out of a page evaluation — one result, the one every install assertion reads. */
+function installVerdict(line: string, probe = stub()) {
+	return evaluateStatePage(parseClaims(pageWithInstall(line)), probe).results.find((result) =>
+		String(result.claim).startsWith("Running install"),
+	);
+}
+
+/**
  * The verdict's LAST line, the one a filter or a human reads (#626): `<d> drift(s) across <n> claim(s)`.
  * The denominator is what was CHECKED, so a green run is a statement about a count, not a mood.
  */
@@ -526,6 +541,38 @@ describe("handoff-verify — the parser", () => {
 		expect(home.install?.path).toEqual({ kind: "path", value: `${process.env.HOME}/brl-subagent` });
 	});
 
+	it("reads the install path whether the page quotes it or leaves it bare (#626)", () => {
+		// The friction row `handoff-install-claim-misparsed`: the page stated the running install's path without
+		// code formatting, the same sentence offered the `npm:` fallback, and the old backtick-only scan saw the
+		// fallback — a plausible wrong answer that passed. Both shapes must resolve the PATH, not the package.
+		const RUNNING = "/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev";
+		const fallback = "Revert to the published build: `npm:brl-subagent@2.9.1` → `/reload`.";
+
+		// The current page shape — the path backticked, and the fallback later in the SAME line.
+		const quoted = parseClaims(
+			pageWithInstall(`- **Running install:** the **dev checkout** at \`${RUNNING}\` on pi **1.7.0**. ${fallback}`),
+		);
+		expect(quoted.install?.path).toEqual({ kind: "path", value: RUNNING });
+		expect(quoted.install?.package).toBe("brl-subagent@2.9.1");
+
+		// The historical shape — the same statement with the path left unformatted, so every backticked token
+		// is a command (`/reload`) rather than a path.
+		const bare = parseClaims(pageWithInstall(`- **Running install:** the dev checkout at ${RUNNING}. ${fallback}`));
+		expect(bare.install?.path).toEqual({ kind: "path", value: RUNNING });
+		expect(bare.install?.package).toBe("brl-subagent@2.9.1");
+	});
+
+	it("never invents a path from a placeholder, a command or a package (#626)", () => {
+		// The guard the bare scan must not weaken: a `<…>` placeholder names nothing to stat, and a single-slash
+		// token is a command. Only a real second slash, or `~/`/`./`, is a path.
+		for (const line of [
+			"Running install: the dev checkout at `<dev path>` — `dev @ 4c1d9ab`.",
+			"Running install: **npm** (`pi install npm:brl-subagent`), then `/reload`.",
+		]) {
+			expect(parseClaims(pageWithInstall(line)).install?.path).toBeNull();
+		}
+	});
+
 	it("matches a short sha against a full one either way", () => {
 		expect(sameRevision("4c1d9ab", DEV)).toBe(true);
 		expect(sameRevision(DEV, "4c1d9ab")).toBe(true);
@@ -634,6 +681,29 @@ describe("handoff-verify — the verdict, check by check", () => {
 		const { drifts } = verdicts("install-missing");
 		expect(drifts.map((drift) => drift.code)).toEqual([CODES.installMissing]);
 		expect(drifts[0].claim).toBe(`Running install: ${MISSING_PATH}`);
+	});
+
+	it("fails a stated path that does not exist and names the line it read (#626)", () => {
+		// The check is not softened: a path the page states and the tree does not have is a drift, even when the
+		// same sentence offers an `npm:` fallback that would resolve. The detail is the EVIDENCE — the sentence
+		// the claim came from — so a reader sees which line produced the verdict.
+		const line = `Running install: the dev checkout at ${MISSING_PATH}, else \`npm:brl-subagent@2.9.1\`.`;
+		const { drifts } = evaluateStatePage(parseClaims(pageWithInstall(line)), stub());
+		// The synthetic page carries no other sections, so only the install claim is under test here.
+		const installDrifts = drifts.filter((drift) => String(drift.claim).startsWith("Running install"));
+		expect(installDrifts.map((drift) => drift.code)).toEqual([CODES.installMissing]);
+		expect(installDrifts[0].claim).toBe(`Running install: ${MISSING_PATH}`);
+		expect(installVerdict(line)?.line).toContain(MISSING_PATH);
+		expect(installVerdict(line)?.line).toContain(line);
+	});
+
+	it("names the line it read on a passing install claim (#626)", () => {
+		// A success line has to say WHAT it checked: the claim's path AND the sentence it was read from.
+		const line = "Running install: the dev checkout at /repo/src, `dev @ 4c1d9ab`.";
+		const install = installVerdict(line, stub({ exists: () => true }));
+		expect(install?.claim).toBe("Running install: /repo/src");
+		expect(install?.line).toContain("read from");
+		expect(install?.line).toContain(line);
 	});
 
 	it("names install-sha-drift when the install line names another tip", () => {

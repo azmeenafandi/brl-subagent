@@ -239,10 +239,12 @@ export function captureReport(options = {}) {
 	} = options;
 	const ensuredRoot = ensureRoot(root);
 	if (!ensuredRoot.ok) throw new ReportError(ensuredRoot.code, ensuredRoot.message);
+	const tree = testedTree(repo);
+	// REFUSE BEFORE ANY SIDE EFFECT (#626): nothing was run, no report was written, and the report directory is
+	// not created for a run that will not happen.
+	if (tree.dirty) throw new ReportError(CODES.DIRTY_TREE, dirtyTreeRefusal(tree.head, tree.paths));
 	const ensuredDir = ensureDir(join(root, REPORTS_DIR_NAME), { root });
 	if (!ensuredDir.ok) throw new ReportError(ensuredDir.code, ensuredDir.message);
-	const tree = testedTree(repo);
-	if (tree.dirty) throw new ReportError(CODES.DIRTY_TREE, dirtyTreeRefusal(tree.head, tree.paths));
 	const path = join(ensuredDir.dir, `${tree.head}.json`);
 	const result = run("npx", ["vitest", "run", "--reporter=json", `--outputFile=${path}`, ...extra], { cwd: repo, encoding: "utf8" });
 	if (result.error) throw new ReportError(CODES.CAPTURE_FAILED, `cannot run vitest (${describe(result.error)})`);

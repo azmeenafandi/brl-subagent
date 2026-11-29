@@ -338,10 +338,55 @@ function allMatches(re, text) {
 }
 
 /**
+ * A token that names a filesystem path, ready for `exists()` — or `null` when it names something else.
+ *
+ * Absolute tokens need a SECOND slash (`/reload` is a command, `/home/x` is a path); `~/…` and `./…` are paths
+ * on their own. A token carrying `<` or `…` is a PLACEHOLDER (`<dev path>`), so it is never invented into a path.
+ * `~` is expanded here — the module's one ambient read — so `exists()` is handed a path a shell would resolve,
+ * instead of reporting a live tree as missing.
+ */
+function installPathToken(token) {
+	if (token.includes("<") || token.includes("…")) return null;
+	// A bare token is followed by the sentence's punctuation, not by the path (`/home/x.`), so the trailing
+	// period/comma is dropped before the path is measured or handed to `exists()`.
+	const trimmed = token.replace(/[.,;!?]+$/, "");
+	const slashes = (trimmed.match(/\//g) ?? []).length;
+	const pathish = trimmed.startsWith("/") ? slashes >= 2 : /^(?:~\/|\.\/)/.test(trimmed) && slashes >= 1;
+	return pathish ? trimmed.replace(/^~\//, `${process.env.HOME ?? "~"}/`) : null;
+}
+
+/**
+ * A bare path on the line — not inside backticks, not part of a URL. The character class stops at whitespace,
+ * a backtick and the punctuation that usually closes a path, so the token is the path and not the sentence.
+ */
+const BARE_PATH_RE = /(?<![\w:/])(?:~\/|\.\/|\/)[^\s`<>"'(),;:\[\]]*/g;
+
+/**
+ * The install path a line states, in precedence order: a BACKTICKED token first (the documented form), then a
+ * BARE path anywhere on the line (#626 — the page stated the path without code formatting, so the old scan saw
+ * only the `npm:` fallback in the same sentence and reported the package as the running install).
+ *
+ * The order is what makes the local path win: both shapes are on one line, and the local path is the running
+ * install while the package is the fallback the sentence offers.
+ */
+function installPath(line) {
+	for (const token of [...line.matchAll(/`([^`]+)`/g)].map((found) => found[1])) {
+		const path = installPathToken(token);
+		if (path !== null) return path;
+	}
+	for (const match of line.matchAll(BARE_PATH_RE)) {
+		const path = installPathToken(match[0]);
+		if (path !== null) return path;
+	}
+	return null;
+}
+
+/**
  * The `Running install:` claim: the line's text, the `<sha>` it states, its path (if any) and its package
- * (if any). A path is an explicit `/…/…`, `~/…/…` or `./…` token — `/reload` is a command, not a path,
- * which is why a token needs a second slash. "this repo" is the checkout the handoff lives in. The
- * `<dev path>` placeholder in the revert recipe names nothing to stat, so it is not a path either.
+ * (if any). A path is an explicit `/…/…`, `~/…/…` or `./…` token — quoted or bare — because the page states
+ * it both ways (#626); `/reload` is a command, not a path, which is why a token needs a second slash. "this
+ * repo" is the checkout the handoff lives in. The `<dev path>` placeholder in the revert recipe names nothing
+ * to stat, so it is not a path either.
  */
 export function parseInstall(section) {
 	const match = lastMatch(INSTALL_LINE_RE, section);
@@ -353,18 +398,8 @@ export function parseInstall(section) {
 	if (/(^|[^\w])this repo\b/.test(line)) {
 		path = { kind: "repo" };
 	} else {
-		for (const token of [...line.matchAll(/`([^`]+)`/g)].map((found) => found[1])) {
-			// An absolute token needs a second slash (`/reload` is a command, `/home/x` is a path); `~/` and `./`
-			// are paths on their own.
-			const slashes = (token.match(/\//g) ?? []).length;
-			const pathish = token.startsWith("/") ? slashes >= 2 : /^(?:~\/|\.\/)/.test(token) && slashes >= 1;
-			if (pathish && !token.includes("<")) {
-				// `~` is expanded here — the module's one ambient read — so `exists()` is handed a path a shell
-				// would resolve, instead of reporting a live tree as missing.
-				path = { kind: "path", value: token.replace(/^~\//, `${process.env.HOME ?? "~"}/`) };
-				break;
-			}
-		}
+		const value = installPath(line);
+		if (value !== null) path = { kind: "path", value };
 	}
 	return {
 		line,
@@ -607,6 +642,18 @@ function checkDev(claims, dev) {
 	);
 }
 
+/**
+ * How much of the install line a verdict quotes: enough to recognise the sentence, bounded so a page's long
+ * bullet stays a detail rather than becoming the verdict.
+ */
+export const INSTALL_LINE_BOUND = 180;
+
+/** The install line as a verdict quotes it — trimmed, bounded, never invented. */
+function boundedLine(text) {
+	const trimmed = String(text).trim();
+	return trimmed.length <= INSTALL_LINE_BOUND ? trimmed : `${trimmed.slice(0, INSTALL_LINE_BOUND)}…`;
+}
+
 function checkInstall(claims, probe, dev) {
 	if (claims.install === null) {
 		return drift(
@@ -618,13 +665,17 @@ function checkInstall(claims, probe, dev) {
 		);
 	}
 	const { install } = claims;
+	// The evidence beside every verdict is the LINE it was read from (#626): the friction row's wrong answer was
+	// plausible because the claim named a package the same sentence offered as a fallback, and nothing showed
+	// which sentence had been read.
+	const evidence = `read from "${boundedLine(install.line)}"`;
 	if (install.path !== null && install.path.kind === "path" && !probe.exists(install.path.value)) {
 		return drift(
 			CODES.installMissing,
 			`Running install: ${install.path.value}`,
 			"an existing install path",
 			install.path.value,
-			`the Running install: path ${install.path.value} does not exist — the install recipe points at a tree that is gone`,
+			`the Running install: path ${install.path.value} does not exist — the install recipe points at a tree that is gone (${evidence})`,
 		);
 	}
 	if (install.sha !== null && !sameRevision(install.sha, dev.sha)) {
@@ -633,7 +684,7 @@ function checkInstall(claims, probe, dev) {
 			`Running install: dev @ ${install.sha}`,
 			dev.sha,
 			install.sha,
-			`the Running install: line names dev @ ${install.sha} but ${devPhrase(dev)}`,
+			`the Running install: line names dev @ ${install.sha} but ${devPhrase(dev)} (${evidence})`,
 		);
 	}
 	const where =
@@ -646,7 +697,7 @@ function checkInstall(claims, probe, dev) {
 				: install.path.value;
 	return pass(
 		`Running install: ${where}`,
-		`Running install: ${where}${install.sha === null ? "" : ` — dev @ ${install.sha}`}`,
+		`Running install: ${where}${install.sha === null ? "" : ` — dev @ ${install.sha}`} — ${evidence}`,
 	);
 }
 
