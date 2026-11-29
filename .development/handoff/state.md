@@ -3,11 +3,11 @@
 The mechanical snapshot #607 moved out of the index. Read by `node scripts/handoff-verify.mjs` — every
 line below is a claim it recomputes, and a drift means the claim is wrong, never the checker.
 
-- **dev** @ `97d62ea` — **#620 fixed** (PR #627 `52230cd`: a background delegation carries the conductor-named guard, verified by handler registration before any record; the guard's subject is the conductor's repository; `.pi/extensions/**` is protected; ADR 0029); on top of #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
-- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 97d62ea`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
-- **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#626` closed by #629 (`02f32c3`)**; **`#628` filed** (process checks read from the child's cwd for background delegations).
-  Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #625, #628, #631.
-- **Suite:** 158 files / **3690** (3689 passed, 0 failed, 1 skipped) captured at `97d62ea` — measured on
+- **dev** @ `0caa945` — **#625 fixed** (PR #630: the cycle boundary is a §STATE instant, and an open cycle's `--since` is compared to it; `0caa945` merges `e7033cd` and `ab7337c`); on top of #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
+- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 0caa945`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
+- **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#626` closed by #629 (`02f32c3`)**; **`#625` closed by #630 (`0caa945`)**; **`#632` filed** (the metrics reconcile has no sanctioned way to acknowledge a conductor probe spawn).
+  Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #628, #631, #632.
+- **Suite:** 158 files / **3704** (3703 passed, 0 failed, 1 skipped) captured at `b251bf8` — measured on
   pi 1.7.0; typecheck clean; docs guards current (**66 modules**, **29 ADRs**). Sizes: `index.ts` 382; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,533; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `background-guard.ts` 295; `lib/handoff-claims.mjs` 1,635; `handoff-verify.mjs` 555.
 
 ## Open items

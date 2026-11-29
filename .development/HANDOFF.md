@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 97d62ea (2026-11-29)
-In flight: nothing
-Next action: #625 (open) — P0: the cycle boundary is not recorded, so the metrics window is inferred
+Verified: b251bf8 (2026-11-29)
+In flight: #632 (fix/632-reconcile-exception) — the reconcile can acknowledge a probe spawn
+Next action: #632 (open) — the metrics reconcile cannot acknowledge a conductor probe spawn
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: guard-reach open 2026-11-29T02:19:00Z
 
