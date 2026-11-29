@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: c7846a7 (2026-11-29)
+Verified: 97d62ea (2026-11-29)
 In flight: nothing
-Next action: #626 (open) — P0: a verifier accepts a degraded input; #625 follows
+Next action: #625 (open) — P0: the cycle boundary is not recorded, so the metrics window is inferred
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 
 ## Invariants
