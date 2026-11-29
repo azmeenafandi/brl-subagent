@@ -44,7 +44,7 @@ function record(event) {
 	try {
 		appendFileSync(
 			logPath,
-			JSON.stringify({ event, pid: process.pid, at: Date.now(), task }) + "\n",
+			JSON.stringify({ event, pid: process.pid, at: Date.now(), task, depth: process.env.BRL_SUBAGENT_DEPTH ?? null }) + "\n",
 			"utf8",
 		);
 	} catch (err) {

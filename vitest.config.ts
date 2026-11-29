@@ -7,7 +7,7 @@ export default defineConfig({
 		// suite resolves its root into the repository's gitignored `.tmp/` chain
 		// rather than the developer's real cache root. Per-test overrides go
 		// through `createTempEnv` (`__setScratchRoot`).
-		setupFiles: ["src/__tests__/setup-scratch-root.ts"],
+		setupFiles: ["src/__tests__/setup-scratch-root.ts", "src/__tests__/setup-harness-env.ts"],
 		// Subprocess e2e tests spawn node + jiti (full extension load) —
 		// needs more headroom than the 5s default, especially in CI.
 		testTimeout: 30000,

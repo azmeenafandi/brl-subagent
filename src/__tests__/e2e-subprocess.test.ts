@@ -79,6 +79,8 @@ interface StubRecord {
 	pid: number;
 	at: number;
 	task: string;
+	/** The child's own `BRL_SUBAGENT_DEPTH`, as the stub observed it (#631). */
+	depth?: string | null;
 }
 
 async function readStubLog(cwd: string = TMP_SCRIPT_DIR): Promise<StubRecord[]> {
@@ -122,7 +124,10 @@ function interval(
  * Run a delegate_task call via a subprocess that loads the extension through jiti.
  * Returns the captured stdout (JSON result), stderr, and exit code.
  */
-async function runDelegateTask(params: object): Promise<{
+async function runDelegateTask(
+	params: object,
+	extraEnv: Record<string, string> = {},
+): Promise<{
 	exitCode: number;
 	stdout: string;
 	stderr: string;
@@ -331,7 +336,7 @@ try {
 			// controlled child instead of re-running this harness.
 			// Issue #511 (U2): HOME is the harness's own, so the scratch root it
 			// resolves and creates stays in the throwaway tree.
-			env: { ...process.env, BRL_PI_BIN: PI_BIN, HOME: harnessHome },
+			env: { ...process.env, BRL_PI_BIN: PI_BIN, HOME: harnessHome, ...extraEnv },
 		});
 		return {
 			exitCode: 0,
@@ -409,6 +414,26 @@ describe("Tier 2: Subprocess integration tests", () => {
 		// The foreground run registers (creating the dir) and clears at settle —
 		// the directory under the HARNESS cwd proves the temp store was used.
 		expect(existsSync(join(env.testCwd, ".pi", "run-registry"))).toBe(true);
+	});
+
+	it("exports depth + 1 to the really-spawned child — the control channel is deliberate, not ambient (#631)", async () => {
+		if (!canRun) return;
+		// The harness process is a conductor at depth 1, which is exactly what a
+		// delegation makes it. The extension computes childDepth = currentDepth + 1 = 2
+		// and must EXPORT that to the child it really spawns. Nothing else pins the
+		// override: the S6 seam pins the computed value, and the ambient-depth leak this
+		// issue removes was the only accident that noticed it (delete the runner's
+		// `envOverrides[DEPTH_ENV_KEY]` line and this row must fail).
+		const result = await runDelegateTask(
+			{ task: "dispatch: probe\ncontrol-channel depth" },
+			{ BRL_SUBAGENT_DEPTH: "1" },
+		);
+		expect(result.exitCode).toBe(0);
+
+		const records = await readStubLog();
+		const started = records.find((record) => record.event === "start");
+		expect(started, `no stub invocation; log: ${JSON.stringify(records)}`).toBeDefined();
+		expect(started?.depth).toBe("2");
 	});
 
 	it("chain mode executes sequentially", async () => {
