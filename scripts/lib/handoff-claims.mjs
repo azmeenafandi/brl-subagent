@@ -980,24 +980,38 @@ const COUNT_UNIT_RE =
 /** A cycle label: lower-case, digits and dashes, never empty, at most 64 characters. */
 const CYCLE_LABEL = "[a-z0-9][a-z0-9-]{0,63}";
 /**
- * A UTC instant, SECONDS REQUIRED and an explicit `Z` only (#625). The field is the boundary a metrics
- * window is measured from, so a date or a minute is not enough to name it: a wrong start double-counted a
- * whole cycle (66 dispatches instead of 54). Range-checked (month 01–12, day 01–31, hour 00–23, minute
- * and second 00–59); the day-of-month is NOT calendar-checked (2026-02-31 parses), a residual that costs
- * nothing here — a close instant is written by the close run, never typed from a calendar.
+ * A UTC instant with an explicit `Z` only, its SECONDS OPTIONAL (#625). The field is the boundary a
+ * metrics window is measured from, so a bare date is not enough to name it: a wrong start double-counted
+ * a whole cycle (66 dispatches instead of 54). The seconds are optional because the issue's own example
+ * is minute-precision (`closed 2026-11-28T15:35Z`) — a grammar that refuses its specification's example
+ * is the defect — and both forms are ONE instant, normalised to seconds before any comparison.
+ * Range-checked (month 01–12, day 01–31, hour 00–23, minute and second 00–59); the day-of-month is NOT
+ * calendar-checked (2026-02-31 parses), a residual that costs nothing here — a close instant is written
+ * by the close run, never typed from a calendar.
  */
-const CYCLE_INSTANT = "\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\dZ";
+const CYCLE_INSTANT = "\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])T(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?Z";
 const CYCLE_RE = new RegExp(`^Cycle:[ \\t]*(${CYCLE_LABEL})[ \\t]+(open|closed)[ \\t]+(${CYCLE_INSTANT})[ \\t]*$`);
+/** The seconds component, which a minute-precision instant omits (`T15:35Z`). */
+const CYCLE_SECONDS_RE = /T\d{2}:\d{2}:\d{2}Z$/;
+
+/**
+ * The instant at SECOND precision: a minute-precision form gains its `:00` (#625). The two spellings are
+ * one boundary, so normalising here — before the closed-cycle and `--since` comparisons — is what makes
+ * `2026-11-28T15:35Z` and `2026-11-28T15:35:00Z` equal rather than a drift the maintainer must fix.
+ */
+function normaliseCycleInstant(instant) {
+	return CYCLE_SECONDS_RE.test(instant) ? instant : `${instant.slice(0, -1)}:00Z`;
+}
 
 /**
  * Parse a `Cycle:` line — `Cycle: <label> <open|closed> <ISO instant>` — or `null` (#625). Exported
  * because the tests need the same grammar the shape check uses: a second spelling of the boundary is
- * exactly the free-text record this replaces.
+ * exactly the free-text record this replaces. `at` is always second precision, whatever the line wrote.
  */
 export function parseCycle(line) {
 	const match = CYCLE_RE.exec(String(line ?? ""));
 	if (match === null) return null;
-	return { label: match[1], state: match[2], at: match[3] };
+	return { label: match[1], state: match[2], at: normaliseCycleInstant(match[3]) };
 }
 
 /**

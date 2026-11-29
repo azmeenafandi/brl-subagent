@@ -8,7 +8,7 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
 - **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#626` closed by #629 (`02f32c3`)**; **`#628` filed** (process checks read from the child's cwd for background delegations).
   Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #625, #628.
 - **Suite:** 158 files / **3690** (3689 passed, 0 failed, 1 skipped) captured at `97d62ea` — measured on
-  pi 1.7.0; typecheck clean; docs guards current (**66 modules**, **29 ADRs**). Sizes: `index.ts` 382; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,533; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `background-guard.ts` 295; `lib/handoff-claims.mjs` 1,584; `handoff-verify.mjs` 555.
+  pi 1.7.0; typecheck clean; docs guards current (**66 modules**, **29 ADRs**). Sizes: `index.ts` 382; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,533; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `background-guard.ts` 295; `lib/handoff-claims.mjs` 1,598; `handoff-verify.mjs` 555.
 
 ## Open items
 

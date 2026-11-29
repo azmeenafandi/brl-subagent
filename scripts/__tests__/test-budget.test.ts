@@ -974,7 +974,10 @@ describe("main — the two streams and the exit codes", () => {
 		// Re-pointed by #625: `sprint-metrics.py` gained the `Cycle:` grammar, the `--handoff` window-start
 		// check (refuse / checked / not checked / unrecorded) and seven `--selftest` cases (+223 source
 		// lines) — same file, same surface, so the pin follows it rather than being relaxed.
-		const SKILLS_SOURCE_LOC = 9328;
+		// Re-pointed again by #625 (pre-review defect): the instant's seconds are OPTIONAL and normalised to
+		// seconds, so the grammar and its self-test rows grow by 28 — one relaxed component, not a relaxed
+		// check (a date and a naive instant are still refused).
+		const SKILLS_SOURCE_LOC = 9356;
 		const measured = measureSurface(surface("skills"), ROOT);
 		expect(measured.sourceLoc).toBe(SKILLS_SOURCE_LOC);
 		expect(measured.reference).toBeNull();

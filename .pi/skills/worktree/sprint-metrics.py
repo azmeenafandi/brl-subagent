@@ -277,19 +277,36 @@ def _window_end(bound):
 # handoff's §STATE records, never at a date the conductor remembers: the first close after
 # #625 was measured from "the day the cycle's spec was written", which double-counted the
 # previous cycle (66 dispatches / 73 spawns instead of 54 / 61). The field is the SAME
-# grammar the verifier checks — label, one of two states, a UTC instant with seconds and an
-# explicit `Z` — restated here because this file may not import JavaScript and a second
-# spelling of the boundary would be the free-text record again.
+# grammar the verifier checks — label, one of two states, a UTC instant with an explicit `Z`
+# and OPTIONAL seconds — restated here because this file may not import JavaScript and a
+# second spelling of the boundary would be the free-text record again. Seconds are optional
+# because the issue's own example is minute-precision (`closed 2026-11-28T15:35Z`); both
+# spellings are normalised to seconds before any comparison, so they are one instant.
 CYCLE_LABEL = r"[a-z0-9][a-z0-9-]{0,63}"
-CYCLE_INSTANT = r"\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\dZ"
+CYCLE_INSTANT = r"\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?Z"
 CYCLE_RE = re.compile(
     rf"^Cycle:[ \t]*({CYCLE_LABEL})[ \t]+(open|closed)[ \t]+({CYCLE_INSTANT})[ \t]*$"
 )
+
+# The seconds component, which a minute-precision instant omits (`T15:35Z`).
+CYCLE_SECONDS_RE = re.compile(r"T\d{2}:\d{2}:\d{2}Z$")
 
 # `state` is one of open | closed | absent | malformed. `at` is a UTC datetime for the two
 # valid states and None otherwise; `line` is what the handoff actually said.
 CycleField = namedtuple("CycleField", "state label at line")
 NO_CYCLE = CycleField("absent", "", None, "")
+
+
+def _normalise_instant(instant):
+    """The instant at SECOND precision: a minute-precision form gains its `:00` (#625).
+
+    The grammar accepts `…T15:35Z` and `…T15:35:00Z` as ONE boundary, so the two spellings are
+    normalised here — before `check_window_start` compares `--since` to it — rather than left as a
+    mismatch the maintainer has to fix.
+    """
+    if CYCLE_SECONDS_RE.search(instant):
+        return instant
+    return instant[:-1] + ":00Z"
 
 
 def parse_cycle_field(text):
@@ -309,7 +326,7 @@ def parse_cycle_field(text):
         match = CYCLE_RE.match(line)
         if match is None:
             return CycleField("malformed", "", None, line)
-        return CycleField(match.group(2), match.group(1), _parse_ts(match.group(3)), line)
+        return CycleField(match.group(2), match.group(1), _parse_ts(_normalise_instant(match.group(3))), line)
     return NO_CYCLE
 
 
@@ -338,7 +355,7 @@ def check_window_start(since, since_given, cycle, handoff_path):
         return 0
     if cycle.state == "malformed":
         print(f"  window start:    REFUSED — the `Cycle:` field in {handoff_path} is not "
-              f"`Cycle: <label> <open|closed> <YYYY-MM-DDTHH:MM:SSZ>` (#625): {cycle.line!r}. Fix the "
+              f"`Cycle: <label> <open|closed> <YYYY-MM-DDTHH:MM[:SS]Z>` (#625): {cycle.line!r}. Fix the "
               f"field; a window measured from an unparseable boundary is a guess.",
               file=sys.stderr)
         return 2
@@ -417,9 +434,11 @@ SELFTEST_CASES = [
 
 
 # Window-start self-test (issue #625, Rule 11 mechanical guard). The field is the window's
-# only durable start, so the four outcomes are pinned: a mismatch REFUSES naming both
-# instants, a normalised match proceeds, a closed field is not enforced (the close run
-# writes its row first), and a handoff with no field warns instead of guessing silently.
+# only durable start, so the outcomes are pinned: a mismatch REFUSES naming both
+# instants, a normalised match proceeds (in `Z`/`+00:00` and in MINUTE precision, which the
+# grammar accepts and normalises to `:00` — a refused specification example is the defect),
+# a closed field is not enforced (the close run writes its row first), and a handoff with no
+# field warns instead of guessing silently.
 CYCLE_SELFTEST_CASES = [
     {"name": "a --since that is not the recorded open instant is REFUSED, naming both",
      "since": "2026-11-27T00:00:00Z",
@@ -430,21 +449,30 @@ CYCLE_SELFTEST_CASES = [
      "since": "2026-11-27T12:30:00+00:00",
      "handoff": "Cycle: front-door open 2026-11-27T12:30:00Z\n",
      "code": 0, "stdout": ["CHECKED"]},
+    {"name": "a MINUTE-precision field normalises to seconds and MATCHES a seconds --since",
+     "since": "2026-11-27T12:30:00Z",
+     "handoff": "Cycle: front-door open 2026-11-27T12:30Z\n",
+     "code": 0, "stdout": ["CHECKED", "2026-11-27T12:30:00Z"]},
+    {"name": "a minute-precision MISMATCH is REFUSED naming both, in seconds",
+     "since": "2026-11-27T12:31Z",
+     "handoff": "Cycle: front-door open 2026-11-27T12:30Z\n",
+     "code": 2,
+     "stderr": ["2026-11-27T12:31Z", "2026-11-27T12:30:00Z"]},
     {"name": "a naive --since is read as UTC (the file's stated convention)",
      "since": "2026-11-27T12:30:00",
      "handoff": "Cycle: front-door open 2026-11-27T12:30:00Z\n",
      "code": 0, "stdout": ["CHECKED"]},
     {"name": "a CLOSED cycle carries the close instant, so --since is not enforced",
      "since": "2026-11-27T00:00:00Z",
-     "handoff": "Cycle: front-door closed 2026-11-28T15:35:00Z\n",
-     "code": 0, "stdout": ["NOT CHECKED", "CLOSED"]},
+     "handoff": "Cycle: front-door closed 2026-11-28T15:35Z\n",
+     "code": 0, "stdout": ["NOT CHECKED", "CLOSED", "2026-11-28T15:35:00Z"]},
     {"name": "a handoff with no Cycle: field proceeds and SAYS the window is unrecorded",
      "since": "2026-11-27T00:00:00Z",
      "handoff": "## STATE\nVerified: 4c1d9ab (2026-11-08)\n",
      "code": 0, "stdout": ["UNRECORDED"]},
     {"name": "a malformed Cycle: field is REFUSED by name, never inferred",
      "since": "2026-11-27T12:30:00Z",
-     "handoff": "Cycle: front-door open 2026-11-27T12:30Z\n",
+     "handoff": "Cycle: front-door open 2026-11-27T12:30:00\n",
      "code": 2, "stderr": ["REFUSED", "Cycle: <label>"]},
     {"name": "an open cycle with no --since says the default is not the recorded start",
      "since": "2026-11-28",

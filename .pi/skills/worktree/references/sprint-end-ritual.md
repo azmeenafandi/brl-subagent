@@ -9,10 +9,12 @@
 **Trigger: a CYCLE boundary — never a worktree event.**
 
 A cycle **opens** when the conductor writes one line in the HANDOFF index's §STATE block —
-`Cycle: <label> open <YYYY-MM-DDTHH:MM:SSZ>` — usually right after a release, or when a direction is
+`Cycle: <label> open <YYYY-MM-DDTHH:MM[:SS]Z>` — usually right after a release, or when a direction is
 agreed. That instant is the metrics window's start (#625): it is a §STATE field the verifier checks,
-not a prose note, so `sprint-metrics.py --since` is **compared to it** and a mismatched window exits
-2 naming both instants. It **closes** when the maintainer declares it: normally at release planning
+not a prose note, so `sprint-metrics.py --since` is **compared to it** (seconds optional in the
+field, normalised before the comparison, so `15:35Z` and `15:35:00Z` are one instant) and a
+mismatched window exits 2 naming both instants. It **closes** when the maintainer declares it:
+normally at release planning
 ("does this release close the cycle?"), with this ritual executed **BEFORE the release ritual** (its
 outputs — the metrics row, the board state, the candidates — feed the release docs and the next
 cycle's opening); or, for a release-less arc running longer than ~3 weeks, at the maintainer's call.

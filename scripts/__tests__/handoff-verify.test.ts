@@ -1248,8 +1248,8 @@ describe("handoff-verify — the cycle boundary (#625)", () => {
 	});
 
 	it("parses only the contract's Cycle: shape", () => {
-		// The label grammar, the two states, and an instant with SECONDS and an explicit Z. Everything else
-		// is null — and null is not a quiet pass: the shape check names the line.
+		// The label grammar, the two states, and an instant with an explicit Z whose SECONDS are optional.
+		// Everything else is null — and null is not a quiet pass: the shape check names the line.
 		expect(parseCycle("Cycle: guard-reach open 2026-11-29T02:19:00Z")).toEqual({
 			label: "guard-reach",
 			state: "open",
@@ -1260,14 +1260,24 @@ describe("handoff-verify — the cycle boundary (#625)", () => {
 			state: "closed",
 			at: "2026-11-28T15:35:00Z",
 		});
+		// The issue's own example is MINUTE precision, so it parses — and normalises to seconds, so the
+		// two spellings are ONE instant everywhere the boundary is compared.
+		expect(parseCycle("Cycle: front-door closed 2026-11-28T15:35Z")).toEqual({
+			label: "front-door",
+			state: "closed",
+			at: "2026-11-28T15:35:00Z",
+		});
+		expect(parseCycle("Cycle: front-door closed 2026-11-28T15:35Z")?.at).toBe(
+			parseCycle("Cycle: front-door closed 2026-11-28T15:35:00Z")?.at,
+		);
 		for (const malformed of [
 			"Cycle: guard reach open 2026-11-29T02:19:00Z", // a space in the label
 			"Cycle: Guard-reach open 2026-11-29T02:19:00Z", // upper case
 			"Cycle: -guard-reach open 2026-11-29T02:19:00Z", // a leading dash
 			"Cycle: guard-reach OPEN 2026-11-29T02:19:00Z", // not one of the two states
 			"Cycle: guard-reach live 2026-11-29T02:19:00Z",
-			"Cycle: guard-reach open 2026-11-29T02:19Z", // MINUTES: seconds are required
-			"Cycle: guard-reach open 2026-11-29T02:19:00", // a naive instant
+			"Cycle: guard-reach open 2026-11-29T02:19:00", // no `Z`: UTC only, and the shape is one spellable form
+			"Cycle: guard-reach open 2026-11-29T02:19", // neither, in minutes
 			"Cycle: guard-reach open 2026-11-29T02:19:00+00:00", // an offset, not `Z`
 			"Cycle: guard-reach open 2026-11-29", // a date is not an instant
 			"Cycle: guard-reach open 2026-13-29T02:19:00Z", // month range
@@ -1306,7 +1316,8 @@ describe("handoff-verify — the cycle boundary (#625)", () => {
 		for (const malformed of [
 			"Cycle: Fixture-Cycle open 2026-11-08T06:00:00Z",
 			"Cycle: fixture-cycle running 2026-11-08T06:00:00Z",
-			"Cycle: fixture-cycle open 2026-11-08T06:00Z",
+			"Cycle: fixture-cycle open 2026-11-08T06:00:00", // no `Z`
+			"Cycle: fixture-cycle open 2026-11-8T06:00Z", // a one-digit month
 		]) {
 			const { results, drifts } = evaluateIndex(parseIndex(indexWithState([...FIVE.slice(0, 4), malformed])), stub());
 			expect(drifts.map((entry: { code: string }) => entry.code), malformed).toEqual([CODES.stateShape]);
@@ -1333,6 +1344,28 @@ describe("handoff-verify — the cycle boundary (#625)", () => {
 		// `+00:00` and `Z` are the same instant: the row may be written by any tool that normalises to UTC.
 		const probe = stub({ metricsRows: () => [row({ until: "2026-11-28T15:35:00+00:00" })] });
 		expect(evaluateIndex(closedIndex(), probe).drifts).toEqual([]);
+	});
+
+	it("matches a minute-precision boundary in either place — the field or the row", () => {
+		// Seconds are optional in the field (#625's own example is minute precision) and `parseInstant`
+		// already read a minute in the row, so the two spellings are ONE instant in both directions.
+		const minuteRow = stub({ metricsRows: () => [row({ until: "2026-11-28T15:35Z" })] });
+		expect(evaluateIndex(closedIndex(), minuteRow).drifts).toEqual([]);
+		const minuteField = parseIndex(indexWithState([...FIVE.slice(0, 4), "Cycle: front-door closed 2026-11-28T15:35Z"]));
+		expect(minuteField.cycle?.at).toBe("2026-11-28T15:35:00Z");
+		expect(evaluateIndex(minuteField, stub({ metricsRows: () => [row()] })).drifts).toEqual([]);
+	});
+
+	it("drifts on a malformed instant, so the optional seconds cost no strictness", () => {
+		// The grammar relaxed ONE component. An instant that is not a boundary is still unreadable, so
+		// `state-shape` names the line rather than the boundary being guessed at.
+		for (const malformed of [
+			"Cycle: front-door closed 2026-11-28T15:35:00", // no `Z`
+			"Cycle: front-door closed 2026-11-8T15:35Z", // a one-digit month
+		]) {
+			const { drifts } = evaluateIndex(parseIndex(indexWithState([...FIVE.slice(0, 4), malformed])), stub());
+			expect(drifts.map((entry: { code: string }) => entry.code), malformed).toEqual([CODES.stateShape]);
+		}
 	});
 
 	it("names cycle-metrics-drift when the row's Until is not the close instant, naming both", () => {

@@ -25,7 +25,7 @@ Verified: <sha> (<date>)
 In flight: <one line, or `nothing`>
 Next action: #<n> (open) — <one line>
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → <the pages>
-Cycle: <label> <open|closed> <YYYY-MM-DDTHH:MM:SSZ>
+Cycle: <label> <open|closed> <YYYY-MM-DDTHH:MM[:SS]Z>
 
 ## Invariants
 - ≤ 8 bullet lines, each a rule, never a status
@@ -60,14 +60,15 @@ injected §STATE still knows to run the verifier first. `§STATE` ≤ 2,000 byte
 ## The `Cycle:` field — the window's start, recorded (#625)
 
 ```
-Cycle: <label> <open|closed> <YYYY-MM-DDTHH:MM:SSZ>
+Cycle: <label> <open|closed> <YYYY-MM-DDTHH:MM[:SS]Z>
 ```
 
 - **label** `^[a-z0-9][a-z0-9-]{0,63}$` — the cycle's name, the METRICS row's `Sprint` cell.
 - **state** exactly `open` or `closed`.
-- **instant** a UTC ISO instant with **seconds** and an explicit `Z`. A date or a minute is not the
+- **instant** a UTC ISO instant with an explicit `Z`, its **seconds optional** and normalised to
+  seconds before any comparison (`…T15:35Z` and `…T15:35:00Z` are ONE instant). A date is not the
   boundary: a window measured from "the day the spec was written" double-counted a whole cycle
-  (66 dispatches instead of 54), which is why the grammar refuses it.
+  (66 dispatches instead of 54), which is why the grammar refuses one.
 - The line is **LAST** in §STATE, so the first four fields keep their positions for older readers
   (the extension's injection included).
 
