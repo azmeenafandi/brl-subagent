@@ -37,6 +37,9 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   **Standing grant:** the verified 13:57 reply asks the conductor to consider and approve subsequent changes on the
   maintainer's behalf within `proof-and-resume`. Record each use; retain all review and merge gates. Scope changes,
   ambiguous goals, releases, force-pushes and `main`/tag rewrites remain stop conditions; no release was authorised.
+  **#552 in flight:** scope reordered ahead of #597 to deliver a second independent closure sooner. The reader spec is
+  `1bfcdfa` in `../brl-subagent-wt-552` on `fix/552-loop-state`, approved by the conductor under the 13:57 delegated
+  grant (not a claim of personal maintainer review); one focused plan critique precedes implementation.
   The confirmed #597 brief is `b75f4b0` in scratch worktree `../brl-subagent-wt-597` on `fix/597-mutant-reachability`;
   it is not on dev. The `settle-handlers` ledger has unrelated historical drift; compare findings before/after.
 
