@@ -6,7 +6,7 @@
 ## STATE
 Verified: 2385a2f (2026-11-29)
 In flight: nothing
-Next action: #628 (open) — process checks read from the child's cwd for background delegations; cycle "guard-reach" closed, release on your go
+Next action: #552 (open) — relevance check for the six process issues #552/#562/#567/#570/#590/#597; the board holds the rest
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: guard-reach closed 2026-11-29T05:00:20Z
 
