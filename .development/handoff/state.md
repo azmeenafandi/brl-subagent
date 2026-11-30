@@ -21,7 +21,10 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   `critique-562-r2` also returned `needs-work` (provenance cutoff and missing-row control; exact exit taxonomy; an old
   contradictory Jev sentence; pre- versus post-merge closure receipt). R2 amendment `b775cd5` in the same worktree
   addresses these and is approved **for re-critique by the conductor under the delegated grant**; no claim is made that
-  the maintainer personally read r2. Implementation remains blocked until the critique is ready.
+  the maintainer personally read r2. `critique-562-r3` found an inaccessible approval record, parsed-field rendering
+  versus literal-substring ambiguity, and missing negative controls on the three ledger targets. R3 and a sanitized,
+  non-authenticating approval record are at `cfa6fe5` in the #562 worktree; r3 is approved by the conductor for
+  independent critique under the grant. Implementation remains blocked until a critique is ready.
   **Standing grant:** the verified 13:57 reply asks the conductor to consider and approve subsequent changes on the
   maintainer's behalf within `proof-and-resume`. Record each use; retain all review and merge gates. Scope changes,
   ambiguous goals, releases, force-pushes and `main`/tag rewrites remain stop conditions; no release was authorised.
