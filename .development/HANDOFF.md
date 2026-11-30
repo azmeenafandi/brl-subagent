@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 3571df1 (2026-11-30)
-In flight: #552 — spec committed on fix/552-loop-state, preparing one focused critique
+In flight: #552 — critique-552 dispatching; #597 brief parked
 Next action: #552 (open) — review the scoped reader plan, then implement
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
