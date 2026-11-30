@@ -23,8 +23,13 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   addresses these and is approved **for re-critique by the conductor under the delegated grant**; no claim is made that
   the maintainer personally read r2. `critique-562-r3` found an inaccessible approval record, parsed-field rendering
   versus literal-substring ambiguity, and missing negative controls on the three ledger targets. R3 and a sanitized,
-  non-authenticating approval record are at `cfa6fe5` in the #562 worktree; r3 is approved by the conductor for
-  independent critique under the grant. Implementation remains blocked until a critique is ready.
+  non-authenticating approval record are at `cfa6fe5` in the #562 worktree; r3 was approved by the conductor for
+  critique under the grant. `critique-562-r4` returned `needs-work`: it asked for a measured test-suite mutant and
+  an unrelated valid row in the scratch ledger. The conductor measured the named `bad-accepted` mutant (baseline
+  1/1 pass, mutant 1/1 fail) and recorded r4 at `2c3ebdc`; the fixture prerequisite is explicit there.
+  **Maintainer direction:** on 2026-11-30 the maintainer capped critiques at three rounds per unit going forward;
+  #562 already used four. No fifth critique is dispatched. Do not call its prior verdict ready: the independent
+  implementation reviewer must check the resolutions and controls at the candidate head; merge gates still apply.
   **Standing grant:** the verified 13:57 reply asks the conductor to consider and approve subsequent changes on the
   maintainer's behalf within `proof-and-resume`. Record each use; retain all review and merge gates. Scope changes,
   ambiguous goals, releases, force-pushes and `main`/tag rewrites remain stop conditions; no release was authorised.
