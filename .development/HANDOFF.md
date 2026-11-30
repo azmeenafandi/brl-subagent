@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 2385a2f (2026-11-29)
-In flight: nothing
+In flight: #562 spec preparation; #597 brief committed on fix/597-mutant-reachability
 Next action: #562 (open) — document and reconcile the three settle-handlers acceptances
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
