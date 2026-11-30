@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 2385a2f (2026-11-29)
-In flight: #562 — critique cap set; preparing implementation; #597 brief parked
+In flight: #562 — implementation dispatching from fix/562-process-receipts; #597 brief parked
 Next action: #562 (open) — implement the amended spec, then review and gate
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
