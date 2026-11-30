@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: 2385a2f (2026-11-29)
-In flight: #562 — PR #638 @ 899a38e, review-638 (34550126) running
-Next action: #562 (open) — review PR #638 and run the merge gate
+In flight: #562 — PR #638 @ 899a38e, review approved; preparing merge gate
+Next action: #562 (open) — run merge gate for PR #638, then merge and close
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
