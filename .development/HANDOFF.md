@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: 2385a2f (2026-11-29)
-In flight: #562 spec awaiting approval; #597 brief committed on fix/597-mutant-reachability
-Next action: #562 (open) — obtain explicit approval for the proposed unit spec
+In flight: #562 approved spec, preparing critique; #597 brief on fix/597-mutant-reachability
+Next action: #562 (open) — critique the approved spec, then implement and review
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
