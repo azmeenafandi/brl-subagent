@@ -18,8 +18,12 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   pass hollow notes, a dev PR does not auto-close #562, and test evidence was underspecified. Approved amendment
   `1d185dd` is `.development/investigations/issue-562-proof-and-resume-amendment-r1.md` in `../brl-subagent-wt-562`;
   the original banked spec remains in `bank/spec-562-proof-and-resume.md`, critique in `bank/critique-562.md`.
-  **Standing grant:** the same verified 13:57 reply asks the conductor to consider and approve subsequent changes on
-  the maintainer's behalf within `proof-and-resume`. Record each use; retain all review and merge gates. Scope changes,
+  `critique-562-r2` also returned `needs-work` (provenance cutoff and missing-row control; exact exit taxonomy; an old
+  contradictory Jev sentence; pre- versus post-merge closure receipt). R2 amendment `b775cd5` in the same worktree
+  addresses these and is approved **for re-critique by the conductor under the delegated grant**; no claim is made that
+  the maintainer personally read r2. Implementation remains blocked until the critique is ready.
+  **Standing grant:** the verified 13:57 reply asks the conductor to consider and approve subsequent changes on the
+  maintainer's behalf within `proof-and-resume`. Record each use; retain all review and merge gates. Scope changes,
   ambiguous goals, releases, force-pushes and `main`/tag rewrites remain stop conditions; no release was authorised.
   The confirmed #597 brief is `b75f4b0` in scratch worktree `../brl-subagent-wt-597` on `fix/597-mutant-reachability`;
   it is not on dev. The `settle-handlers` ledger has unrelated historical drift; compare findings before/after.
