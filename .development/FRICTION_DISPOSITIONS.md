@@ -28,10 +28,10 @@ this file while a render is running.
 
 | cycle | class | rows | evidence | disposition | issue | fix |
 |---|---|---|---|---|---|---|
-| settle-handlers | `gh-issue-close-no-comment-file` | — | 1 sweep item | folded into #562 | #562 open | mechanical |
-| settle-handlers | `handoff-verify-no-state-message` | — | 1 sweep item | folded into #562 | #562 open | mechanical |
+| settle-handlers | `gh-issue-close-no-comment-file` | — | 1 sweep item | accepted → .pi/skills/worktree/SKILL.md::Notes | — | mechanical |
+| settle-handlers | `handoff-verify-no-state-message` | — | 1 sweep item | fixed dc8055e | — | mechanical |
 | settle-handlers | `handoff-verify-prose-claim` | 197 | bare `src/tui.ts` read as a 0-line claim | folded into #561 | #561 open | mechanical |
-| settle-handlers | `jev-parenthetical-rejected` | — | 1 sweep item | folded into #562 | #562 open | mechanical |
+| settle-handlers | `jev-parenthetical-rejected` | — | 1 sweep item | accepted → .pi/skills/worktree/references/jev-advisory.md::Canonical provenance text — parsed-field rendering and exact row matching | — | mechanical |
 | settle-handlers | `plan-critique-review-naming` | — | 1 sweep item | folded into #550 | #550 open | mechanical |
 | settle-handlers | `record-from-read-only-preset` | — | 5 (r1-r5 of #546) | folded into #550 | #550 open | mechanical |
 | settle-handlers | `spec-evidence-cannot-fail` | — | 6 named failures + 3 rounds; Rule 11: ≥2 | P0 #557 | #557 open | mechanical |

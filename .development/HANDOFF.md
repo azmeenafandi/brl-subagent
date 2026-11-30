@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 2385a2f (2026-11-29)
-In flight: nothing
-Next action: #562 (open) — document and reconcile the three settle-handlers acceptances
+Verified: 3571df1 (2026-11-30)
+In flight: #552 — PR #639 @ 5c9c42e, review-639 (dfbfdc41) running
+Next action: #552 (open) — review PR #639 and verify drop-recovery evidence
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
