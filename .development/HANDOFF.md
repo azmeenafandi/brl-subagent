@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 3571df1 (2026-11-30)
-In flight: #552 PR #639 @ 3655e9b preparing re-review; #597 design-597 (048b837e)
+In flight: #552 review-639-r2 dispatching; #597 design-597 (048b837e)
 Next action: #552 (open) — review PR #639 and verify drop-recovery evidence
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
