@@ -516,6 +516,13 @@ ships as product documentation — see `CONTRIBUTING.md`).
                 tree it was written for, not necessarily HEAD (`Verified:`).
                 Stale? reconcile before starting work. Contract:
                 `.pi/skills/handoff/references/handoff.md`.
+                RESUMING AFTER A DROP? Run `node scripts/loop-state.mjs`: it
+                prints the six durable observations (dev tip + cockpit status,
+                open PRs, every worktree, the ledger tail, bank/review
+                artifacts on BOTH sides of the last handoff commit, and the
+                declared `In flight:`/`Next action:` as UNVERIFIED prose).
+                Exit 2 means a source could not be read — not that the tree is
+                wrong; reconcile the prose against the facts before resuming.
 1. PRE-FLIGHT   check-repo.sh                 (cockpit checkout; stop on failure)
 2. CREATE       git worktree add <path> <branch>
 3. PREP         worktree-prep.sh <path> [--force-isolated if bump]  (symlink/install + smoke test)
@@ -560,6 +567,11 @@ ships as product documentation — see `CONTRIBUTING.md`).
                 parity with main is checked at release time (tarball vs the
                 tagged commit), not after every merge.
 ```
+
+The `In flight:` line is the one STATE field with a transition rule: set it when a unit
+starts, update it at each impl → review → gate → merge transition, and clear it
+(`nothing`) at close. It stays a DECLARATION, never a fact — `loop-state` prints it
+beside the worktree/PR facts and labels it unverified prose.
 
 ## Dispatch presets (never guess)
 
