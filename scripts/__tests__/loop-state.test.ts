@@ -158,6 +158,11 @@ type FixtureOptions = {
 	index?: string;
 	/** `none` leaves the scratch root with an empty bank directory and no review directories. */
 	artifacts?: "default" | "none";
+	/**
+	 * `untracked` writes a VALID handoff index but never commits it, so no commit touches the handoff
+	 * paths: the boundary is genuinely unavailable even though the index and the artifacts are readable.
+	 */
+	handoff?: "committed" | "untracked";
 };
 
 type Fixture = {
@@ -168,7 +173,7 @@ type Fixture = {
 	bin: string;
 	prsPath: string;
 	ledgerPath: string;
-	handoffSha: string;
+	handoffSha: string | null;
 	devHead: string;
 	cleanPath: string;
 	cleanHead: string;
@@ -185,7 +190,13 @@ type Fixture = {
  * space, a handoff commit at a fixed instant, a ledger, and bank/review artifacts an hour either side.
  */
 function makeFixture(options: FixtureOptions = {}): Fixture {
-	const { prs = makePrs(3), ledger = ledgerText(LEDGER_ROWS), index = handoffIndex(), artifacts = "default" } = options;
+	const {
+		prs = makePrs(3),
+		ledger = ledgerText(LEDGER_ROWS),
+		index = handoffIndex(),
+		artifacts = "default",
+		handoff = "committed",
+	} = options;
 	const base = realpathSync(tempDir("loop-state-"));
 	const repo = join(base, "repo");
 	mkdirSync(repo, { recursive: true });
@@ -200,7 +211,7 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
 	mkdirSync(join(repo, ".development", "handoff"), { recursive: true });
 	writeFileSync(join(repo, ".development", "HANDOFF.md"), index);
 	writeFileSync(join(repo, ".development", "handoff", "state.md"), "# State\n\nthe mechanical snapshot\n");
-	const handoffSha = commit(repo, "handoff: controlled transition", HANDOFF_ISO);
+	const handoffSha = handoff === "committed" ? commit(repo, "handoff: controlled transition", HANDOFF_ISO) : null;
 	const devHead = git(repo, ["rev-parse", "dev"]).trim();
 
 	const cleanPath = join(base, "wt-clean");
@@ -476,6 +487,24 @@ describe("partial source failures", () => {
 		expect(result.stdout).toContain(`worktree ${fixture.spacePath} · branch feat-dirty · head ${fixture.spaceHead} · status unavailable`);
 		expect(result.stdout).toContain(`worktree ${fixture.cleanPath} · branch feat-clean · head ${fixture.cleanHead} · status clean`);
 		expect(result.stdout).toContain(`incomplete: ${fixture.spacePath}: git status failed`);
+	});
+
+	it("an uncommitted handoff leaves the boundary unavailable, which is incomplete — not a false success", () => {
+		// A valid index and valid artifacts are readable, but no commit touches the handoff paths, so the
+		// newer/older comparison the reader exists to make is impossible. That is an unavailable source.
+		const fixture = makeFixture({ prs: [], handoff: "untracked" });
+		const result = runCli(fixture);
+
+		expect(result.status).toBe(2);
+		expect(result.stdout).toContain("handoff boundary: unavailable — artifacts cannot be classified newer/older");
+		expect(result.stdout).toContain("handoff commit: none");
+		expect(result.stdout).toContain("incomplete: handoff boundary unavailable — artifacts cannot be classified newer/older");
+		expect(result.stdout).not.toContain("loop-state: complete");
+		// The requested artifact listing still prints (unclassified), and the other sections survive.
+		expect(result.stdout).toContain("unclassified bank (2):");
+		expect(result.stdout).toContain("== 1. dev tip and the dev worktree ==");
+		expect(result.stdout).toContain("== 4. provenance ledger (last 10) ==");
+		expect(result.stdout).toContain("== 6. handoff commit and declared prose (unverified) ==");
 	});
 
 	it("positive emptiness is rendered differently from an unavailable source", () => {

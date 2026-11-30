@@ -526,6 +526,7 @@ function sectionArtifacts(scratchRoot, boundary) {
 	}
 	if (boundary === null) {
 		lines.push("handoff boundary: unavailable — artifacts cannot be classified newer/older");
+		problems.push("handoff boundary unavailable — artifacts cannot be classified newer/older");
 	} else {
 		lines.push(`handoff boundary: ${boundary.sha} · ${boundary.iso}`);
 	}
