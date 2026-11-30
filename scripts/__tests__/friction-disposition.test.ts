@@ -824,7 +824,10 @@ function runCli(argv: string[], env: Record<string, string> = {}): RunResult {
 	return { code: result.status ?? -1, out: String(result.stdout ?? ""), err: String(result.stderr ?? "") };
 }
 
-const SEED_STATES = { 548: "OPEN", 550: "OPEN", 556: "OPEN", 557: "OPEN", 558: "OPEN", 561: "OPEN", 562: "OPEN" };
+/** The universe the real ledger references, offline. #562 left it when its three receipt rows became
+ * `accepted`/`fixed` (#562), because those forms name no issue — a states entry the cycle does not
+ * reference is exit 2, not a spare. */
+const SEED_STATES = { 548: "OPEN", 550: "OPEN", 556: "OPEN", 557: "OPEN", 558: "OPEN", 561: "OPEN" };
 
 function statesFile(dir: string, states: Record<string, string> = SEED_STATES): string {
 	const path = join(dir, "states.json");

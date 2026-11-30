@@ -789,6 +789,20 @@ mechanics, verdict format: `references/review-dispatch.md`.
   rows — for about ten minutes (2026-11-22). An empty `gh pr checks` / `gh run
   list` is not evidence of absence; confirm with the API before concluding a
   workflow never dispatched.
+- **Closing an issue with a long body is two operations, never one.**
+  `gh issue close` takes `--comment <string>` and **no** `--comment-file`
+  (measured at gh 2.106.0), so a paragraph-sized comment cannot ride along with
+  the close. Write the body to a file, comment, and close only if the comment
+  succeeded:
+
+        gh issue comment <issue> --body-file <comment.md>   # exit 0 = the comment exists
+        gh issue close <issue>                              # only after the comment's exit 0
+
+  The two are **not atomic**: a comment that succeeded stays on the issue if the
+  close fails, and that is a correct state — re-run only the close, never re-post
+  the comment. Read the first command's exit status; a failed comment must not be
+  followed by a close, because an issue closed with no receipt is worse than one
+  left open. Never comment on a real issue to test the sequence.
 - The skill is the playbook, the scripts are the enforcement, the docs are the
   written team agreement. Process rules 9-12 and the trust protocol are in this
   skill; the metrics store is `.development/METRICS.md`; the friction log is
