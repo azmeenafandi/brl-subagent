@@ -38,7 +38,7 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   maintainer's behalf within `proof-and-resume`. Record each use; retain all review and merge gates. Scope changes,
   ambiguous goals, releases, force-pushes and `main`/tag rewrites remain stop conditions; no release was authorised.
   **#552 closed:** scope was reordered ahead of #597 to deliver a second independent closure sooner. The reader spec is
-  `1bfcdfa` in `../brl-subagent-wt-552` on `fix/552-loop-state`, approved by the conductor under the 13:57 delegated
+  `1bfcdfa` on dev, approved by the conductor under the 13:57 delegated
   grant (not a claim of personal maintainer review). `critique-552` returned needs-work because the plan was only
   referenced, not embedded, and its evidence commands were underspecified; amendment `dfcbc73` supplies the plan and
   controls. `critique-552-r2` returned needs-work on stale handoff conflicts, older artifacts hidden by the handoff
@@ -50,7 +50,7 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   `3655e9b` (old 0→expected 2 RED; new 15/15 green). C1 re-review approved with nits at that head (record sha256
   `63fb4595784960422d46756771232801143a28d68db7753a290fbcb8cf2cc3c9`), and gate (a)–(g) passed. The drop test
   used a synthetic subprocess, not a real Pi conductor; that live-harness boundary remains unverified. A positive
-  symlink test is a carried nit (the reviewer did execute a live scratch probe). The scratch worktree awaits cleanup.
+  symlink test is a carried nit (the reviewer did execute a live scratch probe). The scratch worktree was cleaned.
   The confirmed #597 brief is `b75f4b0` in scratch worktree `../brl-subagent-wt-597` on `fix/597-mutant-reachability`;
   it is not on dev. The design probe verified #628's child-cwd bypass and suggested a multi-unit approach, but its
   marker-missing fail-open and src-only merge scope conflict with the agreed #597 brief: **not approved**. Full facts
