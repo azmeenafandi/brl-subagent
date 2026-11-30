@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: 3571df1 (2026-11-30)
-In flight: #552 review-639-r2 (c3a1ee23); #597 design probe completed
-Next action: #552 (open) — review PR #639 and verify drop-recovery evidence
+In flight: #552 PR #639 @ 3655e9b re-review approved; preparing merge gate
+Next action: #552 (open) — run the merge gate for PR #639, then merge and close
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
