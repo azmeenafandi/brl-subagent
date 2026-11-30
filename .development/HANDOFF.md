@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: 2385a2f (2026-11-29)
-In flight: #562 — critique needs-work; amendment r1 awaiting approval; #597 brief parked
-Next action: #562 (open) — obtain approval for the critique amendment
+In flight: #562 — amendment r1 approved, preparing re-critique; #597 brief parked
+Next action: #562 (open) — critique the approved amendment, then implement and review
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
