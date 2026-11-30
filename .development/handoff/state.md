@@ -51,7 +51,10 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   `3655e9b` adds a one-line fix and a real-CLI regression (old 0→expected 2 RED; new 15/15 green). Re-review the new
   head and gate before merge; PR evidence recomputes clean. CI was still running when last checked.
   The confirmed #597 brief is `b75f4b0` in scratch worktree `../brl-subagent-wt-597` on `fix/597-mutant-reachability`;
-  it is not on dev. The `settle-handlers` ledger has unrelated historical drift; compare findings before/after.
+  it is not on dev. The design probe verified #628's child-cwd bypass and suggested a multi-unit approach, but its
+  marker-missing fail-open and src-only merge scope conflict with the agreed #597 brief: **not approved**. Full facts
+  are in `bank/design-597.md`; preserve every agreed scope and fail-closed condition or keep #597 open.
+  The `settle-handlers` ledger has unrelated historical drift; compare findings before/after.
 
 - **Landed: #606 Unit 1 / PR #612** (`370774f`) — the mandatory dispatch header, the signed-brief predicates,
   template kinds, and the routing fix. Reviewed `approve-with-nits` by `openrouter/meta/muse-ember` (record
