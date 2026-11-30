@@ -16,7 +16,13 @@ jobs:
     # A hung vitest run must not burn to GitHub's 6-hour ceiling (sdk-contract flake class).
     timeout-minutes: 15
     steps:
+      # Full history, not the default depth-1: the friction-disposition suite runs the REAL ledger
+      # offline, and a `fixed <sha>` receipt is validated with `git cat-file -e <sha>^{commit}` — in a
+      # depth-1 checkout every historical receipt reads "no such commit" (2026-11-30: the #562
+      # settle-handlers rows). The clone is ~21 MB of history and ~2 s, so depth costs more than it saves.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
