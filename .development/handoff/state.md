@@ -41,8 +41,10 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   `1bfcdfa` in `../brl-subagent-wt-552` on `fix/552-loop-state`, approved by the conductor under the 13:57 delegated
   grant (not a claim of personal maintainer review). `critique-552` returned needs-work because the plan was only
   referenced, not embedded, and its evidence commands were underspecified; amendment `dfcbc73` supplies the plan and
-  controls. A single re-critique is in flight; the three-round maintainer cap remains in force. The re-critique Jev
-  classified C1, so the implementation review will use C1 depth unless evidence warrants stronger protection.
+  controls. `critique-552-r2` returned needs-work on stale handoff conflicts, older artifacts hidden by the handoff
+  boundary, PR pagination, and head attribution. Amendment `581d5cf` addresses these; the conductor approved it
+  under the 13:57 delegated authority. No third plan critique is dispatched; the independent implementation reviewer
+  must verify the corrections. Both the re-critique and implementation Jev classified C1, so C1 review applies.
   The confirmed #597 brief is `b75f4b0` in scratch worktree `../brl-subagent-wt-597` on `fix/597-mutant-reachability`;
   it is not on dev. The `settle-handlers` ledger has unrelated historical drift; compare findings before/after.
 
