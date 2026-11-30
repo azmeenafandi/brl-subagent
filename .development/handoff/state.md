@@ -12,13 +12,16 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
 
 ## Open items
 
-- **Cycle `proof-and-resume` — #562 approved:** acting on the maintainer's verified 2026-11-30 13:42 reply,
-  “Spec approved as drafted.” The approved bytes are committed at `c302761` in scratch worktree
-  `../brl-subagent-wt-562`, `.development/investigations/issue-562-proof-and-resume-spec-2026-11-30.md`;
-  the original bank copy remains at `~/.cache/brl-subagent/bank/spec-562-proof-and-resume.md`. Next: critique.
+- **Cycle `proof-and-resume` — #562 amendment awaiting approval:** the maintainer's verified 2026-11-30 13:42 reply
+  approved the original spec, unchanged at `c302761` in `../brl-subagent-wt-562`. `critique-562` returned
+  `needs-work`: the Jev audit normalizes a trailing parenthetical while exact matching does not; heading-only checks
+  can pass hollow notes; a dev-targeted PR does not close #562 automatically; test commands and non-vacuity were
+  underspecified. Proposed amendment `1d185dd` is `.development/investigations/issue-562-proof-and-resume-amendment-r1.md`
+  in that worktree; it has **not** been approved. No implementation is running. The original banked spec remains at
+  `~/.cache/brl-subagent/bank/spec-562-proof-and-resume.md`; critique findings are in `bank/critique-562.md`.
   The confirmed #597 brief is committed at `b75f4b0` in scratch worktree `../brl-subagent-wt-597` on
-  `fix/597-mutant-reachability`; it is not on dev. The `settle-handlers` ledger check already reports unrelated
-  historical issue-state drift; the #562 spec requires a before/after comparison, not a blanket green claim.
+  `fix/597-mutant-reachability`; it is not on dev. The `settle-handlers` ledger has unrelated historical drift;
+  compare findings before/after rather than claiming the legacy cycle is green.
 
 - **Landed: #606 Unit 1 / PR #612** (`370774f`) — the mandatory dispatch header, the signed-brief predicates,
   template kinds, and the routing fix. Reviewed `approve-with-nits` by `openrouter/meta/muse-ember` (record
