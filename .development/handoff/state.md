@@ -51,10 +51,14 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   `63fb4595784960422d46756771232801143a28d68db7753a290fbcb8cf2cc3c9`), and gate (a)–(g) passed. The drop test
   used a synthetic subprocess, not a real Pi conductor; that live-harness boundary remains unverified. A positive
   symlink test is a carried nit (the reviewer did execute a live scratch probe). The scratch worktree was cleaned.
-  The confirmed #597 brief is `b75f4b0` in scratch worktree `../brl-subagent-wt-597` on `fix/597-mutant-reachability`;
-  it is not on dev. The design probe verified #628's child-cwd bypass and suggested a multi-unit approach, but its
-  marker-missing fail-open and src-only merge scope conflict with the agreed #597 brief: **not approved**. Full facts
-  are in `bank/design-597.md`; preserve every agreed scope and fail-closed condition or keep #597 open.
+  **#597 PAUSED:** the confirmed brief is `b75f4b0` on scratch branch `fix/597-mutant-reachability`, pushed at
+  `6aa779d`; `../brl-subagent-wt-597` is clean. The design probe verified #628's child-cwd bypass and estimated
+  three C1 units. Its marker-missing fail-open and src-only merge scope contradict the approved all-unit/fail-closed
+  contract, while `src/project-flags.ts` explicitly promises fail-open for malformed/missing manifests in unrelated
+  user projects. No sound ownership anchor has yet been demonstrated; **the proposal is not approved**. Per the
+  maintainer's Q19 decision, leave #597 open rather than silently weaken scope or expand the cycle. Next decision:
+  schedule #628 plus the full gate separately, or explicitly revise the agreed requirement. Full facts: private bank
+  `design-597.md`. No implementation is running, no release/reload; the cycle remains open at this stop.
   The `settle-handlers` ledger has unrelated historical drift; compare findings before/after.
 
 - **Landed: #606 Unit 1 / PR #612** (`370774f`) — the mandatory dispatch header, the signed-brief predicates,

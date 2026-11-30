@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: 405e5e7 (2026-11-30)
-In flight: nothing
-Next action: #597 (open) — resolve the agreed evidence-gate design without weakening its scope
+In flight: #597 — paused on cross-cwd ownership and scope
+Next action: #597 (open) — decide the #628 prerequisite and a fail-closed ownership design
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
