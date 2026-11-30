@@ -3,11 +3,11 @@
 The mechanical snapshot #607 moved out of the index. Read by `node scripts/handoff-verify.mjs` — every
 line below is a claim it recomputes, and a drift means the claim is wrong, never the checker.
 
-- **dev** @ `3571df1` — **#562 closed** (PR #638 `3571df1`); **#631 closed** (PR #636 `c46c202`: the suite decides its own depth; CI runs it as a nested conductor) with its companions: the live-index ledger fix **#634** (PR #635 `327cb7b`) and the **close receipt** (PR #637: `handoff-verify --close`). On top of the `guard-reach` cycle: #625 (PR #630 `0caa945`), #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
-- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 3571df1`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
+- **dev** @ `405e5e7` — **#552 closed** (PR #639 `405e5e7`); **#562 closed** (PR #638 `3571df1`); **#631 closed** (PR #636 `c46c202`: the suite decides its own depth; CI runs it as a nested conductor) with its companions: the live-index ledger fix **#634** (PR #635 `327cb7b`) and the **close receipt** (PR #637: `handoff-verify --close`). On top of the `guard-reach` cycle: #625 (PR #630 `0caa945`), #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
+- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 405e5e7`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
 - **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#626` closed by #629 (`02f32c3`)**; **`#625` closed by #630 (`0caa945`)**; **`#632` closed by #633 (`6ba9380`)**; **`#634` closed by #635 (`327cb7b`)**; **`#631` closed by #636 (`c46c202`)**; the close receipt is PR #637 (`2385a2f`); **`#628` remains open**.
-  Open: #552, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #628.
-- **Suite:** 160 files / **3720** (3719 passed, 0 failed, 1 skipped) captured at `3571df1` — measured on
+  Open: #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #628.
+- **Suite:** 161 files / **3735** (3734 passed, 0 failed, 1 skipped) captured at `405e5e7` — measured on
   pi 1.7.0; typecheck clean; docs guards current (**66 modules**, **29 ADRs**). Sizes: `index.ts` 382; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,533; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `background-guard.ts` 295; `lib/handoff-claims.mjs` 1,697; `handoff-verify.mjs` 581.
 
 ## Open items
@@ -37,7 +37,7 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   **Standing grant:** the verified 13:57 reply asks the conductor to consider and approve subsequent changes on the
   maintainer's behalf within `proof-and-resume`. Record each use; retain all review and merge gates. Scope changes,
   ambiguous goals, releases, force-pushes and `main`/tag rewrites remain stop conditions; no release was authorised.
-  **#552 in flight:** scope reordered ahead of #597 to deliver a second independent closure sooner. The reader spec is
+  **#552 closed:** scope was reordered ahead of #597 to deliver a second independent closure sooner. The reader spec is
   `1bfcdfa` in `../brl-subagent-wt-552` on `fix/552-loop-state`, approved by the conductor under the 13:57 delegated
   grant (not a claim of personal maintainer review). `critique-552` returned needs-work because the plan was only
   referenced, not embedded, and its evidence commands were underspecified; amendment `dfcbc73` supplies the plan and
@@ -45,11 +45,12 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   boundary, PR pagination, and head attribution. Amendment `581d5cf` addresses these; the conductor approved it
   under the 13:57 delegated authority. No third plan critique is dispatched; the independent implementation reviewer
   must verify the corrections. Both the re-critique and implementation Jev classified C1, so C1 review applies.
-  PR #639 is open at `3655e9b`; `review-639` approved `5c9c42e` with nits and reproduced two mutations. The
-  synthetic drop is not a real Pi-conductor drop; that boundary remains unverified. The conductor reproduced a
-  substantive nit: no committed handoff history yielded an unavailable time boundary but `complete` / exit 0.
-  `3655e9b` adds a one-line fix and a real-CLI regression (old 0→expected 2 RED; new 15/15 green). Re-review the new
-  head and gate before merge; PR evidence recomputes clean. CI was still running when last checked.
+  PR #639 merged as `405e5e7`, and #552 was explicitly closed 2026-11-30T15:25:45Z. `review-639` approved
+  `5c9c42e` with nits and reproduced two mutations; a reproduced missing-boundary false success was fixed at
+  `3655e9b` (old 0→expected 2 RED; new 15/15 green). C1 re-review approved with nits at that head (record sha256
+  `63fb4595784960422d46756771232801143a28d68db7753a290fbcb8cf2cc3c9`), and gate (a)–(g) passed. The drop test
+  used a synthetic subprocess, not a real Pi conductor; that live-harness boundary remains unverified. A positive
+  symlink test is a carried nit (the reviewer did execute a live scratch probe). The scratch worktree awaits cleanup.
   The confirmed #597 brief is `b75f4b0` in scratch worktree `../brl-subagent-wt-597` on `fix/597-mutant-reachability`;
   it is not on dev. The design probe verified #628's child-cwd bypass and suggested a multi-unit approach, but its
   marker-missing fail-open and src-only merge scope conflict with the agreed #597 brief: **not approved**. Full facts
@@ -196,7 +197,6 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
 
 - **Filed separately:** the `noJev` guard accepts exponent-form numbers (`1e+21`, `1e-7`) through the real coercion
   path — a shipped-code defect, not a Unit 1 deliverable.
-- **#552** — a resume-after-drop needs a state reader; the `In flight:` line works without one.
 - **#590 / #597 / #598** — the size-claim grammar residual, and two evidence rules a critic has to hold.
 - **#570** — the gate's `--selftest` runs in CI now; five scripts still have no rule coverage.
 - **ADR amendments pending:** 0009 (retry snapshot carries `task`), 0003 (lineage/metrics source), 0006

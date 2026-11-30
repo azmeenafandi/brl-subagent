@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 3571df1 (2026-11-30)
-In flight: #552 PR #639 @ 3655e9b re-review approved; preparing merge gate
-Next action: #552 (open) — run the merge gate for PR #639, then merge and close
+Verified: 405e5e7 (2026-11-30)
+In flight: nothing
+Next action: #597 (open) — resolve the agreed evidence-gate design without weakening its scope
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
