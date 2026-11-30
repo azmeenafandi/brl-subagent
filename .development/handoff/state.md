@@ -30,6 +30,10 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   **Maintainer direction:** on 2026-11-30 the maintainer capped critiques at three rounds per unit going forward;
   #562 already used four. No fifth critique is dispatched. Do not call its prior verdict ready: the independent
   implementation reviewer must check the resolutions and controls at the candidate head; merge gates still apply.
+  **#562 implementation:** PR #638 targets dev at `899a38e` (CI test passed per implementer; review pending). The
+  scratch worktree is `../brl-subagent-wt-562`. The changes add the two notes and three receipts with focused tests;
+  an initial shallow-CI failure required checkout `fetch-depth: 0` so the historical fix SHA can be verified. The
+  old-cycle ledger still reports the same 11 unrelated findings. No issue has been closed yet.
   **Standing grant:** the verified 13:57 reply asks the conductor to consider and approve subsequent changes on the
   maintainer's behalf within `proof-and-resume`. Record each use; retain all review and merge gates. Scope changes,
   ambiguous goals, releases, force-pushes and `main`/tag rewrites remain stop conditions; no release was authorised.
