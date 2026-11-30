@@ -16,14 +16,14 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   “Changes approved”; the original spec was approved in the verified 13:42 reply and remains unchanged at `c302761`.
   `critique-562` returned `needs-work`: Jev audit normalization differs from exact matching, heading-only checks can
   pass hollow notes, a dev PR does not auto-close #562, and test evidence was underspecified. Approved amendment
-  `1d185dd` is `.development/investigations/issue-562-proof-and-resume-amendment-r1.md` in `../brl-subagent-wt-562`;
+  `1d185dd` is `.development/investigations/issue-562-proof-and-resume-amendment-r1.md` on dev;
   the original banked spec remains in `bank/spec-562-proof-and-resume.md`, critique in `bank/critique-562.md`.
   `critique-562-r2` also returned `needs-work` (provenance cutoff and missing-row control; exact exit taxonomy; an old
-  contradictory Jev sentence; pre- versus post-merge closure receipt). R2 amendment `b775cd5` in the same worktree
+  contradictory Jev sentence; pre- versus post-merge closure receipt). R2 amendment `b775cd5`, now on dev,
   addresses these and is approved **for re-critique by the conductor under the delegated grant**; no claim is made that
   the maintainer personally read r2. `critique-562-r3` found an inaccessible approval record, parsed-field rendering
   versus literal-substring ambiguity, and missing negative controls on the three ledger targets. R3 and a sanitized,
-  non-authenticating approval record are at `cfa6fe5` in the #562 worktree; r3 was approved by the conductor for
+  non-authenticating approval record are at `cfa6fe5`, now on dev; r3 was approved by the conductor for
   critique under the grant. `critique-562-r4` returned `needs-work`: it asked for a measured test-suite mutant and
   an unrelated valid row in the scratch ledger. The conductor measured the named `bad-accepted` mutant (baseline
   1/1 pass, mutant 1/1 fail) and recorded r4 at `2c3ebdc`; the fixture prerequisite is explicit there.
@@ -33,7 +33,7 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   **#562 closed:** PR #638 merged as `3571df1`, issue explicitly closed 2026-11-30T14:45:24Z. Review approved at
   `899a38e` (record sha256 `8b478c7f38f1773330c4b2fadb8db25fbf68eee99a9d4ec25dd7dc87ff73d0df`); gate (a)–(g)
   passed. Two notes and three receipts are pinned by focused tests; the old-cycle ledger retains the same 11 unrelated
-  findings. CI checkout uses `fetch-depth: 0` to verify the historical fix SHA. The scratch worktree awaits cleanup.
+  findings. CI checkout uses `fetch-depth: 0` to verify the historical fix SHA. The merged scratch worktree was cleaned.
   **Standing grant:** the verified 13:57 reply asks the conductor to consider and approve subsequent changes on the
   maintainer's behalf within `proof-and-resume`. Record each use; retain all review and merge gates. Scope changes,
   ambiguous goals, releases, force-pushes and `main`/tag rewrites remain stop conditions; no release was authorised.
