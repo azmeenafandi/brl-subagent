@@ -6,9 +6,9 @@
 ## STATE
 Verified: 2385a2f (2026-11-29)
 In flight: nothing
-Next action: #552 (open) — relevance check for the six process issues #552/#562/#567/#570/#590/#597; the board holds the rest
+Next action: #562 (open) — document and reconcile the three settle-handlers acceptances
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
-Cycle: guard-reach closed 2026-11-29T05:00:20Z
+Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
 ## Invariants
 - (f) reads the provenance ledger; the recheck line is *resolved*, never typed
