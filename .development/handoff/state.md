@@ -45,10 +45,11 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   boundary, PR pagination, and head attribution. Amendment `581d5cf` addresses these; the conductor approved it
   under the 13:57 delegated authority. No third plan critique is dispatched; the independent implementation reviewer
   must verify the corrections. Both the re-critique and implementation Jev classified C1, so C1 review applies.
-  PR #639 is open at `5c9c42e`, CI passed; `review-639` approved with nits and reproduced two mutations. The
+  PR #639 is open at `3655e9b`; `review-639` approved `5c9c42e` with nits and reproduced two mutations. The
   synthetic drop is not a real Pi-conductor drop; that boundary remains unverified. The conductor reproduced a
-  substantive nit: with no committed handoff history, the reader says its time boundary is unavailable yet prints
-  `complete` and exits 0. A narrow fix and test are required before merge; re-review the new head.
+  substantive nit: no committed handoff history yielded an unavailable time boundary but `complete` / exit 0.
+  `3655e9b` adds a one-line fix and a real-CLI regression (old 0→expected 2 RED; new 15/15 green). Re-review the new
+  head and gate before merge; PR evidence recomputes clean. CI was still running when last checked.
   The confirmed #597 brief is `b75f4b0` in scratch worktree `../brl-subagent-wt-597` on `fix/597-mutant-reachability`;
   it is not on dev. The `settle-handlers` ledger has unrelated historical drift; compare findings before/after.
 
