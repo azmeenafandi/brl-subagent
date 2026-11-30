@@ -3,11 +3,11 @@
 The mechanical snapshot #607 moved out of the index. Read by `node scripts/handoff-verify.mjs` — every
 line below is a claim it recomputes, and a drift means the claim is wrong, never the checker.
 
-- **dev** @ `2385a2f` — **#631 closed** (PR #636 `c46c202`: the suite decides its own depth; CI runs it as a nested conductor) with its companions: the live-index ledger fix **#634** (PR #635 `327cb7b`) and the **close receipt** (PR #637: `handoff-verify --close`). On top of the `guard-reach` cycle: #625 (PR #630 `0caa945`), #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
-- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 2385a2f`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
+- **dev** @ `3571df1` — **#562 closed** (PR #638 `3571df1`); **#631 closed** (PR #636 `c46c202`: the suite decides its own depth; CI runs it as a nested conductor) with its companions: the live-index ledger fix **#634** (PR #635 `327cb7b`) and the **close receipt** (PR #637: `handoff-verify --close`). On top of the `guard-reach` cycle: #625 (PR #630 `0caa945`), #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
+- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 3571df1`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
 - **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#626` closed by #629 (`02f32c3`)**; **`#625` closed by #630 (`0caa945`)**; **`#632` closed by #633 (`6ba9380`)**; **`#634` closed by #635 (`327cb7b`)**; **`#631` closed by #636 (`c46c202`)**; the close receipt is PR #637 (`2385a2f`); **`#628` remains open**.
-  Open: #552, #562, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #628.
-- **Suite:** 159 files / **3716** (3715 passed, 0 failed, 1 skipped) captured at `2385a2f` — measured on
+  Open: #552, #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #628.
+- **Suite:** 160 files / **3720** (3719 passed, 0 failed, 1 skipped) captured at `3571df1` — measured on
   pi 1.7.0; typecheck clean; docs guards current (**66 modules**, **29 ADRs**). Sizes: `index.ts` 382; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,533; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `background-guard.ts` 295; `lib/handoff-claims.mjs` 1,697; `handoff-verify.mjs` 581.
 
 ## Open items
@@ -28,12 +28,12 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   an unrelated valid row in the scratch ledger. The conductor measured the named `bad-accepted` mutant (baseline
   1/1 pass, mutant 1/1 fail) and recorded r4 at `2c3ebdc`; the fixture prerequisite is explicit there.
   **Maintainer direction:** on 2026-11-30 the maintainer capped critiques at three rounds per unit going forward;
-  #562 already used four. No fifth critique is dispatched. Do not call its prior verdict ready: the independent
-  implementation reviewer must check the resolutions and controls at the candidate head; merge gates still apply.
-  **#562 implementation:** PR #638 targets dev at `899a38e` (CI test passed per implementer; review pending). The
-  scratch worktree is `../brl-subagent-wt-562`. The changes add the two notes and three receipts with focused tests;
-  an initial shallow-CI failure required checkout `fetch-depth: 0` so the historical fix SHA can be verified. The
-  old-cycle ledger still reports the same 11 unrelated findings. No issue has been closed yet.
+  #562 used four. No fifth critique was dispatched, and its prior verdict remains `needs-work`; the independent
+  implementation review verified the resolutions at the candidate head.
+  **#562 closed:** PR #638 merged as `3571df1`, issue explicitly closed 2026-11-30T14:45:24Z. Review approved at
+  `899a38e` (record sha256 `8b478c7f38f1773330c4b2fadb8db25fbf68eee99a9d4ec25dd7dc87ff73d0df`); gate (a)–(g)
+  passed. Two notes and three receipts are pinned by focused tests; the old-cycle ledger retains the same 11 unrelated
+  findings. CI checkout uses `fetch-depth: 0` to verify the historical fix SHA. The scratch worktree awaits cleanup.
   **Standing grant:** the verified 13:57 reply asks the conductor to consider and approve subsequent changes on the
   maintainer's behalf within `proof-and-resume`. Record each use; retain all review and merge gates. Scope changes,
   ambiguous goals, releases, force-pushes and `main`/tag rewrites remain stop conditions; no release was authorised.
