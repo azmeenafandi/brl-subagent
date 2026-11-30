@@ -45,6 +45,8 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   boundary, PR pagination, and head attribution. Amendment `581d5cf` addresses these; the conductor approved it
   under the 13:57 delegated authority. No third plan critique is dispatched; the independent implementation reviewer
   must verify the corrections. Both the re-critique and implementation Jev classified C1, so C1 review applies.
+  PR #639 is open at `5c9c42e`, CI passed; the implementer reports 14 focused tests and six killed controls. The
+  simulated drop used a synthetic subprocess, not an actual Pi conductor; real-harness acceptance is unverified.
   The confirmed #597 brief is `b75f4b0` in scratch worktree `../brl-subagent-wt-597` on `fix/597-mutant-reachability`;
   it is not on dev. The `settle-handlers` ledger has unrelated historical drift; compare findings before/after.
 

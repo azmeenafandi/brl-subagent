@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: 3571df1 (2026-11-30)
-In flight: #552 — impl-552 (14546644) running in scratch worktree; #597 brief parked
-Next action: #552 (open) — implement the reader, review and run the merge gate
+In flight: #552 — PR #639 @ 5c9c42e, preparing C1 review; #597 brief parked
+Next action: #552 (open) — review PR #639 and verify drop-recovery evidence
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
