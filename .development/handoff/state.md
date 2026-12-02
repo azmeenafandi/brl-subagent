@@ -3,12 +3,12 @@
 The mechanical snapshot #607 moved out of the index. Read by `node scripts/handoff-verify.mjs` — every
 line below is a claim it recomputes, and a drift means the claim is wrong, never the checker.
 
-- **dev** @ `405e5e7` — **#552 closed** (PR #639 `405e5e7`); **#562 closed** (PR #638 `3571df1`); **#631 closed** (PR #636 `c46c202`: the suite decides its own depth; CI runs it as a nested conductor) with its companions: the live-index ledger fix **#634** (PR #635 `327cb7b`) and the **close receipt** (PR #637: `handoff-verify --close`). On top of the `guard-reach` cycle: #625 (PR #630 `0caa945`), #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
-- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 405e5e7`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
+- **dev** @ `b5fc14a` — **#552 closed** (PR #639 `405e5e7`); **#562 closed** (PR #638 `3571df1`); **#631 closed** (PR #636 `c46c202`: the suite decides its own depth; CI runs it as a nested conductor) with its companions: the live-index ledger fix **#634** (PR #635 `327cb7b`) and the **close receipt** (PR #637: `handoff-verify --close`). On top of the `guard-reach` cycle: #625 (PR #630 `0caa945`), #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
+- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ b5fc14a`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
 - **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#626` closed by #629 (`02f32c3`)**; **`#625` closed by #630 (`0caa945`)**; **`#632` closed by #633 (`6ba9380`)**; **`#634` closed by #635 (`327cb7b`)**; **`#631` closed by #636 (`c46c202`)**; the close receipt is PR #637 (`2385a2f`); **`#628` remains open**.
   Open: #567, #570, #590, #597, #598, #599, #602, #603, #604, #605, #628.
-- **Suite:** 161 files / **3735** (3734 passed, 0 failed, 1 skipped) captured at `405e5e7` — measured on
-  pi 1.7.0; typecheck clean; docs guards current (**66 modules**, **29 ADRs**). Sizes: `index.ts` 382; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,533; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `background-guard.ts` 295; `lib/handoff-claims.mjs` 1,697; `handoff-verify.mjs` 581.
+- **Suite:** 161 files / **3736** (3735 passed, 0 failed, 1 skipped) captured at `b5fc14a` — measured on
+  pi 1.7.0; typecheck clean; docs guards current (**66 modules**, **29 ADRs**). Sizes: `index.ts` 382; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,533; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `background-guard.ts` 295; `lib/handoff-claims.mjs` 1,700; `handoff-verify.mjs` 581.
 
 ## Open items
 
@@ -51,14 +51,10 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
   `63fb4595784960422d46756771232801143a28d68db7753a290fbcb8cf2cc3c9`), and gate (a)–(g) passed. The drop test
   used a synthetic subprocess, not a real Pi conductor; that live-harness boundary remains unverified. A positive
   symlink test is a carried nit (the reviewer did execute a live scratch probe). The scratch worktree was cleaned.
-  **#597 PAUSED:** the confirmed brief is `b75f4b0` on scratch branch `fix/597-mutant-reachability`, pushed at
-  `6aa779d`; `../brl-subagent-wt-597` is clean. The design probe verified #628's child-cwd bypass and estimated
-  three C1 units. Its marker-missing fail-open and src-only merge scope contradict the approved all-unit/fail-closed
-  contract, while `src/project-flags.ts` explicitly promises fail-open for malformed/missing manifests in unrelated
-  user projects. No sound ownership anchor has yet been demonstrated; **the proposal is not approved**. Per the
-  maintainer's Q19 decision, leave #597 open rather than silently weaken scope or expand the cycle. Next decision:
-  schedule #628 plus the full gate separately, or explicitly revise the agreed requirement. Full facts: private bank
-  `design-597.md`. No implementation is running, no release/reload; the cycle remains open at this stop.
+  **2026-12-02 reset:** the maintainer chose to merge dev into main, close the remaining board as not planned rather
+  than continue process work, and preserve the unmerged #597 brief. The brief is `b75f4b0` on the pushed
+  `fix/597-mutant-reachability` branch at `6aa779d`; `../brl-subagent-wt-597` is clean. No #597 implementation is
+  running. The board is still open while the main merge is prepared; closure will be recorded as not fixed.
   The `settle-handlers` ledger has unrelated historical drift; compare findings before/after.
 
 - **Landed: #606 Unit 1 / PR #612** (`370774f`) — the mandatory dispatch header, the signed-brief predicates,

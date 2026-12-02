@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 405e5e7 (2026-11-30)
-In flight: #597 — paused on cross-cwd ownership and scope
-Next action: #597 (open) — decide the #628 prerequisite and a fail-closed ownership design
+Verified: b5fc14a (2026-12-02)
+In flight: preparing the dev-to-main merge
+Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
@@ -35,4 +35,4 @@ Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 ## Resume protocol
 node scripts/handoff-verify.mjs     # 0 drift (or exit 2: capture the suite report first)
 git status --short                  # clean tree
-gh issue view <next-action-number>  # the next action
+gh issue list --state open          # current board
