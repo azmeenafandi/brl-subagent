@@ -3,17 +3,21 @@
 The mechanical snapshot #607 moved out of the index. Read by `node scripts/handoff-verify.mjs` — every
 line below is a claim it recomputes, and a drift means the claim is wrong, never the checker.
 
-- **dev** @ `b5fc14a` — **#552 closed** (PR #639 `405e5e7`); **#562 closed** (PR #638 `3571df1`); **#631 closed** (PR #636 `c46c202`: the suite decides its own depth; CI runs it as a nested conductor) with its companions: the live-index ledger fix **#634** (PR #635 `327cb7b`) and the **close receipt** (PR #637: `handoff-verify --close`). On top of the `guard-reach` cycle: #625 (PR #630 `0caa945`), #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
-- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ b5fc14a`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
+- **dev** @ `ab0397b` — **#552 closed** (PR #639 `405e5e7`); **#562 closed** (PR #638 `3571df1`); **#631 closed** (PR #636 `c46c202`: the suite decides its own depth; CI runs it as a nested conductor) with its companions: the live-index ledger fix **#634** (PR #635 `327cb7b`) and the **close receipt** (PR #637: `handoff-verify --close`). On top of the `guard-reach` cycle: #625 (PR #630 `0caa945`), #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
+- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ ab0397b`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
 - **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#626` closed by #629 (`02f32c3`)**; **`#625` closed by #630 (`0caa945`)**; **`#632` closed by #633 (`6ba9380`)**; **`#634` closed by #635 (`327cb7b`)**; **`#631` closed by #636 (`c46c202`)**; the close receipt is PR #637 (`2385a2f`); **`#628` was closed as not planned**.
   Open: none.
-- **Suite:** 161 files / **3736** (3735 passed, 0 failed, 1 skipped) captured at `b5fc14a` — measured on
+- **Suite:** 161 files / **3736** (3735 passed, 0 failed, 1 skipped) captured at `ab0397b` — measured on
   pi 1.7.0; typecheck clean; docs guards current (**66 modules**, **29 ADRs**). Sizes: `index.ts` 382; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,533; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `background-guard.ts` 295; `lib/handoff-claims.mjs` 1,700; `handoff-verify.mjs` 581.
 
 ## Open items
 
 The maintainer reset the board on 2026-12-02: the formerly open issues were closed as not planned, not fixed.
-References to open issues in the historical notes below describe their state at the time.
+References to open issues in the historical notes below describe their state at the time. The dev-to-main merge is
+PR #640 (`d86f4ea`); release PR #641 merged v2.9.2 at `ab0397b`. Main push CI passed and the GitHub release
+is published, but npm staging failed: the publish workflow used a shallow checkout and could not find the historical
+receipt commit used by the friction test. A shallow-clone probe reproduced the failure; full history passed. The
+workflow correction is in progress; npm is still at 2.9.1, and tag v2.9.2 must not be moved.
 
 - **Cycle `proof-and-resume` — #562 amendment approved:** acting on the maintainer's verified 2026-11-30 13:57 reply,
   “Changes approved”; the original spec was approved in the verified 13:42 reply and remains unchanged at `c302761`.
