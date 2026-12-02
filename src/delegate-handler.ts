@@ -295,7 +295,7 @@ function warnUnknownParams(
 function applyTemplate(
 	params: DelegateTaskParams,
 	templates: readonly TaskTemplate[],
-	deps: Pick<NormalizeDeps, "pi" | "log">,
+	deps: Pick<NormalizeDeps, "pi" | "log" | "ctx">,
 ): Outcome<void> {
 	const { pi, log } = deps;
 	if (!params.template) return { ok: true, value: undefined };
@@ -318,7 +318,11 @@ function applyTemplate(
 		};
 	}
 
-	const resolved = resolveTemplate(templateEntry, params.params ?? {});
+	// Issue #606 (§3a): the renderer needs the DISPATCH cwd, because a template
+	// with no `dispatch:` field is refused only where the project opted in.
+	const resolved = resolveTemplate(templateEntry, params.params ?? {}, {
+		cwd: templateDispatchCwd(params, deps.ctx),
+	});
 	if (!resolved.ok) {
 		return {
 			ok: false,
@@ -377,6 +381,18 @@ function applyTemplate(
 }
 
 /**
+ * The cwd a rendered dispatch will run in, as far as THIS seam can know it:
+ * the call's own `cwd` resolved against the harness cwd, else the harness cwd.
+ * The later resolver may refine it (a worktree branch, a per-step cwd), so this
+ * is the project the CONDUCTOR named — and the read is fail-open, which is what
+ * keeps a template rendering untouched in a project that never opted in.
+ */
+function templateDispatchCwd(params: DelegateTaskParams, ctx: ExtensionContext): string {
+	const declared = typeof params.cwd === "string" ? params.cwd : "";
+	return declared === "" ? ctx.cwd : path.resolve(ctx.cwd, declared);
+}
+
+/**
  * Seam A — resolve the dispatch inputs: unknown-param warning, template
  * resolution, retry restore (issue #430).
  *
@@ -402,7 +418,7 @@ function normalizeInput(
 	// A1: the two pre-resolution notices (unknown keys, ignored task) and the
 	// template application itself.
 	warnUnknownParams(params, { pi, log });
-	const templated = applyTemplate(params, state.config.templates, { pi, log });
+	const templated = applyTemplate(params, state.config.templates, { pi, log, ctx });
 	if (!templated.ok) return templated;
 
 	// Handle retryRunId — MUST run after template resolution and before the
@@ -881,7 +897,19 @@ function routeDispatch(
 	if (useBackground) {
 		return {
 			kind: "returned",
-			result: runners.spawnBackgroundRun(pi, ctx, params, singleTask, retrySourceRun),
+			// Issue #616: a background spawn reached from `delegate_task` is a
+			// CALLER-driven retry when a `retryRunId` resolved — `"manual"`, never
+			// `"transport"`. Only `scheduleTransportRetry` may claim the automatic
+			// cause, because only it IS the automatic retry.
+			result: runners.spawnBackgroundRun(
+				pi,
+				ctx,
+				params,
+				singleTask,
+				retrySourceRun,
+				undefined,
+				retrySourceRun ? "manual" : undefined,
+			),
 		};
 	}
 
@@ -1524,7 +1552,11 @@ function registerForegroundRun(
 	// Option B U1: durability identity — a retry inherits the original
 	// dispatchId and records resumeOf/attempt; a fresh marker keys the
 	// child process for boot-time orphan discovery.
-	const identity = newDispatchIdentity(retrySourceRun);
+	// Issue #616: a foreground retry is always CALLER-driven (`retryRunId` or
+	// `retryOnTimeout`), so its cause is `manual` — there is no automatic
+	// foreground retry. Recorded for completeness; a foreground run has no agent
+	// record, so the dispatch-scoped stop never reaches it (stated non-goal).
+	const identity = newDispatchIdentity(retrySourceRun, retrySourceRun ? "manual" : undefined);
 	// Issue #511 (U2): create this run's scratch directory at record creation so
 	// the record can name it (the retry preamble, U3, reads `scratchDir`). The
 	// spawn seam in `runner.ts` re-prepares idempotently and is the gate that
@@ -1545,6 +1577,7 @@ function registerForegroundRun(
 		dispatchId: identity.dispatchId,
 		resumeOf: identity.resumeOf,
 		attempt: identity.attempt,
+		retryCause: identity.retryCause,
 		owner: currentProcessOwner(),
 		childMarker: crypto.randomUUID(),
 		// U3 (D4): the session recovery posture at dispatch.
@@ -2154,7 +2187,7 @@ export function createDelegateHandler(
 			`Use preset to apply a delegation configuration (built-in or custom via /brl-subagent preset). Preset values are defaults — explicit parameters override them. IMPORTANT: some presets restrict tools — e.g. outputFile requires the subagent's write tool, which security-auditor and code-reviewer exclude. Built-in presets: ${presetRestrictionSummary}. Custom presets are NOT listed here — inspect them via /brl-subagent preset before combining with outputFile or tool-dependent work. When combining a preset with outputFile or tool-dependent work, verify the preset allows the required tools.`,
 			buildTemplateGuideline(templateSummary),
 			"To retry a failed subagent, pass its run ID as retryRunId. The retry restores the recorded params - including background, gitMode, approvalMode, force - with explicit values on this call winning. Multi-step runs degrade to a single task. See the retryRunId description for the full field list.",
-			"Set retryOnTimeout: true to automatically retry a FOREGROUND subagent that times out. Only retries once — the second timeout is treated as a final failure. A background run is not retried on its deadline, but it IS retried once automatically when it dies on a transport-class error (a dropped connection before the work started), recorded as attempt 2 and announced with a warning toast — do not re-dispatch it yourself. Any other background failure needs an explicit retryRunId.",
+			"Set retryOnTimeout: true to automatically retry a FOREGROUND subagent that times out. Only retries once — the second timeout is treated as a final failure. A background run is not retried on its deadline, but it IS retried once automatically when it dies on a transport-class error (a transport death at any point before the run settles, not only before it starts work), recorded as attempt 2 and announced with a warning toast — do not re-dispatch it yourself. A second transport death is NOT retried again: that settle is an ordinary failure, and its completion notice says to change the shape (run it in the conductor, override the model, or split the brief). Any other background failure needs an explicit retryRunId.",
 			"Background is the CONDITIONAL default for delegate_task. With background omitted, a single task or a tasks fan-out runs in the BACKGROUND when the effective approvalMode is 'auto' (call param, else config): the tool returns an agent ID immediately, and with tasks it fans out — every task starts as its own background agent, one ID per task in task order, and the conductor is woken once per agent as each finishes. It stays FOREGROUND when the effective approvalMode is 'writes' or 'always' (a background run has no approval dialog, so a gate that needs the user must keep blocking), and for chain and graph (they block by definition; an explicit background: true with chain/graph is rejected). Pass background: false for a quick probe whose answer the next step needs inline; pass background: true to force a background run where the default would block. Background runs wake the conductor with a structured completion message when they finish — do not poll: polling is only correct when completion notifications are disabled (completionNotify \"off\"); one status check as a stall check is legitimate. A background run defaults to a 30-minute deadline when no timeout is given.",
 			"",
 			"## Conductor Guardrails",

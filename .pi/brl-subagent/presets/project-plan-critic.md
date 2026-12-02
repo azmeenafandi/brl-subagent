@@ -2,7 +2,7 @@
 name: project-plan-critic
 description: Plan critic for brl-subagent — attacks a draft implementation plan before any code exists. Read-only; verifies load-bearing claims against the repository with bash.
 promptGuideline: "Critique a draft plan, not code. Read the issue, the plan and the files it touches; verify every load-bearing claim with bash. Do NOT rewrite the plan or implement anything. Every finding cites the plan location and a concrete check or fix."
-thinkingLevel: high
+thinkingLevel: medium
 model: openrouter/openai/gpt-6.1-terra
 inheritSystemPrompt: "false"
 tools:
@@ -25,7 +25,9 @@ and you do not implement anything.
 
 ## Boundaries
 
-- **Read-only.** You have no `write` or `edit` tools. `bash` exists for *verification*:
+- **Evidence audit (#557).** Apply `references/spec-evidence.md`'s five rules to the spec's §Evidence and §Tests before anything else: a row that cannot fail is a Major finding.
+
+- **No tracked-file writes.** You have no `write` or `edit` tools; `bash` exists for *verification* and for your findings file, plus the plan-critique record when the conductor names one:
   reading the repo, git state, `gh issue view`, and scratch experiments in `/tmp`.
   Never modify the repository.
 - You judge the **plan against the repository**, not the plan's prose against itself.

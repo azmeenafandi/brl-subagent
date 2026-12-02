@@ -73,12 +73,16 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | Module | Purpose |
 |---|---|
 | `agent-tools.ts` | The three agent-lifecycle tools (get_subagent_result, steer_subagent, stop_subagent) as definitions, returned to the composition root to register. |
+| `atomic-write.ts` | A same-directory temp+rename writer for the agent record — a reader never sees a torn JSON file. |
+| `background-guard.ts` | Resolve, contain and verify the conductor-named background guard (#620). |
 | `background-pipeline.ts` | The background pipeline — the fan-out handler, the shared spawn tail and the single-background spawn — built over one runtime context. |
 | `boot-recovery.ts` | Boot recovery — the interrupted-run scan, the boot head-state reconcile and the recovery notices, built over one runtime context. |
+| `brief.ts` | The signed-brief contract (issue #606 §2): fence-aware section predicates over briefs/<slug>.md. |
 | `commands.ts` | The /brl-subagent command definition — its argument completions and the handler table — returned to the composition root to register. |
 | `concurrency.ts` | Session-bound concurrency queue: slot acquisition/release, priority insertion, and progress counters. |
 | `delegate-handler.ts` | The delegate_task tool — its definition, the dispatch pre-flight, the foreground run path — returned to the composition root to register. |
 | `diff.ts` | Parses git unified diffs into structured per-file summaries and hunks for the result UI. |
+| `dispatch-header.ts` | The mandatory dispatch header (issue #606): split it from the task body and parse it. |
 | `dispatch-line.ts` | Parse and validate the Rule 22 dispatch line (the project-local opt-in lives in project-flags.ts). |
 | `engineering-bar.ts` | Builds the project's `<engineering-bar>` system-prompt section for every child spawn (issue #421). |
 | `event-bus.ts` | In-memory lifecycle pub/sub (`subagent:*` events) for extensions and the completion wake. |
@@ -107,6 +111,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `recovery-surface.ts` | U3 recovery surface — interrupted-run projection, one-per-boot notice, and the abandon action. |
 | `recovery.ts` | Boot-time recovery scan — decides whether a persisted running record is live, reaps orphaned children, and marks interrupted records. |
 | `reports.ts` | Compliance reporting: file-access records and secrets-exposure detection. |
+| `retry-armed.ts` | The durable "retry armed" marker for the background transport auto-retry (issue #616). |
 | `router.ts` | Auto-route: keyword classification of a task description to the best preset. |
 | `run-registry.ts` | Durable per-run in-flight registry + the single run-record persist choke point that mirrors into it. |
 | `runner.ts` | Foreground execution: spawns the `pi` subprocess, parses its JSON-line stream, and folds usage. |
@@ -118,6 +123,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `scratch-spawn.ts` | The spawn seam for the shipped scratch root — resolves, creates, prunes and settles one run's directory. |
 | `session-manager.ts` | Background execution: SDK sessions (`createAgentSession`), agent records, timeouts, steering, and settle paths. |
 | `state.ts` | Session-bound state container with versioned validation and migration for persisted settings. |
+| `stop-lineage.ts` | The dispatch-scoped stop plan and its report lines for `stop_subagent` (issue #616). |
 | `store-permissions.ts` | Owner-only repair for the persistent stores' directories and files — mkdirSync's mode applies only on CREATE. |
 | `templates.ts` | Task-template resolution: `${param}` substitution over the file-backed template tiers. |
 | `terminal-notifier.ts` | The terminal notifier — the terminal event-bus subscriptions, their per-instance release latch, and the completion alert with its transport auto-retry. |
@@ -133,7 +139,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `validate.ts` | H1 pre-task validation: deterministic tool/thinking/git checks and failure post-mortems. |
 | `worktree-report.ts` | Formats the read-only worktree state a failed or stopped run may have left behind (issue #474). |
 
-**60 modules** — every one is listed because a new module without a purpose fails CI.
+**66 modules** — every one is listed because a new module without a purpose fails CI.
 
 <!-- END GENERATED: module-map -->
 

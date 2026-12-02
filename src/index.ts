@@ -42,6 +42,7 @@ import { loadBuiltinPresets, loadCustomPresets, getAllPresets, writePresetFile }
 import { cleanupTempDirs, reapActiveChildren } from "./runner";
 import { clearProgressLinger, repaintStatus, stopProgressTicker } from "./concurrency";
 import { setLogCwd } from "./logging";
+import { createGuardStartNotice } from "./background-guard";
 import { createTerminalNotifier } from "./terminal-notifier";
 
 // ---------------------------------------------------------------------------
@@ -162,6 +163,13 @@ export default function (pi: ExtensionAPI) {
 		resetRecoveryNotice,
 	} = createBootRecovery(rt);
 
+	// Issue #620 (Q14): the cheap half of "required". A project that names a
+	// background guard must hear about a guard that never loaded — the silence is
+	// what let #620 hide — but exactly once per process, and not at all when the
+	// project did not opt in. The latch is per invocation (D5), like every other
+	// once-per-boot flag here.
+	const guardStartNotice = createGuardStartNotice();
+
 	// -------------------------------------------------------------------
 	// Config change callback
 	// -------------------------------------------------------------------
@@ -239,6 +247,13 @@ export default function (pi: ExtensionAPI) {
 		// Issue #179 (D6): createLogger ran at module load with no cwd — point
 		// the shared file sink at this session's cwd now that it exists.
 		setLogCwd(ctx.cwd);
+		// Issue #620 (Q14): one warning per process when this project names a
+		// background guard that is not loaded. Silent for an absent key and for
+		// "none" — a project that did not opt in never sees our machinery.
+		{
+			const warning = guardStartNotice(ctx.cwd);
+			if (warning !== null) log.warn(warning);
+		}
 		// Load built-in presets
 		const presetsDir = pkgPath("presets");
 		state.builtinPresets = loadBuiltinPresets(presetsDir, log);
@@ -286,6 +301,17 @@ export default function (pi: ExtensionAPI) {
 		// Option B U1: reap a dead conductor's orphaned children and mark the
 		// records interrupted BEFORE anything else touches their worktrees.
 		await performBootRecovery();
+
+		// Issue #616 / review 624 (B1): reclaim the armed-retry markers a conductor
+		// left behind when it died between an arm write and the retry's spawn. No
+		// run-shaped reader enumerates `armed/` (that is what keeps an intent from
+		// rendering as a run row), so nothing else would ever notice them, and a
+		// stale marker makes every later stop of its dispatch cancel a phantom.
+		{
+			const { sweepStaleArmedRetries } = await import("./retry-armed");
+			const swept = sweepStaleArmedRetries();
+			if (swept.reclaimed > 0) log.info("Reclaimed stale armed-retry markers", swept);
+		}
 
 		// Issue #466 (ADR 0026 D2/D5): reconcile the durable head-state records —
 		// the ONE step allowed to move git at boot, and only for a record whose

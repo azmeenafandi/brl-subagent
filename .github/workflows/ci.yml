@@ -16,7 +16,13 @@ jobs:
     # A hung vitest run must not burn to GitHub's 6-hour ceiling (sdk-contract flake class).
     timeout-minutes: 15
     steps:
+      # Full history, not the default depth-1: the friction-disposition suite runs the REAL ledger
+      # offline, and a `fixed <sha>` receipt is validated with `git cat-file -e <sha>^{commit}` — in a
+      # depth-1 checkout every historical receipt reads "no such commit" (2026-11-30: the #562
+      # settle-handlers rows). The clone is ~21 MB of history and ~2 s, so depth costs more than it saves.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -37,6 +43,12 @@ jobs:
       # it. Bump the claim there with `scripts/check-readme-test-count.mjs <report> --bump`
       # (release ritual, step 5). `GITHUB_BASE_REF` is empty on `push`, hence the explicit ref arm.
       - run: npx vitest run --reporter=default --reporter=json --outputFile=vitest-report.json
+        env:
+          # Issue #631: every command a delegation runs executes inside a child harness that
+          # carries these. CI runs the suite as that nested conductor would, so an ambient
+          # dependence reddens here instead of in a subagent far from the diff.
+          BRL_SUBAGENT_DEPTH: "1"
+          BRL_SUBAGENT_CHILD_MARKER: "ci-nested-conductor"
       - name: README count — truth (every branch)
         if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main') && !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         run: node scripts/check-readme-test-count.mjs vitest-report.json
@@ -62,6 +74,12 @@ jobs:
       # project's contract) or moved to ~/.pi/agent/brl-subagent/ (a personal variant); an untracked file and
       # a tracked-but-missing file both fail, one line each, because the two fixes are different.
       - run: node scripts/check-contract-tracking.mjs
+      # The factory vocabulary (#606): `.development/VOCABULARY.md` names the concepts delegated work already
+      # uses — dispatch, spawn, run, subagent — and the one enforced synonym (`worker` → `subagent`). The data
+      # file is validated first (a duplicate concept, a bad status or an empty canonical is its own
+      # violation), then living prose is scanned; a canonical term used nowhere fails unless the row is
+      # marked `forward`.
+      - run: node scripts/check-vocabulary.mjs
       # The Jev ritual's mechanical gate (issue #366): the dispatch-line formatter's selftest, then
       # an audit of the calibration log — every row since the strict-Jev cutoff (2026-10-12) must
       # carry a queried confidence or an explicit gap marker. A bare level is a finding.
@@ -78,3 +96,7 @@ jobs:
       # (141), --stderr routing, literal argv, the 64/127 overlap — plus both incidences as
       # named cases with the pre-helper control beside the fix.
       - run: bash .pi/skills/worktree/run.sh --selftest
+      # The merge gate's own rules (#570): 72 cases, 3.3 s from /tmp with no `gh` on PATH and 3.6 s
+      # in-repo (measured at 6f27f3a). It drives its own seams, so it needs no gh and no network. The
+      # check that decides every merge was the only selftest CI did not run.
+      - run: bash .pi/skills/worktree/merge-guard.sh --selftest

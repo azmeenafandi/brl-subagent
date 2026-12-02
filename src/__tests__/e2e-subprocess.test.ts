@@ -79,6 +79,8 @@ interface StubRecord {
 	pid: number;
 	at: number;
 	task: string;
+	/** The child's own `BRL_SUBAGENT_DEPTH`, as the stub observed it (#631). */
+	depth?: string | null;
 }
 
 async function readStubLog(cwd: string = TMP_SCRIPT_DIR): Promise<StubRecord[]> {
@@ -122,7 +124,10 @@ function interval(
  * Run a delegate_task call via a subprocess that loads the extension through jiti.
  * Returns the captured stdout (JSON result), stderr, and exit code.
  */
-async function runDelegateTask(params: object): Promise<{
+async function runDelegateTask(
+	params: object,
+	extraEnv: Record<string, string> = {},
+): Promise<{
 	exitCode: number;
 	stdout: string;
 	stderr: string;
@@ -331,7 +336,7 @@ try {
 			// controlled child instead of re-running this harness.
 			// Issue #511 (U2): HOME is the harness's own, so the scratch root it
 			// resolves and creates stays in the throwaway tree.
-			env: { ...process.env, BRL_PI_BIN: PI_BIN, HOME: harnessHome },
+			env: { ...process.env, BRL_PI_BIN: PI_BIN, HOME: harnessHome, ...extraEnv },
 		});
 		return {
 			exitCode: 0,
@@ -398,20 +403,44 @@ describe("Tier 2: Subprocess integration tests", () => {
 		await env.tearDown();
 	});
 
+	// Issue #606: every real dispatch here opens with the header block. The temp
+	// cwds carry no manifest, so no check runs — but a dispatch written without
+	// one is the shape that would break the day the tree opts in, and these are
+	// the suite's only REAL subprocess dispatches.
 	it("operates on the isolated temp store, not the checkout's .pi", async () => {
 		if (!canRun) return;
-		const result = await runDelegateTask({ task: "registry isolation" });
+		const result = await runDelegateTask({ task: "dispatch: probe\nregistry isolation" });
 		expect(result.exitCode).toBe(0);
 		// The foreground run registers (creating the dir) and clears at settle —
 		// the directory under the HARNESS cwd proves the temp store was used.
 		expect(existsSync(join(env.testCwd, ".pi", "run-registry"))).toBe(true);
 	});
 
+	it("exports depth + 1 to the really-spawned child — the control channel is deliberate, not ambient (#631)", async () => {
+		if (!canRun) return;
+		// The harness process is a conductor at depth 1, which is exactly what a
+		// delegation makes it. The extension computes childDepth = currentDepth + 1 = 2
+		// and must EXPORT that to the child it really spawns. Nothing else pins the
+		// override: the S6 seam pins the computed value, and the ambient-depth leak this
+		// issue removes was the only accident that noticed it (delete the runner's
+		// `envOverrides[DEPTH_ENV_KEY]` line and this row must fail).
+		const result = await runDelegateTask(
+			{ task: "dispatch: probe\ncontrol-channel depth" },
+			{ BRL_SUBAGENT_DEPTH: "1" },
+		);
+		expect(result.exitCode).toBe(0);
+
+		const records = await readStubLog();
+		const started = records.find((record) => record.event === "start");
+		expect(started, `no stub invocation; log: ${JSON.stringify(records)}`).toBeDefined();
+		expect(started?.depth).toBe("2");
+	});
+
 	it("chain mode executes sequentially", async () => {
 		if (!canRun) return; // Skip if prerequisites missing
 
 		const result = await runDelegateTask({
-			chain: [{ task: "Say hello" }, { task: "Say goodbye" }],
+			chain: [{ task: "dispatch: probe\nSay hello" }, { task: "dispatch: probe\nSay goodbye" }],
 		});
 
 		// The subprocess should exit cleanly (exit 0 from our script)
@@ -458,8 +487,8 @@ describe("Tier 2: Subprocess integration tests", () => {
 		// risk — a scheduler stall would have to exceed ~120ms.
 		const result = await runDelegateTask({
 			tasks: [
-				{ task: "Say hello [delay=700]" },
-				{ task: "Say goodbye [delay=120]" },
+				{ task: "dispatch: probe\nSay hello [delay=700]" },
+				{ task: "dispatch: probe\nSay goodbye [delay=120]" },
 			],
 		});
 
@@ -501,7 +530,7 @@ describe("Tier 2: Subprocess integration tests", () => {
 		const tempRepo = await createTempGitRepo("brl-e2e-git-");
 		try {
 			const result = await runDelegateTask({
-				task: "Say hello",
+				task: "dispatch: probe\nSay hello",
 				gitMode: "branch",
 				cwd: tempRepo,
 			});
@@ -549,7 +578,7 @@ describe("Tier 2: Subprocess integration tests", () => {
 		// supported toolOptions, and an outputFile (which REQUIRES write) is
 		// requested. This is a hard, pre-spawn validation conflict.
 		const result = await runDelegateTask({
-			task: "Write 'hello' to /tmp/test-e2e.txt",
+			task: "dispatch: probe\nWrite 'hello' to /tmp/test-e2e.txt",
 			outputFile: "e2e-write-restricted-report.md",
 			excludeTools: ["write", "edit"],
 		});
@@ -608,8 +637,8 @@ describe("Tier 2: Subprocess integration tests", () => {
 
 		const result = await runDelegateTask({
 			graph: [
-				{ id: "a", task: "Say hello", dependsOn: [] },
-				{ id: "b", task: "Say goodbye", dependsOn: ["a"] },
+				{ id: "a", task: "dispatch: probe\nSay hello", dependsOn: [] },
+				{ id: "b", task: "dispatch: probe\nSay goodbye", dependsOn: ["a"] },
 			],
 		});
 

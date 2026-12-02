@@ -83,12 +83,16 @@ disagreement with the plan means re-read the plan, not obey the model.
 ## The line — format it with the helper, never by hand
 
 The classifier's **raw response** is the input to `.pi/skills/worktree/jev-check.mjs --classifier`,
-which derives and prints the exact dispatch line (and refuses a level without a confidence):
+which derives and prints the exact dispatch line (and refuses a level without a confidence). Pass the
+**whole codemode response object** — `api`, `model`, a numeric `timestamp` and a non-zero `usage` are
+the envelope the writer checks, so a bare `{"answers":…}` payload is refused as broken input (exit 2,
+no row). That check is a **tripwire against a forgotten call, not authentication**: a typed payload
+satisfying the four rules passes, and the provenance row carries no marker saying which it was (#589):
 
 ```bash
 $ node .pi/skills/worktree/jev-check.mjs --classifier \
-    '{"answers":{"level":{"choice":"medium","confidence":0.84},"risk":{"choice":"C2"},"worktree":{"probability":0.9}}}'
-jev: medium (0.84) · C2 · worktree y          # paste this into the spec and the dispatch
+    '{"api":"typesafe-system-one","model":"~typesafe/jev-latest","timestamp":1795341994293,"usage":{"input":820,"output":117,"totalTokens":937},"answers":{"level":{"choice":"medium","confidence":0.74},"risk":{"choice":"C2"},"worktree":{"probability":0.72}}}'
+jev: medium (0.74) · C2 · worktree y          # paste this into the spec and the dispatch
 ```
 
 ### The `worktree` field is a process fact — state it (issue #456)
@@ -171,8 +175,9 @@ jev-check: provenance row appended to .pi/jev-lines.log (label "impl-468", model
   and the dispatch proceeds. It is a measurement.
 - **The columns are keyed and optional** after the line: `stated:worktree`, `model:<id>`,
   `level-model:<level> (<conf>)` — any subset, any order, each at most once. The matched line never
-  changes, so `--require-provenance` keeps comparing exactly, and 3-, 4-, 5- and 6-column rows
-  coexist in one log.
+  changes, so `--require-provenance` keeps comparing the rendered canonical line exactly against the
+  stored row — not every character of the dispatch text (see "Canonical provenance text" below) —
+  and 3-, 4-, 5- and 6-column rows coexist in one log.
 
 ## Settle and calibrate — does the level survive contact with an outcome?
 
@@ -183,13 +188,25 @@ sidecar closes that gap without touching the matched row:
 ```bash
 $ node .pi/skills/worktree/jev-check.mjs --settle impl-468 --kind impl --outcome done \
     --verdict approve-with-nits --nits 2 --model-ran deepseek/deepseek-flash
+$ node .pi/skills/worktree/jev-check.mjs --settle impl-616 --kind impl --outcome done \
+    --verdict approve --attempt 2 --cause transport
 $ node .pi/skills/worktree/jev-check.mjs --calibrate
 ```
 
 - **`.pi/jev-outcomes.log`** — header `# jev-outcomes — cutoff <full ISO instant>`, then
-  `ts\tlabel\tkind\toutcome\tverdict|null\tnits|null\tmodel-ran|null`. Keyed by the dispatch label:
+  `ts\tlabel\tkind\toutcome\tverdict|null\tnits|null\tmodel-ran|null` followed by the **optional
+  keyed columns** `attempt:<n>` and `cause:<transport|manual>` (#616). Keyed by the dispatch label:
   one line per settle, appended, never rewritten. `--kind` is required because a review is a
   different question — a `changes-requested` review is a **good** review, not a level failure.
+- **`--attempt`/`--cause` say which agent did the work** (#616). An automatic transport retry
+  inherits its label and never passes through `delegate_task`, so one label can cover two agents and
+  the single settle row could not say which one finished: `review-612` settled as `stopped … ran
+  deepseek/deepseek-flash` while its retry did the work. `--attempt N` is the Nth spawn of that
+  dispatch (an integer ≥ 1, plain digits — `2.0`, `2 `, `0x2`, `+2` and `1e+21` are refused, never
+  coerced); `--cause` is exactly `transport` or `manual`, case-sensitive. Both are **optional**: the
+  settle KEY is unchanged (still one row per dispatch, a second settle is still refused), and a row
+  written with neither is byte-identical to one written before they existed. A malformed value is
+  exit 1 and writes nothing; either flag **without** `--settle` is refused as a misuse.
 - **`unknown` is a gap, not a value.** A dead agent settles `unknown`; nothing is inferred.
 - **`--model-ran` is a manual correction** for a transport retry or a fallback, on the settle row so
   the provenance row's exact text is untouched. It is not runtime detection, and it is not claimed
@@ -258,6 +275,44 @@ so CI cannot see it; `merge-guard.sh` runs `--log` as its check (e) at the merge
 conductor's own dispatch is in that log — the first dispatch after the cutoff is judged by the
 same gate as everyone else's.
 
+### Canonical provenance text — parsed-field rendering and exact row matching
+
+Two questions are asked about one canonical line, and they are not the same question. Misreading one
+as the other is how a correct refusal gets filed as a parser bug (friction class
+`jev-parenthetical-rejected`, #562).
+
+- **`--log --require-provenance` parses fields and re-renders, then looks up.** The audit finds the
+  `jev:` line inside the task payload, parses its four fields, and prints the canonical line through
+  the same formatter `--classifier` uses; the provenance lookup is that **rendered** line, never a
+  byte range of the dispatch text. A dispatch confidence `0.70` therefore looks up `0.7` and is a
+  miss against a row holding the literal `0.70`. `0.70` here is a hand-crafted, noncanonical fixture:
+  the formatter rounds to at most two decimals and strips trailing zeros (`0.70` → `0.7`; introduced
+  in #371, consolidated by #596), so nothing about this is a precision defect, and nothing here
+  changes that formatter.
+- **`--match-row <label> <line>` compares exactly.** It shares no tolerance with the parser: no
+  render, no trim. It answers whether a row carries this label and this line as bytes — exit 0 yes,
+  1 no, 2 when the ledger cannot be read (a broken ledger is never "no match"). The same text can
+  pass one question and fail the other.
+- **A parenthetical inside the confidence is not the numeric grammar.**
+  `jev: medium (0.70 — re-run) · C2 · worktree y` carries no `(<0.xx>)` field, so `--log` reports it
+  as a bare level and exits 1. The explanation goes on its own line, not inside the number.
+- **A parenthetical appended after a complete line is parsed.** `DISPATCH_LINE_PATTERN` is not
+  anchored at the end, so `jev: medium (0.7) · C2 · worktree y (re-run)` parses, re-renders to the
+  canonical prefix, and **passes** the audit when the row exists. The dispatch parser does not reject
+  every trailing parenthetical; `--match-row` rejects that text, because no row carries it.
+- **Keep the emitted line byte-identical.** It is what the provenance row stores and what the merge
+  gate matches. Say why on a separate line; never decorate the line.
+
+Measured on a disposable fixture — a scratch `.pi/jev-lines.log` and a scratch log, never the live
+ledger — holding one unrelated valid provenance row so a miss cannot arrive as a structural exit 2:
+a canonical dispatch is **exit 1** `no classifier provenance for "jev: medium (0.7) · C2 · worktree
+y"`; adding the matching row makes it **0**; the trailing-parenthetical dispatch stays **0**; the
+inside-confidence one is **1**; a literal `0.70` row against a `0.70` dispatch is **1, with the
+diagnostic naming the rendered `0.7` lookup**, and the `0.7` row is **0**. `--match-row` answers
+**0 / 1 / 2** for the exact row, the appended text, and a missing or malformed ledger. An
+always-match mutant of `matchRow` turns the appended-text case into 0 — that is the falsifier this
+note is bought with.
+
 ## Input template — hazard-shaped, blind
 
 Jev's output is only as good as the task text. The fix is a *uniform* description carrying the
@@ -310,6 +365,11 @@ calibrate" above). The table below stays the human narrative, and `--ledger` aud
 
 ## The rules (Rule 22)
 
+- **Model routing is fixed by the maintainer (2026-11-28).** Implementation **and probe/recon** dispatches run on
+  `deepseek/deepseek-flash`; critique/design dispatches on `openrouter/openai/gpt-6.1-terra` (expensive — it is for
+  judgement work, not lookups); reviews on `openrouter/meta/muse-ember`. Pass `model` explicitly on every dispatch —
+  an omitted `model` falls to the configured default and silently leaves the routing. Subagents run in the
+  **background** whenever possible (foreground only when the next step needs the result inline).
 - **Advisory only.** The conductor decides; the maintainer's spec approval is the gate.
 - **The level is an OBSERVATION (2026-11-08, #468).** Record the line in the spec and the dispatch —
   format it with `.pi/skills/worktree/jev-check.mjs --classifier '<raw answers>'` (a bare level is a
@@ -329,9 +389,11 @@ calibrate" above). The table below stays the human narrative, and `--ledger` aud
 - **The model and the outcome are recorded** (#468): `--model <provider>/<id>` adds a `model:`
   column to the provenance row; `--classifier-model-aware '<raw answers>'` adds the second arm's
   `level-model:<level> (<conf>)`; `--settle <label> --kind impl|review|probe --outcome
-  done|failed|stopped|unknown [--verdict …] [--nits N] [--model-ran <id>]` appends what happened to
-  `.pi/jev-outcomes.log`, keyed by label. `--calibrate` joins the two and prints both arms'
-  agreement — counts only below 20 eligible implementation rows, and never a winner.
+  done|failed|stopped|unknown [--verdict …] [--nits N] [--model-ran <id>] [--attempt N] [--cause
+  transport|manual]` appends what happened to `.pi/jev-outcomes.log`, keyed by label — the last two
+  as optional keyed columns naming which attempt did the work and why there was more than one
+  (#616). `--calibrate` joins the two and prints both arms' agreement — counts only below 20
+  eligible implementation rows, and never a winner.
 - **Input + log:** build `state.task` from the input template; when the dispatch closes,
   record the outcome line in `.development/investigations/jev-calibration-log.md` and settle it.
 - **Unavailable is recorded, not silent:** if `codemode` or the model is missing, write

@@ -26,6 +26,8 @@ never re-type their logic by hand. Full design:
 - [`references/jev-advisory.md`](references/jev-advisory.md) — Rule 22: pre-dispatch thinking-level calibration via the Jev classifier (advisory; snippet included).
 - [`references/friction-log-ritual.md`](references/friction-log-ritual.md) — the friction log ritual.
 - [`references/sprint-end-ritual.md`](references/sprint-end-ritual.md) — the cycle-end ritual: Rule 11 recurrence escalation + trust metrics + the bounded environment sweep.
+- [`references/autonomous-run.md`](references/autonomous-run.md) — the autonomous-run contract: grant shapes, decision rights, the freeze ritual, delegation, reporting.
+- [`references/spec-evidence.md`](references/spec-evidence.md) — the five rules that make a spec's evidence able to fail (the #557 class), and the falsifier that proves it.
 
 ## Team Agreement (invariants)
 
@@ -97,8 +99,14 @@ never re-type their logic by hand. Full design:
 11. **Recurrence escalation (Rule 11).** At cycle end, count friction classes.
     Any class with ≥2 occurrences AND not resolved → P0 for the next cycle,
     with a fix direction (`fix: mechanical | judgement`, default mechanical —
-    build the check, not the prose). The count is the truth; a "mitigated"
-    label is a hypothesis — recurrence evidence overrides it.
+    build the check, not the prose). At cycle close the count is recorded, not
+    remembered: every class — and every friction row in the cycle's window —
+    gets exactly one disposition in `.development/FRICTION_DISPOSITIONS.md`
+    (`P0 #N` / `fixed <sha>` / `folded into #N` / `accepted → <file>::<section>` /
+    `stale`), rendered by `scripts/friction-disposition.mjs`. The cycle is not
+    closed until `node scripts/friction-disposition.mjs --check --cycle <name>`
+    exits 0. `accepted` names a file and a section; an intention is not a
+    disposition.
 12. **Environment before theory (Rule 12).** When something breaks, check the
     environment FIRST (installed SDK version vs lockfile, extension sync, reload
     currency, the session log / run entries audit trail), THEN theorize about
@@ -142,18 +150,36 @@ never re-type their logic by hand. Full design:
       query <terms>`, `codegraph affected <file>`; refresh with
       `codegraph-refresh.sh` at every merge (lifecycle step 7);
       `codegraph-check.py --repo-root <path>` for freshness. CLI-only,
-      conductor-side, watcher off, never a hook (#230).
+      conductor-side, watcher off, never a hook (#230). The model can also read
+      the graph directly: a machine-local MCP server (`.pi/mcp.json`, gitignored)
+      exposes the single `codegraph_explore` tool (`serve --mcp --no-watch`,
+      `DO_NOT_TRACK=1`) — a reading convenience only; anything a spec or test
+      pins still comes from `recon.sh`.
     - **Enforced for refactor PRs** via the review brief's `Structural closure`
       (`review-dispatch.md`): moved/renamed/deleted exports carry `recon.sh` callers +
       impact, reconciled against the PR diff.
     - **Interactive recon — the commands that are not artifacts.**
       `codegraph explore <area>` for a first pass over an unfamiliar area
       (blast radius + verbatim source in one call — cap the output);
+      For a **named** symbol prefer the question form
+      `codegraph explore "who calls <symbol>?"` — 1.6.4 answers with the
+      definition and every use site in ~40 lines instead of an area query's
+      hundreds. When an answer carries `⚠ <file> changed on disk after it was
+      last indexed`, run `codegraph sync` before pinning those line numbers.
       `codegraph node <symbol>` for source + the caller/callee trail in one
       call; `codegraph callees <symbol>` for what a function does downstream
       (`callers`/`impact` only see who calls it); `codegraph context <task>` to
       build a task map. These are for reading; anything `recon.sh` prints, or a
       test pins, still uses the `-j` commands.
+      **Two CLI traps.** `codegraph upgrade` classifies any install under
+      `/node_modules/` as npm and shells out to `npm install -g` — here npm's prefix
+      is root-owned (EACCES), and a writable one would leave a second owner beside
+      the pnpm shim; the bump is `pnpm add -g @colbymchenry/codegraph@<v>`, and
+      `upgrade` is never run. And `codegraph node --file <path>` answers "No indexed
+      file matches" for a file that *is* indexed, when the path is written against
+      the wrong root (a `scripts/__tests__/…` file asked for as
+      `src/__tests__/…`): resolve it by basename first (`codegraph files --tests`),
+      not by path.
       **Selection:** area/first pass → `explore` (or `recon.sh --explore "<area>"`
       for the freshness gate + a cap); one symbol → `node`; upstream →
       `callers`/`impact`; downstream → `callees`; test set → `affected <changed
@@ -196,7 +222,11 @@ never re-type their logic by hand. Full design:
     survive a reboot, and a resume is exactly the case where the machine may
     have gone down. The bank is what a drop leaves behind: the
     transport auto-retry's resume block points the replayed run at it, so a
-    reconnect re-reads instead of redoing. Implementation briefs also restate
+    reconnect re-reads instead of redoing. A second transport death is NOT
+    retried again — that completion notice carries the change-shape rule
+    (`references/autonomous-run.md`), and the settle row records `attempt` and
+    `resumeOf`, so the lineage is in the log rather than inferred from spawn
+    adjacency. Implementation briefs also restate
     **commit-per-step**: commit + push each green step, so the retry's
     `git log` is the progress report (the 2026-10-06 `connection-drop-grind`
     lesson — eight dead runs, ~3 minutes lost).
@@ -333,16 +363,23 @@ never re-type their logic by hand. Full design:
     carries the exact form and the command that prints it), for foreground and background
     alike. `jev: unavailable` is an accepted form; the stated escape is
     `noJev: "<reason>"`, which proceeds and surfaces the reason as a warning. Print every
-    line from the classifier's **raw response**: `--classifier '<raw answers>' --label <name>`
-    (a hand-built `--line '<json>' --label` is refused without `--legacy-line`, which acknowledges a
-    conductor-assigned line), so the provenance log records that a CLASSIFIER produced it — `--log --require-provenance` (run by `merge-guard.sh`) fails a
+    line from the classifier's **raw response**, and pass the **whole codemode response object**:
+    `--classifier '<response>' --label <name>` (a hand-built `--line '<json>' --label` is refused
+    without `--legacy-line`, which acknowledges a conductor-assigned line), so the provenance log
+    records that a CLASSIFIER produced it. The writer refuses a payload without `api`, `model`, a
+    numeric `timestamp` and a non-zero `usage` (`totalTokens`, or the `input`/`output` pair), so the
+    four-field `{level, conf, risk, worktree}` summary is broken input (exit 2) — a **tripwire against
+    a forgotten call, not authentication**: a typed payload satisfying the four rules passes, and no
+    row records which of the two it was. `--log --require-provenance` (run by `merge-guard.sh`) fails a
     line nobody printed, because the format check alone passes an invented confidence
     (2026-10-31: `medium (0.70)` dispatched, the classifier had said `high (0.32)`).
     **Record the model and what happened** (#468): `--model <provider>/<id>` adds a `model:` column,
     `--classifier-model-aware '<raw answers>'` adds the second arm's `level-model:` answer (it needs
     `--model`; it never prints a second line and never blocks a dispatch), and `--settle <label>
-    --kind impl|review|probe --outcome done|failed|stopped|unknown [--verdict …] [--nits N]` appends
-    the outcome to `.pi/jev-outcomes.log`. `--calibrate` then compares both arms against the
+    --kind impl|review|probe --outcome done|failed|stopped|unknown [--verdict …] [--nits N] [--attempt
+    N] [--cause transport|manual]` appends the outcome to `.pi/jev-outcomes.log` — the last two as
+    optional keyed columns saying which attempt did the work when a transport retry inherited the
+    label (#616). `--calibrate` then compares both arms against the
     dispatched level — and prints **counts only** below 20 eligible implementation rows.
     Snippet + the 2026-10-10 backtest (98 dispatches,
     $0.0034: it flags over-leveling, raises reviews — `review-test-hygiene-r2`, which
@@ -359,6 +396,81 @@ never re-type their logic by hand. Full design:
     and fails every `Background agent spawned` task dated on/after 2026-10-28 whose payload has
     no valid line — the ledger cannot see a skip because its rows are written afterwards. It is
     conductor/merge-time only (the log is local, not CI-visible) and `merge-guard.sh` runs it.
+
+23. **The dispatch header (Rule 23 — no code from an unagreed plan).** A project that opts into
+    `{"brl-subagent": {"processChecks": true}}` makes every dispatch open with a block. The block is
+    **the first content** — the first non-blank line of the task — and it is three lines at most:
+
+    ```
+    dispatch: impl | review | probe | docs
+    brief: <slug>             (required when dispatch: impl)
+    brief: none — <reason>    (the stated escape; reason non-empty)
+    ```
+
+    - **One token per line.** `dispatch: impl   # note` is refused: an ambiguous declaration is not a
+      declaration. The rejections quote the three lines verbatim, so you never have to guess.
+    - **The block is first.** A title, a preamble or a quoted example above it ends the block, and a
+      task whose block is not first is refused naming that rule. Blank lines before it are fine.
+    - **The Jev line may still appear anywhere.** Rule 22's parser scans every line and takes the
+      first valid one, so `jev:` inside the block and `jev:` at the bottom both work — existing
+      dispatches keep passing, and the block does not have to hold it.
+    - **`impl` needs a brief, or a stated escape.** `brief: <slug>` names `briefs/<slug>.md` in the
+      dispatch cwd's tree; it must exist there and satisfy the brief contract below (`commit the brief
+      before cutting the worktree` is the fix when it does not — a stale base does not carry it).
+      `brief: none — <reason>` proceeds and **surfaces the reason as a warning**, so an escape is
+      recorded, never silent.
+    - **The header is never a routing input.** Auto-route classifies the BODY only (§3b of #606):
+      `dispatch: review` cannot select `code-reviewer` for a body that says "write tests".
+    - **Templates carry it in frontmatter.** `dispatch:` in a template's frontmatter is validated as
+      an enum (`impl | review | probe | docs`) and prepended at render; a template with no field is
+      refused only where the project opted in, and an `impl` template requires the caller's
+      `brief` param.
+
+    A rule an author cannot find is a rule that will be omitted, so the brief-writing half ships here
+    too.
+
+    ### Writing a brief
+
+    Path: `briefs/<slug>.md` in the repository (tracked, so it materialises in every worktree).
+    Slug: `^[a-z0-9][a-z0-9-]{0,63}$` — lowercase, single path component, no dots, no separators; the
+    token `none` is reserved for the escape. Four parts are required of an author; the gate enforces
+    three of them (#606 §2 lists three predicates — `## Facts` is the fourth part of the contract, and
+    provenance is a judgement a reviewer audits, not a regex), and a brief failing an enforced one is
+    refused before the dispatch spawns:
+
+    1. **`## Want`** — at least one line of the human's own words outside fences. The `confirmed:`
+       marker does not count as content, and neither does a fenced block (a fence is not body text).
+    2. **`## Facts`** — what the conductor looked up, each with its source (a subagent's report, a
+       `codegraph_explore` answer, a file path + line). Facts are never the human's job.
+    3. **`## Settled decisions`** — a table with a non-blank **decision** cell and a non-blank
+       **answer** cell per row. When nothing needed settling, write the zero-decision form
+       `none — <why>` instead; an empty row, or `none —` with no reason, is refused.
+    4. **`confirmed: <YYYY-MM-DD> by <name>`** — the last non-blank line, with no `<…>` placeholder
+       left in it. This is a **record, not authentication**: the gate checks that a brief claims to be
+       confirmed, not that the human typed it. Treat it as evidence to audit.
+
+    ```markdown
+    ## Want
+
+    Make the factory's front door enforceable: no code from an unagreed plan.
+
+    ## Facts
+
+    - `src/validate.ts:409` is the one pre-spawn seam (`codegraph_explore`, 2026-11-28).
+    - The Jev line parser scans every line, so a later `jev:` still satisfies Rule 22.
+
+    ## Settled decisions
+
+    | Decision | Answer | Rationale |
+    | --- | --- | --- |
+    | Gate scope | the code-writing dispatch only | review/probe/docs need no brief |
+    | Escape | `brief: none — <reason>`, warned | a silent pass is what we are removing |
+
+    confirmed: 2026-11-28 by azmeen
+    ```
+
+    The interview that produces the brief is `.pi/skills/grill/SKILL.md` — the frontier, one round at
+    a time, and the confirmation that ends it.
 
 ## Conductor decision rules
 
@@ -404,6 +516,13 @@ ships as product documentation — see `CONTRIBUTING.md`).
                 tree it was written for, not necessarily HEAD (`Verified:`).
                 Stale? reconcile before starting work. Contract:
                 `.pi/skills/handoff/references/handoff.md`.
+                RESUMING AFTER A DROP? Run `node scripts/loop-state.mjs`: it
+                prints the six durable observations (dev tip + cockpit status,
+                open PRs, every worktree, the ledger tail, bank/review
+                artifacts on BOTH sides of the last handoff commit, and the
+                declared `In flight:`/`Next action:` as UNVERIFIED prose).
+                Exit 2 means a source could not be read — not that the tree is
+                wrong; reconcile the prose against the facts before resuming.
 1. PRE-FLIGHT   check-repo.sh                 (cockpit checkout; stop on failure)
 2. CREATE       git worktree add <path> <branch>
 3. PREP         worktree-prep.sh <path> [--force-isolated if bump]  (symlink/install + smoke test)
@@ -416,8 +535,9 @@ ships as product documentation — see `CONTRIBUTING.md`).
                 PR's CURRENT head sha is in the record or a `conductor-verified:` line
                 says how the post-verdict commit was verified, (e) `jev-check --log` is
                 green, (f) the record carries a `jev-recheck:` line (the classifier's
-                answer on the DISPATCH text, run at review time) with a `recheck-<pr>`
-                provenance row, and a `Risk class:` no weaker than the recheck, and
+                answer on the DISPATCH text, run at review time; the writer RESOLVES it
+                from the ledger's newest `recheck-<pr>` row — #596) with that provenance
+                row, and a `Risk class:` no weaker than the recheck, and
                 (g) the PR BODY's `pr-evidence` block recomputes
                 (`pr-evidence --check --pr <n>`) — skipped as `(g) not applicable` for a
                 body with no block and no count. Any
@@ -448,6 +568,11 @@ ships as product documentation — see `CONTRIBUTING.md`).
                 tagged commit), not after every merge.
 ```
 
+The `In flight:` line is the one STATE field with a transition rule: set it when a unit
+starts, update it at each impl → review → gate → merge transition, and clear it
+(`nothing`) at close. It stays a DECLARATION, never a fact — `loop-state` prints it
+beside the worktree/PR facts and labels it unverified prose.
+
 ## Dispatch presets (never guess)
 
 Implementation dispatches use the repo-local **`project-implementer`** preset — it carries the SOLID/DRY
@@ -477,9 +602,13 @@ no ritual without a classification:
 Reversibility is the tiebreaker when the class is ambiguous; new evidence found
 during review can reclassify. If unsure, default UP. **Before dispatching the
 review, re-run the classifier on the dispatch text** (codemode, blind) and print
-it with `jev-check --classifier '<raw answers>' --label recheck-<pr>`; the record
-carries that line plus `Risk class: <Cx>`, and merge check (f) refuses a record
-whose declared tier is weaker than the recheck. The dispatch-time line is a
+it with `jev-check --classifier '<raw answers>' --label recheck-<pr>`. The record
+tool then RESOLVES that row (#596): `--recheck` is gone, and the write takes
+`--log <absolute ledger>` (or `JEV_PROVENANCE`; a relative `--log` and a missing
+ledger are both exit 2). The record carries the resolved line plus
+`Risk class: <Cx>`, and merge check (f) refuses a record whose declared tier is
+weaker than the recheck — and the writer refuses a same-head rewrite to a
+different resolved line (exit 1, `line-mismatch`). The dispatch-time line is a
 prediction; the recheck is the merge-time fact. Brief content, dispatch
 mechanics, verdict format: `references/review-dispatch.md`.
 
@@ -488,7 +617,7 @@ mechanics, verdict format: `references/review-dispatch.md`.
 - **`check-test-budget.mjs <report> | --flow [--base <ref>] --head <sha> | --declaration`** — the
   test-size policy (v2). The stock ratio is **reported, not enforced**: `src` against a 2.0
   reference with a 1.95 warning band, `scripts` against 1.0 — crossing a reference prints a
-  warning and exits 0 (the wall ceiling, 60 s global, is still a finding). What gates is the
+  warning and exits 0 (the wall ceiling, 90 s global, is still a finding). What gates is the
   per-PR **flow**: `--flow` measures NET test:source lines from
   `git diff --no-renames --numstat <base>...<head>` (git only; the head need not be checked out)
   and allows `120 + 2 × max(Δsource, 0)` test lines **per surface** — exit 0 within, 1 over,
@@ -499,7 +628,9 @@ mechanics, verdict format: `references/review-dispatch.md`.
   `Test budget: <reason>` in its body, judged by `--declaration` (outside fences, blockquotes and
   the pr-evidence block). The other hard check is the **floor**, on both surfaces: every non-test
   source module must be **reachable** from a `*.test.ts` through runtime import edges — a comment,
-  a string, `import type … from` and `export … from` are not edges. CI runs the report half;
+  a string, `import type … from` and `export … from` are not edges. A third surface, **`skills`**
+  (`.pi/skills/worktree/**/*.{sh,py,mjs}`), is **flow-gated only**: no reference ratio and no floor,
+  because no measurement says how many test lines a shell script deserves. CI runs the report half;
   `merge-guard.sh` (g) runs `--flow` from this repository's own copy (never the PR tree's).
 - **`run.sh [--filter '<trusted shell>'] [--stderr] [--require-filter|--allow-filter-failure]
   [--quiet] -- <command> [args...]`** — wrap EVERY command whose exit status you are about to
@@ -511,7 +642,7 @@ mechanics, verdict format: `references/review-dispatch.md`.
 
   ```bash
   bash .pi/skills/worktree/run.sh --filter 'tail -2' --stderr -- \
-    bash .pi/skills/worktree/merge-guard.sh --check-record ~/.cache/brl-subagent/review-<n>/REVIEW_<n>.md   # exit 1 = rejected
+    bash .pi/skills/worktree/merge-guard.sh --check-record ~/.cache/brl-subagent/review-<n>/REVIEW_<n>.md   # exit 1 = rejected; add --pr <n> --provenance <ledger> to bind the recheck row
   bash .pi/skills/worktree/run.sh --filter 'tail -1' -- node scripts/handoff-verify.mjs  # 1 = drift
   bash .pi/skills/worktree/run.sh --quiet --require-filter --filter 'grep -q "^record:"' -- \
     node scripts/review-record.mjs --verify ~/.cache/brl-subagent/review-<n>/REVIEW_<n>.md   # the filter IS the check
@@ -537,6 +668,9 @@ mechanics, verdict format: `references/review-dispatch.md`.
 - **`check-repo.sh`** — before ANY worktree creation. If it fails, fix the
   cockpit checkout first (`npm ci` once, only while no worktree is linked; or
   `git pull --rebase`). Never create a worktree on a broken source of truth.
+  It also runs an **advisory** `codegraph cycles` (1.6.3+; exit 1 = groups
+  found): type-only `import type` edges are erased at runtime, so a group is
+  not a failure — read the files before treating it as a runtime cycle.
 - **`worktree-prep.sh <path> [--include-dev-docs] [--force-isolated]`** —
   immediately after `git worktree add`: provisions node_modules (symlink when
   lockfiles match, isolated `npm ci` otherwise) and smoke-tests vitest, running
@@ -554,11 +688,12 @@ mechanics, verdict format: `references/review-dispatch.md`.
   into `dev` (lifecycle step 7): runs `codegraph sync` (or `--full` for a
   rebuild) in the cockpit, then `codegraph-check.py`. CodeGraph is the sole
   structural index (ADR 0016); refreshed by this explicit step, never by a hook
-  (#230). Needs the pinned CLI (`pnpm add -g @colbymchenry/codegraph@1.6.2` —
+  (#230). Needs the pinned CLI (`pnpm add -g @colbymchenry/codegraph@1.6.4` —
   npm's global prefix needs root here; `CODEGRAPH_BIN` overrides the path);
   run `codegraph telemetry off` once (the script also sets `DO_NOT_TRACK=1`).
   Refuses cleanly when the project has no `.codegraph/` yet (init instructions).
-  **Version policy:** pinned at **1.6.2**. Awareness: `codegraph upgrade
+  **Version policy:** pinned at **1.6.4** (bumped 2026-11-21 from 1.6.2 —
+  full rebuild 3.9 s, 7 095 nodes / 26 041 edges, guard green). Awareness: `codegraph upgrade
   --check`. Deliberate bump: `pnpm add -g
   @colbymchenry/codegraph@<v>` → full `codegraph index` → this refresh green →
   update the version here. Never `codegraph upgrade` while pnpm-managed (one
@@ -583,10 +718,15 @@ mechanics, verdict format: `references/review-dispatch.md`.
   dispatch events is exit 2. `--log` is conductor/merge-time (the log is local and
   gitignored, so it is NOT CI-visible; `--since` re-audits legacy dispatches).
   `--classifier ... --label <name>` appends the printed line to the gitignored provenance log
-  (`.pi/jev-lines.log`); `--line` never appends (refused without `--legacy-line`, no-write with
+  (`.pi/jev-lines.log`) — and the review writer reads that log's newest `recheck-<pr>` row back
+  to author the record's `jev-recheck:` line (#596: `--log <absolute path>` or `JEV_PROVENANCE`,
+  never a discovery); `--line` never appends (refused without `--legacy-line`, no-write with
   it), and `--log --require-provenance` additionally fails a dispatch
   line with no such row — fail-closed (exit 2) when the log is missing or empty. That is
-  the check the format cannot make: a hand-typed confidence passes the shape.
+  the check the format cannot make: a hand-typed confidence passes the shape. The writer is the
+  other half: `--classifier` refuses (exit 2, no row) a payload with no `api`/`model`/numeric
+  `timestamp`/non-zero `usage`, so the four-field summary cannot mint a row — a tripwire against a
+  forgotten call, not authentication (a typed payload satisfying the rules passes; #589).
   **`--dispatch --classifier '<raw answers>' --label <name> [--worktree y|n] [--model <id>]
   [--kind impl|review|probe]` is the ONE command a dispatch needs (#500):** it prints the line,
   appends the row, and prints the exact `paste:` text, then the `--settle` command that label
@@ -617,12 +757,17 @@ mechanics, verdict format: `references/review-dispatch.md`.
   worktree; `--pr-tree <path>` names it); the flow half needs no checkout at all. A
   `no checks reported` failure carries the `gh pr view <n> --json mergeable,mergeStateStatus` hint
   (#465), never a pass.
-  `--check-record <record> [--pr <n>] [--head <sha>]` is the offline half — the same field
-  rules, no `gh`, no network, no provenance log — so a generated record can be checked
-  before dispatch; write the record with `scripts/review-record.mjs` (#487), never by hand.
-  `--selftest` covers the record parsing with temp fixtures.
+  `--check-record <record> [--pr <n>] [--head <sha>] [--provenance <ledger>] [--shape-only]` is
+  the offline half — the same field rules, no `gh`, no network — so a generated record can be
+  checked before dispatch; with `--pr` it also binds the `jev-recheck:` line to a
+  `recheck-<pr>` row (`--provenance` names the ledger; `--shape-only` skips the row and is the
+  pre-#596 output). Write the record with `scripts/review-record.mjs` (#487), never by hand —
+  and never pass a line: `--recheck` is gone (#596). `--selftest` covers the record parsing with
+  temp fixtures.
 - **Re-capture before the gate after ANY post-verdict commit.** The order is
-  `git commit` → `node scripts/suite-report.mjs --capture` → `merge-guard.sh`. The sidecar
+  `git commit` → `node scripts/suite-report.mjs --capture` → `merge-guard.sh`. The capture refuses a
+  DIRTY tree (`dirty-tree`, exit 1) before it runs the suite, so the commit really does come first —
+  a report must name the tree it measured (#626). The sidecar
   records the head the suite was tested at, and `pr-evidence --check` compares it against the
   PR's `headRefOid`: a report of another head is refused `provenance-mismatch`, **exit 2, never
   a drift**. A docs-only commit moves the expected head exactly as a code commit does, so the
@@ -640,15 +785,36 @@ mechanics, verdict format: `references/review-dispatch.md`.
   from the cockpit, not the worktree. `sprint-metrics.py` is python3 and derives
   its own session-log source. `jev-check.mjs` is Node ESM and resolves its ledger
   path from the current directory — run it from the repo/worktree root.
-- **Notification channel** (owner decisions during AFK runs):
-  `brl-notifications-fa9@clawmail.me` (claimed). Send with
-  `POST https://api.clawmail.me/v1/inboxes/$CLAWMAIL_INBOX_ID/messages`,
-  `Authorization: Bearer $CLAWMAIL_TOKEN`, JSON `{"to","subject","text"}` — the
-  body field is **`text`**, not `body` (400 otherwise). Env:
-  `~/.config/brl-notifications/clawmail.env`; never echo the token. Owner:
-  `azmeen.afandi@gmail.com`.
+- **Autonomous-run notifications are a private channel.** If a private
+  `notify` skill is present in `.pi/skills/`, check its channel at each unit
+  boundary and at cycle close, and send on unit/cycle completion. A reply is
+  steering input — it never authorises a gate, approval, or P0 bypass. Absent
+  skill → no channel.
 - If a script fails, read its output — it states the mode chosen and why. That
   output is the audit trail.
+- **`gh` 2.105+ prints an agent hint on stderr** (`#15077`, suggesting
+  `gh event listen`). `stdout` stays data, so never parse a merged stream:
+  `2>/dev/null` when reading the result, `2>&1 >/dev/null` when reading the
+  hint. `tail -1` on `2>&1` is how a PR URL became an accessibility notice.
+- **`gh api` is the fact source; the porcelain lags.** `gh run list` printed
+  nothing for a branch while `gh api .../actions/runs?branch=…` returned two
+  rows — for about ten minutes (2026-11-22). An empty `gh pr checks` / `gh run
+  list` is not evidence of absence; confirm with the API before concluding a
+  workflow never dispatched.
+- **Closing an issue with a long body is two operations, never one.**
+  `gh issue close` takes `--comment <string>` and **no** `--comment-file`
+  (measured at gh 2.106.0), so a paragraph-sized comment cannot ride along with
+  the close. Write the body to a file, comment, and close only if the comment
+  succeeded:
+
+        gh issue comment <issue> --body-file <comment.md>   # exit 0 = the comment exists
+        gh issue close <issue>                              # only after the comment's exit 0
+
+  The two are **not atomic**: a comment that succeeded stays on the issue if the
+  close fails, and that is a correct state — re-run only the close, never re-post
+  the comment. Read the first command's exit status; a failed comment must not be
+  followed by a close, because an issue closed with no receipt is worse than one
+  left open. Never comment on a real issue to test the sequence.
 - The skill is the playbook, the scripts are the enforcement, the docs are the
   written team agreement. Process rules 9-12 and the trust protocol are in this
   skill; the metrics store is `.development/METRICS.md`; the friction log is

@@ -1,20 +1,23 @@
 // Purpose: Background execution: SDK sessions (`createAgentSession`), agent records, timeouts, steering, and settle paths.
 import { randomUUID } from 'crypto';
 import { basename, dirname, join, resolve } from 'path';
-import { writeFileSync, readFileSync, readdirSync, existsSync, rmSync, statSync, type Dirent } from 'fs';
+import { writeFileSync, readFileSync, readdirSync, existsSync, rmSync, statSync, unlinkSync, type Dirent } from 'fs';
 import {
 	EMPTY_USAGE,
 	classifyError,
 	classifyTerminalOutcome,
 	isProviderError,
+	isTerminalAgentStatusValue,
 	coherentFailureReason,
 	SUBAGENT_ABORTED_MESSAGE,
 	NO_ASSISTANT_OUTPUT_REASON,
+	CANCELLED_RETRY_MESSAGE,
 	PROMPT_NEVER_ISSUED_MESSAGE,
 	type BackgroundAgent,
 	type AgentStatus,
 	type GitMode,
 	type RecoveryMode,
+	type RetryCause,
 	type SubagentResult,
 	type SubagentRun,
 	type ThinkingLevel,
@@ -46,7 +49,7 @@ import {
 } from './git';
 import { clearHeadState, readHeadState, writeHeadState, HEAD_STATE_VERSION } from './headstate';
 import { effectiveBackgroundBudget } from './validate';
-import { currentProcessOwner, classifyOwner, defaultRecoveryDeps } from './recovery';
+import { currentProcessOwner, classifyOwner, defaultRecoveryDeps, type AgentRecordFailureReason } from './recovery';
 import {
 	persistRunRecord,
 	listInflightRuns,
@@ -57,8 +60,11 @@ import {
 } from './run-registry';
 import { isTransportRetryable } from './transport-retry';
 import { ensureOwnerOnlyDir, repairOwnerOnlyFiles } from './store-permissions';
+import { writeFileAtomicSync } from './atomic-write';
 import { buildEngineeringBarSection } from './engineering-bar';
 import { prepareRunScratch, markSettled } from './scratch-spawn';
+import { readRequiredGuard, resolveGuardPath, verifyGuardLoaded } from './background-guard';
+import { clearArmedRetry, isRetryCancelRequested } from './retry-armed';
 
 const log = createLogger('brl-subagent');
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
@@ -470,6 +476,51 @@ function sweepRetainedSessions(currentDir: string): void {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Issue #554: temp residue from the atomic record writer.
+//
+// A SIGKILL cannot run `writeFileAtomicSync`'s cleanup, so `.tmp` siblings
+// accumulate in the agent store (measured: 8 leftovers in 20 kills). The record
+// scans filter `.json`, so they are invisible to every reader — which is exactly
+// why they need their own bounded sweep instead of aging out silently.
+//
+// The 1-hour age floor is the safety property: a temp belonging to a LIVE
+// writer must survive another process's boot, and a writer that is merely slow
+// can hold one for seconds, not an hour. A fresh temp is NEVER removed.
+// ---------------------------------------------------------------------------
+
+/** Only temps older than this are sweepable — a live writer's temp is younger. */
+export const AGENT_TEMP_MAX_AGE_MS = 60 * 60 * 1000;
+
+/**
+ * Remove `*.tmp` residue in the agent store older than one hour. Returns the
+ * number removed. Never throws: the store may be missing or unwritable, and a
+ * boot must not fail on hygiene.
+ */
+export function sweepAgentRecordTemps(): number {
+  let names: string[];
+  try {
+    names = readdirSync(STORAGE_DIR);
+  } catch {
+    return 0; // store absent/unreadable — nothing to bound
+  }
+  const now = Date.now();
+  let swept = 0;
+  for (const name of names) {
+    if (!name.endsWith('.tmp')) continue;
+    const file = join(STORAGE_DIR, name);
+    try {
+      if (now - statSync(file).mtimeMs <= AGENT_TEMP_MAX_AGE_MS) continue;
+      unlinkSync(file);
+      swept += 1;
+    } catch {
+      // vanished between the readdir and the stat/unlink, or the store is not
+      // writable — leave it for the next boot.
+    }
+  }
+  return swept;
+}
+
 /**
  * Retain `dir` for the #401 resume preamble: brand it with the retention marker
  * (its mtime is the recency source) and enforce the caps.
@@ -530,11 +581,16 @@ function persistAgent(agent: BackgroundAgent): void {
   // persisted record field (D4).
   const { _sessionRef, _sessionFile, ...persistable } = agent;
   try {
+    // Issue #554: atomic (temp+rename) so a SIGKILL between the truncate and the
+    // write cannot leave a torn record. `mode` is applied on the temp and
+    // survives the rename (the inode changes; the record is still `0o600`).
     // F6 (issue #29): records contain task, error, result.messages (full
     // conversation) and finalOutput — write owner-only (0o600) so other local
     // users cannot read subagent tasks/output. mode applies on file CREATE;
-    // pre-existing files keep their old mode (not retroactive).
-    writeFileSync(filePath, JSON.stringify(persistable, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    // pre-existing files keep their old mode (not retroactive) — and a
+    // read-only record no longer blocks the write: a writable DIRECTORY does
+    // (issue #554's accepted permission-contract change).
+    writeFileAtomicSync(filePath, JSON.stringify(persistable, null, 2));
   } catch (err) {
     // Log but never throw — persistence must not break execution
     log.error(`Failed to persist agent ${agent.id}`, { error: err instanceof Error ? err.message : String(err) });
@@ -562,6 +618,14 @@ function agentRecordPath(id: string): string | null {
   return join(STORAGE_DIR, `${id}.json`);
 }
 
+/** The tri-state record read plus the #554 named failure kind. */
+export interface AgentRecordRead {
+  record: BackgroundAgent | null;
+  exists: boolean;
+  /** `"corrupt"` when the bytes are not JSON; `"unreadable"` when stat/read failed. */
+  reason?: AgentRecordFailureReason;
+}
+
 /**
  * Issue #546 (major 2): the disk-only, TRI-STATE read of one agent record.
  *
@@ -570,8 +634,14 @@ function agentRecordPath(id: string): string | null {
  * go stale (retire the marker), the second means we know nothing (keep it).
  * `exists` is the stat of the validated path, so a chmod-000 or corrupt file
  * reports `{ record: null, exists: true }`.
+ *
+ * Issue #554: the two failure kinds are NAMED on the result (`reason`) instead
+ * of being collapsed — `"corrupt"` (the file read but JSON.parse rejected it:
+ * repair the file) vs `"unreadable"` (stat/read failed: fix permissions or the
+ * filesystem). The flip's decisions are unchanged; only the boot ledger can now
+ * count the corrupt subset by name.
  */
-export function readAgentRecordFromDisk(id: string): { record: BackgroundAgent | null; exists: boolean } {
+export function readAgentRecordFromDisk(id: string): AgentRecordRead {
   const filePath = agentRecordPath(id);
   if (!filePath) return { record: null, exists: false };
   try {
@@ -586,12 +656,23 @@ export function readAgentRecordFromDisk(id: string): { record: BackgroundAgent |
     log.warn(`Could not stat agent record ${id} — treating it as unreadable`, {
       error: err instanceof Error ? err.message : String(err),
     });
-    return { record: null, exists: true };
+    return { record: null, exists: true, reason: 'unreadable' };
+  }
+  let text: string;
+  try {
+    text = readFileSync(filePath, 'utf-8');
+  } catch (err) {
+    log.warn(`Could not read agent record ${id} — treating it as unreadable`, {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { record: null, exists: true, reason: 'unreadable' };
   }
   try {
-    return { record: JSON.parse(readFileSync(filePath, 'utf-8')), exists: true };
+    return { record: JSON.parse(text), exists: true };
   } catch {
-    return { record: null, exists: true };
+    // The bytes are there and they are not JSON (a torn write before #554, or a
+    // zero-byte file). Never repaired or retired here — the count names them.
+    return { record: null, exists: true, reason: 'corrupt' };
   }
 }
 
@@ -702,6 +783,9 @@ export const RETRY_IDENTITY_KEYS: ReadonlySet<string> = new Set([
   'attempt',
   'status',
   'startedAt',
+  // Issue #616: the retry cause. Read by the shallow scanner so a dispatch-scoped
+  // stop can scope itself to `transport` without a full record parse.
+  'retryCause',
 ]);
 
 const AGENT_STATUSES: ReadonlySet<string> = new Set([
@@ -722,6 +806,12 @@ export interface RetryRecordIdentity {
   status: AgentStatus;
   /** Epoch milliseconds (agent records store ms; registry ISO is normalised). */
   startedAt: number;
+  /**
+   * Issue #616: why this attempt exists, when the record says. ABSENT means
+   * UNKNOWN — neither cause is assumed, and unknown is never the stop-scoped
+   * `transport`.
+   */
+  retryCause?: RetryCause;
 }
 
 export type AgentIdResolution =
@@ -739,6 +829,13 @@ export interface RetryLineage {
   latest: RetryRecordIdentity | null;
   /** Registry entries that name the id itself or a member of its family. */
   inflight: InflightRun[];
+  /**
+   * Issue #616 (Q7): whether the scan was TRUNCATED, which is what a caller
+   * needs to avoid printing a universal claim over a partial read. `capped` is
+   * the `RETRY_SCAN_CAP` cut; a record older than `windowDays` is the caller's
+   * own check (it knows the requested record's `startedAt`).
+   */
+  bounds: { capped: boolean; windowDays: number };
 }
 
 function isSafeAgentId(id: string): boolean {
@@ -757,7 +854,9 @@ function isSafeAgentId(id: string): boolean {
 export type AgentFlipOutcome = 'repaired' | 'retired' | false;
 
 export function isTerminalAgentStatus(status: AgentStatus): boolean {
-  return status === 'completed' || status === 'failed' || status === 'stopped';
+  // Issue #616: the vocabulary lives in `types.ts` (one definition, two readers —
+  // this export and the stop contract's post-stop verification).
+  return isTerminalAgentStatusValue(status);
 }
 
 function isAgentStatus(value: unknown): value is AgentStatus {
@@ -1040,6 +1139,7 @@ function readAgentIdentity(file: string): RetryRecordIdentity | null {
 
   const dispatchId = fields.get('dispatchId');
   const resumeOf = fields.get('resumeOf');
+  const retryCause = fields.get('retryCause');
   return {
     id,
     status,
@@ -1047,6 +1147,8 @@ function readAgentIdentity(file: string): RetryRecordIdentity | null {
     attempt,
     ...(typeof dispatchId === 'string' ? { dispatchId } : {}),
     ...(typeof resumeOf === 'string' ? { resumeOf } : {}),
+    // Issue #616: an unrecognized cause is ABSENT (unknown), never coerced.
+    ...(retryCause === 'transport' || retryCause === 'manual' ? { retryCause } : {}),
   };
 }
 
@@ -1054,14 +1156,18 @@ function readAgentIdentity(file: string): RetryRecordIdentity | null {
  * The bounded store read: stat every record (cheap), keep the ones inside the
  * mtime window, sort newest-first, cap at `RETRY_SCAN_CAP`, then read only the
  * surviving files' identity fields. Corrupt/unsafe records are skipped.
+ *
+ * `capped` reports whether the CAP cut anything (issue #616, Q7): a caller that
+ * makes a universal claim over the answer must be able to say the scan was
+ * truncated.
  */
-function readRecentAgentIdentities(): RetryRecordIdentity[] {
+function readRecentAgentIdentities(): { records: RetryRecordIdentity[]; capped: boolean } {
   let files: string[];
   try {
-    if (!existsSync(STORAGE_DIR)) return [];
+    if (!existsSync(STORAGE_DIR)) return { records: [], capped: false };
     files = readdirSync(STORAGE_DIR);
   } catch {
-    return [];
+    return { records: [], capped: false };
   }
 
   const cutoff = Date.now() - RETRY_SCAN_WINDOW_MS;
@@ -1080,12 +1186,13 @@ function readRecentAgentIdentities(): RetryRecordIdentity[] {
   }
 
   recent.sort((a, b) => b.mtime - a.mtime);
+  const capped = recent.length > RETRY_SCAN_CAP;
   const records: RetryRecordIdentity[] = [];
   for (const entry of recent.slice(0, RETRY_SCAN_CAP)) {
     const record = readAgentIdentity(entry.file);
     if (record) records.push(record);
   }
-  return records;
+  return { records, capped };
 }
 
 function identityFromAgent(agent: BackgroundAgent): RetryRecordIdentity | null {
@@ -1098,6 +1205,7 @@ function identityFromAgent(agent: BackgroundAgent): RetryRecordIdentity | null {
     attempt: agent.attempt ?? 1,
     ...(agent.dispatchId ? { dispatchId: agent.dispatchId } : {}),
     ...(agent.resumeOf ? { resumeOf: agent.resumeOf } : {}),
+    ...(agent.retryCause ? { retryCause: agent.retryCause } : {}),
   };
 }
 
@@ -1106,11 +1214,33 @@ function identityFromRegistry(run: InflightRun): RetryRecordIdentity | null {
   if (startedAt === null) return null;
   return {
     id: run.id,
+    // The registry has no status field: an entry being present IS the claim that
+    // the run is in flight. Review 624 (F4): that claim is the WEAKEST one in the
+    // family and is only used when no persisted record exists — see the fold in
+    // `findRetryLineage`.
     status: 'running',
     startedAt,
     attempt: run.attempt ?? 1,
     ...(run.dispatchId ? { dispatchId: run.dispatchId } : {}),
+    ...(run.retryCause ? { retryCause: run.retryCause } : {}),
   };
+}
+
+/**
+ * The persisted identity for `id`, read OUTSIDE the shallow scan window.
+ *
+ * Review 624 (F4): `readRecentAgentIdentities` is bounded (7-day mtime window,
+ * 200-record cap), so a record can be absent from it while its registry entry
+ * survives — the crash-residue shape. One targeted read per registry entry (a
+ * handful at most, never a scan) makes "the persisted record wins" independent
+ * of that window. A record whose embedded id disagrees with its file name is not
+ * this run's record and is ignored.
+ */
+function persistedIdentityFor(id: string): RetryRecordIdentity | null {
+  const file = agentRecordPath(id);
+  if (!file) return null;
+  const persisted = readAgentIdentity(file);
+  return persisted && persisted.id === id ? persisted : null;
 }
 
 /**
@@ -1122,20 +1252,34 @@ function identityFromRegistry(run: InflightRun): RetryRecordIdentity | null {
  * in so an in-flight retry is visible without a store record.
  */
 export function findRetryLineage(id: string, source?: BackgroundAgent | null): RetryLineage {
-  const empty: RetryLineage = { id, family: [], found: null, latest: null, inflight: [] };
+  const empty: RetryLineage = {
+    id,
+    family: [],
+    found: null,
+    latest: null,
+    inflight: [],
+    bounds: { capped: false, windowDays: RETRY_SCAN_WINDOW_DAYS },
+  };
   if (!isSafeAgentId(id)) return empty;
 
+  const scan = readRecentAgentIdentities();
   const byId = new Map<string, RetryRecordIdentity>();
-  for (const record of readRecentAgentIdentities()) byId.set(record.id, record);
+  for (const record of scan.records) byId.set(record.id, record);
 
   const sourceIdentity = source && source.id === id ? identityFromAgent(source) : null;
   if (sourceIdentity) byId.set(id, sourceIdentity);
 
   const registry = safeListInflightRuns();
   for (const run of registry) {
-    const identity = identityFromRegistry(run);
-    // A persisted record is authoritative over the registry's "running" view.
-    if (identity && !byId.has(identity.id)) byId.set(identity.id, identity);
+    if (byId.has(run.id)) continue;
+    // Review 624 (F4): a PERSISTED record is authoritative over the registry's
+    // hardcoded `running` — even when the record fell outside the shallow scan
+    // (its 7-day window or its 200-record cap). Without this, crash residue (a
+    // registry entry outliving a terminal record) planned the terminal attempt as
+    // live, `stopAgent` returned it unchanged, and the report printed
+    // "Stopped agent …" for an attempt that was already dead.
+    const identity = persistedIdentityFor(run.id) ?? identityFromRegistry(run);
+    if (identity) byId.set(identity.id, identity);
   }
 
   const all = [...byId.values()];
@@ -1161,7 +1305,14 @@ export function findRetryLineage(id: string, source?: BackgroundAgent | null): R
     (run) => run.id === id || (familyDispatch !== undefined && run.dispatchId === familyDispatch),
   );
 
-  return { id, family, found, latest, inflight };
+  return {
+    id,
+    family,
+    found,
+    latest,
+    inflight,
+    bounds: { capped: scan.capped, windowDays: RETRY_SCAN_WINDOW_DAYS },
+  };
 }
 
 /**
@@ -1178,6 +1329,32 @@ export function markAgentInterrupted(id: string, interruptedAt: string): Backgro
     persistAgent(agent);
   }
   return agent;
+}
+
+/**
+ * Issue #574: state the run's KIND on the record, so the status flip that
+ * follows persists it. A deadline and a user stop are both `status:"stopped"`;
+ * only the category tells the two frictions apart.
+ *
+ * WHY BEFORE THE FLIP AND NOT AFTER: `updateAgentStatus` persists the record
+ * itself, so a stamp written afterwards is absent from the bytes an observer
+ * reads at the flip — and never lands at all if the settle that would write it
+ * never arrives (a real stop is exactly that case: `stopAgent` persists
+ * `stopped` before any abort settles).
+ *
+ * The `agents.set` is load-bearing: `getAgent` is memory-first, so a record that
+ * exists only on disk would be re-loaded WITHOUT this stamp between the call and
+ * its persist. Re-inserting the stamped object makes the flip write what this
+ * function just said.
+ */
+function stampAgentKind(
+  agent: BackgroundAgent,
+  errorCategory: ErrorCategory,
+  stopReason: string,
+): void {
+  agent.errorCategory = errorCategory;
+  agent.stopReason = stopReason;
+  agents.set(agent.id, agent);
 }
 
 /**
@@ -1426,6 +1603,11 @@ export async function stopAgent(id: string): Promise<BackgroundAgent | null> {
     return agent;
   }
 
+  // Issue #574: the KIND comes before the flip that persists it — this is the
+  // earliest observable point of a user stop (the abort settles later, if at
+  // all).
+  stampAgentKind(agent, 'aborted', 'aborted');
+
   // Mark stopped BEFORE aborting so the spawnBackgroundSession .then handler
   // (which fires after the run settles) keeps the stopped state.
   updateAgentStatus(id, 'stopped');
@@ -1574,6 +1756,11 @@ export async function spawnBackgroundSession(
     dispatchId?: string;
     resumeOf?: string;
     attempt?: number;
+    /** Issue #616: why this attempt exists — `transport` for the automatic
+     *  background retry, `manual` for a caller-driven `retryRunId` retry. Absent
+     *  on a first dispatch, and then it reads as UNKNOWN (never `transport`).
+     *  Recorded on the agent record, the run entry and the registry entry. */
+    retryCause?: RetryCause;
     /** Option B U3 (D4): recovery posture at dispatch — snapshotted onto the
      *  agent record + run entry so the boot notice reads the posture the run
      *  was actually dispatched under. Absent reads as "offer". */
@@ -1602,26 +1789,23 @@ export async function spawnBackgroundSession(
   
   try {
   const id = generateUUID();
-  // Issue #511 (U2): the scratch seam for the BACKGROUND surface. This function
-  // is the single place a background agent record and run entry are created
-  // (single, fan-out and the transport retry all pass through it), so the run's
-  // directory is resolved and created HERE — before the SDK is asked for a
-  // session, and therefore before `session.prompt()` can start the child.
+  // Issue #620: the conductor's required background guard is RESOLVED AND
+  // CONTAINED here — before the SDK is imported, before the loader exists, and
+  // therefore before any agent record or run entry can exist. The resolution
+  // root is `ctx.cwd` (the CONDUCTOR's project), never `params.cwd` — the child's
+  // directory is model-chosen, so a guard resolved against it would be a guard
+  // the model chooses. A missing, escaping or malformed guard throws here and
+  // the pipeline's existing catch renders it as an ordinary spawn failure.
   //
-  // A refusal is PRE-SPAWN and NAMED: it throws before any record exists, and
-  // both pipeline callers translate a throw from this function into their
-  // ordinary "Failed to spawn background agent: …" result — the same shape as
-  // every other spawn failure.
-  //
-  // NOTE, stated rather than implied: a background run is an IN-PROCESS SDK
-  // session, so there is no child environment to carry `BRL_SCRATCH` (the SDK
-  // composes the shell env from `process.env` at command time, which a per-run
-  // value cannot vary without race). The directory and the record's
-  // `scratchDir` are this surface's whole carrier.
-  const scratch = prepareRunScratch(id, { log });
-  if (!scratch.ok) {
-    throw new Error(`scratch root unavailable (${scratch.code}): ${scratch.message}`);
-  }
+  // ORDER, stated because it is load-bearing twice: resolve → reload → verify →
+  // scratch → createAgentSession. The scratch directory is created AFTER the
+  // guard is verified (PR #627 review, F3), so a refused spawn — missing, broken
+  // or handler-less guard — leaves NO `runs/<uuid>` directory behind, matching the
+  // "no agent record, no run entry" promise both refusals make. Nothing between
+  // the resolver and the verifier needs the directory: the loader and the session
+  // manager are given `effectiveCwd`, not the scratch path.
+  const guardName = readRequiredGuard(ctx.cwd);
+  const guardPath = guardName === null ? null : resolveGuardPath(ctx.cwd, guardName);
   const effectiveCwd = params.cwd ?? ctx.cwd;
   // Dynamic import — static import fails under concurrent jiti loads
   const { getAgentDir, createAgentSession, SessionManager, SettingsManager, DefaultResourceLoader } = await import('@earendil-works/pi-coding-agent');
@@ -1715,6 +1899,12 @@ export async function spawnBackgroundSession(
   // deliberate security choice: background sessions have no trust prompt, so
   // nothing is imported from anywhere — the prompt is fully specified by the
   // caller. Users needing skills/extensions should use foreground delegation.
+  //
+  // Issue #620 is the ONE exception, and it is not a discovery path: the
+  // conductor's project NAMED a guard in its own manifest, `resolveGuardPath`
+  // turned that name into one absolute, contained, realpathed file, and no key
+  // at all is added otherwise. F5: a relative entry would resolve against the
+  // loader's cwd — the CHILD's — so the entry is absolute by construction.
   const loader = new DefaultResourceLoader({
     cwd: effectiveCwd,
     agentDir,
@@ -1722,8 +1912,44 @@ export async function spawnBackgroundSession(
     ...(sections.length ? { appendSystemPrompt: sections } : {}),
     noExtensions: true,
     noSkills: true,
+    ...(guardPath === null ? {} : { additionalExtensionPaths: [guardPath] }),
   });
   await loader.reload();
+  // Issue #620: loading is not registration (F9: `reload()` never throws). The
+  // named guard is verified BEFORE createAgentSession, so an absent, errored or
+  // handler-less guard refuses the spawn rather than producing a run that looks
+  // guarded and is not. A refusal here throws before any agent record.
+  if (guardPath !== null) {
+    verifyGuardLoaded(loader, guardPath);
+    log.info("Background guard verified", {
+      agentId: id,
+      guard: guardName,
+      path: guardPath,
+      handlers: ["tool_call", "before_agent_start"],
+    });
+  }
+  // Issue #511 (U2): the scratch seam for the BACKGROUND surface, reached only
+  // once the guard is verified (F3 of the PR #627 review: a refused spawn must not
+  // leave an orphan run directory). This function is the single place a background
+  // agent record and run entry are created (single, fan-out and the transport retry
+  // all pass through it), so the run's directory is resolved and created HERE —
+  // before the SDK is asked for a session, and therefore before `session.prompt()`
+  // can start the child.
+  //
+  // A refusal is PRE-SPAWN and NAMED: it throws before any record exists, and
+  // both pipeline callers translate a throw from this function into their
+  // ordinary "Failed to spawn background agent: …" result — the same shape as
+  // every other spawn failure.
+  //
+  // NOTE, stated rather than implied: a background run is an IN-PROCESS SDK
+  // session, so there is no child environment to carry `BRL_SCRATCH` (the SDK
+  // composes the shell env from `process.env` at command time, which a per-run
+  // value cannot vary without race). The directory and the record's
+  // `scratchDir` are this surface's whole carrier.
+  const scratch = prepareRunScratch(id, { log });
+  if (!scratch.ok) {
+    throw new Error(`scratch root unavailable (${scratch.code}): ${scratch.message}`);
+  }
   const resourceLoader: InstanceType<typeof DefaultResourceLoader> = loader;
   
   // Create the session — honor the resolved tool restrictions so the
@@ -1798,6 +2024,10 @@ export async function spawnBackgroundSession(
     dispatchId,
     resumeOf: params.resumeOf,
     attempt,
+    // Issue #616: the retry's cause, persisted on the record so a
+    // dispatch-scoped stop can scope itself to automatic transport retries and
+    // never to a manual one. Absent on a first dispatch (⇒ unknown).
+    retryCause: params.retryCause,
     owner,
     // Option B U3 (D4): per-run recovery posture snapshot. Additive — absent
     // reads as "offer" via `runRecoveryPosture`/the notice collector.
@@ -1832,6 +2062,7 @@ export async function spawnBackgroundSession(
     dispatchId,
     resumeOf: params.resumeOf,
     attempt,
+    retryCause: params.retryCause,
     owner,
     recoveryPosture: params.recoveryPosture,
     // Issue #511 (U2): the run's scratch directory (`<root>/runs/<id>`, 0700),
@@ -2044,6 +2275,13 @@ export async function spawnBackgroundSession(
     entryWritten = true;
     // Issue #179 (D6): the explicit settle line — the log's job is to record the
     // CLASSIFIED OUTCOME, which cwd alone can never convey.
+    // Issue #556: the row carries the LINEAGE too. Without it the only way to
+    // group a retry with what it resumed was spawn adjacency in the log, which
+    // reads wrong across concurrent runs — the durable records had the answer
+    // and the log did not. `attempt` defaults to the documented 1 (a record
+    // written before the field existed IS a first attempt); `resumeOf` is
+    // OMITTED, never null: an absent key is what "this run resumed nothing"
+    // looks like, and a null would read as a lookup that failed.
     log.info("Background run settled", {
       agentId: id,
       status,
@@ -2052,6 +2290,8 @@ export async function spawnBackgroundSession(
       tokensOut: usage.output,
       errorCategory,
       error: error ?? null,
+      attempt: entry.attempt ?? 1,
+      ...(entry.resumeOf !== undefined ? { resumeOf: entry.resumeOf } : {}),
     });
     return entry;
   };
@@ -2305,6 +2545,61 @@ export async function spawnBackgroundSession(
   const neverIssued = (err: unknown): string =>
     `${PROMPT_NEVER_ISSUED_MESSAGE}: ` +
     sanitizeErrorMessage(err instanceof Error ? err.message : String(err), effectiveCwd);
+
+  /**
+   * Issue #616 (Q3): settle a retry whose cancel was found at the pre-prompt
+   * gate. The prompt is NEVER issued, so no deadline is armed yet and there is
+   * no live session to abort — the record, the run entry and the transcript are
+   * the whole settlement, and the status is `stopped` (this is a stop, not a
+   * failure).
+   *
+   * ORDER: record flip → run entry → transcript, each contained separately, so a
+   * throw in one cannot suppress another and cannot escape as the spawn result.
+   * The run-entry write retires the registry entry (its status is terminal) and
+   * prunes the per-run session dir — safe here for the same reason `failPreStart`
+   * documents: the prompt was provably never issued, so nothing can be writing
+   * to that directory and no retry will be offered for this run.
+   *
+   * ACCEPTED RESIDUE (stated, not papered over): a crash between these writes
+   * leaves either a terminal record with a `running` run entry or a `running`
+   * record with a retired entry. Both are the ordinary #439/#546 residue class
+   * and neither is repairable by the boot scan — the window is three synchronous
+   * statements wide.
+   */
+  const settleCancelledRetry = (): void => {
+    const reason = CANCELLED_RETRY_MESSAGE;
+    try {
+      // Issue #574: the KIND precedes the flip that persists it, exactly as
+      // `stopAgent` does for a user stop.
+      stampAgentKind(agent, 'aborted', 'aborted');
+      updateAgentStatus(id, 'stopped', reason);
+    } catch (err) {
+      safeLog(() =>
+        log.warn(`spawnBackgroundSession: cancelled-retry record flip failed for ${id}`, {
+          error: thrownMessage(err),
+        }),
+      );
+    }
+    try {
+      finalizeRunEntry('failed', reason, { stopReason: 'aborted', errorCategory: 'aborted' });
+    } catch (err) {
+      safeLog(() =>
+        log.warn(`spawnBackgroundSession: cancelled-retry run entry failed for ${id}`, {
+          error: thrownMessage(err),
+        }),
+      );
+    }
+    try {
+      transcript.completeTranscript(id, 'stopped');
+    } catch (err) {
+      safeLog(() =>
+        log.warn(`spawnBackgroundSession: cancelled-retry transcript note failed for ${id}`, {
+          error: thrownMessage(err),
+        }),
+      );
+    }
+    agent._sessionRef = undefined;  // outside every try — cannot throw, must always run
+  };
 
   // Start transcript for this agent. Issue #447 (S2): a throw here used to
   // leave a `running` run entry and a live registry entry that the next boot
@@ -2568,6 +2863,18 @@ export async function spawnBackgroundSession(
     gitInfo: { gitBranch?: string; gitDiff?: string },
     stopReason: string,
   ): void => {
+    // Issue #574: FILL ONLY — never re-classify. `updateAgentStatus` already
+    // persisted the kind at the flip; this shared helper runs for BOTH a user
+    // stop and a deadline, and a deadline's kind is `timeout`, so an
+    // unconditional stamp here would overwrite it and lose the friction. The
+    // stamp is for a record that reached the abort settle with NO kind (a
+    // status flipped by a path that did not classify) — and only that.
+    if (!agent.errorCategory) {
+      agent.errorCategory = 'aborted';
+      agent.stopReason = 'aborted';
+      agents.set(id, agent);
+      persistAgent(agent);
+    }
     // W4/M1: capture whatever the branch produced before discarding it — an
     // aborted background agent's partial work is still worth reviewing, and
     // must be RECORDED, not just captured-and-deleted.
@@ -2717,6 +3024,9 @@ export async function spawnBackgroundSession(
     setTimeout(() => {
       if (agent.completedAt) return; // already settled — nothing to abort
       const reason = `Timed out after ${budgetMs}ms`;
+      // Issue #574: the deadline states its OWN kind before the flip persists
+      // it — the snapshot below lands later and may not land at all.
+      stampAgentKind(agent, 'timeout', 'aborted');
       let bookkeepingFailure: unknown;
       try {
         updateAgentStatus(id, 'stopped', reason);
@@ -2771,6 +3081,65 @@ export async function spawnBackgroundSession(
         });
       }
     }, delayMs);
+
+  // ---------------------------------------------------------------------
+  // Issue #616 (Q3): THE ARMED-RETRY CANCEL GATE.
+  //
+  // The automatic transport retry is unaddressable between its id being minted
+  // (above) and its agent record landing: nothing durable names it, so a
+  // `stop_subagent` of the dispatch can only reach the dead attempt 1. The
+  // arming site (`scheduleTransportRetry`) therefore records a durable INTENT
+  // before the spawn, and a stop that finds it sets the cancel. This is where
+  // that cancel is honoured — before the deadline is armed and before the
+  // ACCEPTANCE write, so a cancelled retry never claims `acceptedAt` and never
+  // reaches `session.prompt()`.
+  //
+  // The check reads the marker KEYED BY THE SOURCE RUN (`params.resumeOf`,
+  // inherited through `newDispatchIdentity`), not by our own id — our id is the
+  // thing the marker had to be written without.
+  //
+  // THE SLIVER, AFTER review 624 r2: TWO checks cover the whole gate -> prompt
+  // path. A stop landing before the marker check is honoured by it; one landing
+  // after it but before the prompt can only flip the RECORD (see the belt below)
+  // and is caught by the status read. What remains between that read and the
+  // `session.prompt()` call is ATOMIC UNTIL THE FIRST `await` (the rest of the
+  // path is hundreds of lines but zero awaits, so a racing stop in this process
+  // cannot interleave inside it); a stop landing after the prompt falls back on
+  // the record and the live session.
+  // ---------------------------------------------------------------------
+  //
+  // BOTH the check and the clear are gated on `retryCause === "transport"`: the
+  // marker is armed by, and describes, the AUTOMATIC retry only. A caller-driven
+  // retry of the same source lands on the same `resumeOf`/`attempt` pair, and it
+  // must neither consume another retry's cancel nor clear its intent.
+  const armedRetrySource =
+    params.resumeOf && params.retryCause === 'transport' ? params.resumeOf : undefined;
+  const markerCancelled = !!armedRetrySource && isRetryCancelRequested(armedRetrySource, attempt);
+  // ---------------------------------------------------------------------
+  // Review 624 r2 (B1, THE BELT): a stop that landed between this run's record
+  // write (above) and this gate could only FLIP THE RECORD — `session.abort()`
+  // is a no-op on a session with no active run (the SDK aborts `activeRun`
+  // only), and this run has not prompted yet. The stretch in between is not
+  // small: the spawn queue and, for gitMode 'branch', another run's repository
+  // lock can hold it for minutes, and the age rule above deliberately never
+  // reclaims a cancel, so it cannot cover this case. The record can, and needs
+  // no marker: if our OWN agent is already terminal, the prompt must not be
+  // issued.
+  //
+  // Together with the marker check this settles the whole post-record /
+  // pre-prompt stretch: before the marker clear the cancel is honoured here,
+  // after it the cancel reaches the record and is caught by this line.
+  // ---------------------------------------------------------------------
+  const stoppedBeforePrompt = isTerminalAgentStatus(agent.status);
+  // Past this line the retry IS addressable by its own id — the agent record and
+  // the registry entry are durable — so the intent marker has done its job and
+  // must go. Otherwise a later stop would keep disclosing an "armed" retry that
+  // is in fact a normal running record.
+  if (armedRetrySource) clearArmedRetry(armedRetrySource, attempt);
+  if (markerCancelled || stoppedBeforePrompt) {
+    settleCancelledRetry();
+    return agent;
+  }
 
   // Issue #453 (ADR 0023, decision 1): ONE owner. This function arms the run's
   // deadline on EVERY path — the explicit timeout when there is one, else the
@@ -2867,6 +3236,9 @@ export async function spawnBackgroundSession(
         // status (pre-set 'stopped' + completedAt + event + transcript), only
         // the transcript note is missing from this path.
         if (agent.status !== 'stopped') {
+          // Issue #574: this branch calls the flip itself, so it states the kind
+          // first — otherwise the record would be 'stopped' with no category.
+          stampAgentKind(agent, 'aborted', 'aborted');
           updateAgentStatus(id, 'stopped');
           transcript.completeTranscript(id, 'stopped');
         }

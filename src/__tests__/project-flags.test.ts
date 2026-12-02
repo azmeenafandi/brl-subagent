@@ -31,6 +31,7 @@ import * as path from "node:path";
 import {
 	PROCESS_CHECK_KEYS,
 	isProcessChecksEnabled,
+	readBackgroundGuard,
 	readProcessChecks,
 } from "../project-flags";
 import { validatePreTask } from "../validate";
@@ -126,6 +127,42 @@ describe("the flag's two public names agree", () => {
 });
 
 // ---------------------------------------------------------------------------
+// #620 — backgroundGuard: the same section, the same reader, one NAME not a path
+// ---------------------------------------------------------------------------
+
+describe("readBackgroundGuard — the guard a background delegation must carry (#620)", () => {
+	it("returns the trimmed name when the project names a guard", () => {
+		expect(readBackgroundGuard(tempProject({ "brl-subagent": { backgroundGuard: "worktree-guard" } }))).toBe(
+			"worktree-guard",
+		);
+		expect(readBackgroundGuard(tempProject({ "brl-subagent": { backgroundGuard: "  worktree-guard \n" } }))).toBe(
+			"worktree-guard",
+		);
+	});
+
+	it("returns the sentinel verbatim — folding `none` to off is the resolver's job", () => {
+		expect(readBackgroundGuard(tempProject({ "brl-subagent": { backgroundGuard: "none" } }))).toBe("none");
+	});
+
+	it("is null when the field is absent, blank, or not a non-empty string", () => {
+		expect(readBackgroundGuard(OPTED_OUT)).toBeNull();
+		for (const value of ["", "   ", 1, true, null, {}, ["worktree-guard"]] as unknown[]) {
+			expect(readBackgroundGuard(tempProject({ "brl-subagent": { backgroundGuard: value } })), String(value)).toBeNull();
+		}
+	});
+
+	it("is fail-open like its sibling: no cwd, no manifest, malformed JSON, wrong section shape", () => {
+		expect(readBackgroundGuard(undefined)).toBeNull();
+		expect(readBackgroundGuard("")).toBeNull();
+		expect(readBackgroundGuard(path.join(os.tmpdir(), "brl-process-checks-nope"))).toBeNull();
+		const broken = tempProject(null);
+		fs.writeFileSync(path.join(broken, "package.json"), "{not json", "utf8");
+		expect(readBackgroundGuard(broken)).toBeNull();
+		expect(readBackgroundGuard(tempProject({ "brl-subagent": "worktree-guard" }))).toBeNull();
+	});
+});
+
+// ---------------------------------------------------------------------------
 // Ratchet — one reader, one field
 // ---------------------------------------------------------------------------
 
@@ -183,8 +220,10 @@ describe("ratchet — only src/project-flags.ts reads the brl-subagent manifest 
 		expect(offenders).toEqual([]);
 	});
 
-	it("the field whitelist is exactly the umbrella flag", () => {
-		expect([...PROCESS_CHECK_KEYS]).toEqual(["processChecks"]);
+	it("the field whitelist is exactly the umbrella flag and the background guard", () => {
+		// #620: `backgroundGuard` is the second (and only other) field. A third is a new
+		// mechanism, and needs its own ADR and its own line here.
+		expect([...PROCESS_CHECK_KEYS]).toEqual(["processChecks", "backgroundGuard"]);
 	});
 
 	it("the reader accesses ONLY whitelisted fields (a third field fails)", () => {
@@ -207,9 +246,12 @@ describe("ratchet — only src/project-flags.ts reads the brl-subagent manifest 
 
 	it("this repository opts in (the tracked manifest carries the flag)", () => {
 		const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
-			"brl-subagent"?: { processChecks?: unknown };
+			"brl-subagent"?: { processChecks?: unknown; backgroundGuard?: unknown };
 		};
 		expect(manifest["brl-subagent"]?.processChecks).toBe(true);
+		// #620: the cockpit names its own guard inside the same shipped PR — an opt-in
+		// that lives only in a worktree would leave the conductor unguarded.
+		expect(manifest["brl-subagent"]?.backgroundGuard).toBe("worktree-guard");
 	});
 
 	it("the scan covers the production tree (coverage assertion, Rule 19)", () => {

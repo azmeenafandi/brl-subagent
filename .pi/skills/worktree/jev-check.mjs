@@ -52,10 +52,19 @@
 //                               blind-only, because a measurement must never block a dispatch.
 //   --settle <label> --kind impl|review|probe --outcome done|failed|stopped|unknown
 //              [--verdict approve|approve-with-nits|changes-requested] [--nits N] [--model-ran <id>]
+//              [--attempt N] [--cause transport|manual]
 //                               append `.pi/jev-outcomes.log` with what HAPPENED, keyed by label.
 //                               A sidecar, not a second provenance row: the exact-text match stays
 //                               untouched. `--model-ran` corrects the model for a transport retry or
 //                               a fallback — a manual correction, never runtime detection.
+//                               `--attempt N` (integer >= 1) and `--cause transport|manual` say WHEN
+//                               and WHY a dispatch ran more than once (#616): an automatic transport
+//                               retry inherits the label and never passes through `delegate_task`, so
+//                               one label can cover two agents and the single settle row must state
+//                               which attempt did the work. The settle KEY is unchanged (still one
+//                               row per dispatch) — the fact goes on the row instead. Both are
+//                               optional keyed columns (`attempt:<n>`, `cause:<c>`); a row with
+//                               neither is byte-identical to a pre-#616 row.
 //   --calibrate                 read the sidecar against the provenance log: eligible impl rows,
 //                               both arms' agreement with the DISPATCHED level, and the delta. Below
 //                               20 eligible rows it prints counts and NO conclusion. It never ranks.
@@ -70,6 +79,12 @@
 //                               report, and the retrospective classification is the evidence. An
 //                               exception without a usable `retro:` label leaves the dispatch an
 //                               offender — the excuse must point at a row, not at prose.
+//   --match-row <label> <line> [--provenance <path>]
+//                               the merge gate's predicate (issue #596): exit 0 when a ledger row
+//                               carries exactly this label and line, 1 when none does, 2 when the
+//                               ledger cannot be read (a broken log is never "no match"). Silent on
+//                               0/1 — the exit status is the report. No trim, no CR strip, no `#`
+//                               skip: it is the awk predicate it replaced, not the parser.
 //   --selftest                  fixture proof of every mode (CI-wired), deterministic, no network.
 //
 // CI:
@@ -78,13 +93,26 @@
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import {
+	LEVELS,
+	MODEL_ID_PATTERN,
+	PROVENANCE_COLUMN_HELP,
+	PROVENANCE_CUTOFF_PREFIX,
+	StructuralError,
+	appendProvenanceEntry,
+	describe,
+	formatConfidence,
+	formatProvenanceEntry,
+	loadProvenance,
+	matchRow,
+	parseProvenanceLog,
+	parseProvenanceRow,
+} from "../../../scripts/lib/provenance-ledger.mjs";
 
 // ---------------------------------------------------------------------------
-// Policy — the vocabulary Rule 22 and the ledger speak.
+// Policy — the vocabulary Rule 22's audit speaks. The LEDGER's own grammar (its cutoff header,
+// its row shape, its error class) lives in the module the audits and the gate share.
 // ---------------------------------------------------------------------------
-
-/** Thinking levels the classifier answers with, low → high. */
-const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"];
 
 /** Risk classes (SKILL.md's C1/C2/C3 table). */
 const RISKS = ["C1", "C2", "C3"];
@@ -135,6 +163,26 @@ const OUTCOMES_ROW_COLUMNS = 7;
 /** The explicit "nothing recorded" cell — a literal, never an empty column that reads as a value. */
 const OUTCOME_NULL = "null";
 
+/**
+ * The two OPTIONAL keyed columns a settle row may carry (#616), after the seven fixed cells:
+ * `attempt:<n>` (which attempt did the work — the Nth spawn of that dispatch) and
+ * `cause:<transport|manual>` (why there was more than one). Absent = unknown, never a guess, so a
+ * row written without them stays byte-identical to one written before they existed.
+ */
+const OUTCOME_ATTEMPT_PREFIX = "attempt:";
+const OUTCOME_CAUSE_PREFIX = "cause:";
+const OUTCOME_CAUSES = ["transport", "manual"];
+
+/**
+ * An attempt ordinal: plain ASCII digits with no leading zero. Deliberately NOT `Number()` on the raw
+ * value — that accepts `2.0`, `2 `, `0x2` and (through the coercion path the `noJev` guard was caught
+ * by, #419) exponent forms like `1e+21`. The pattern decides the FORM, `Number` only converts it.
+ */
+const SETTLE_ATTEMPT_PATTERN = /^[1-9]\d*$/;
+
+/** The flag names that mean something ONLY on a settle row — anywhere else they name no record (#616). */
+const SETTLE_COLUMN_FLAGS = ["--attempt", "--cause"];
+
 /** Rows with no recorded model, printed and never hidden: the legacy log predates the column. */
 const MODEL_UNSTATED = "(unstated)";
 
@@ -145,37 +193,8 @@ const MODEL_UNSTATED = "(unstated)";
  */
 const CALIBRATION_MIN_ROWS = 20;
 
-/**
- * The provenance log's header records the cutoff: entries can only exist from the moment the log
- * was created, so dispatches dated BEFORE it are exempt (a historical dispatch cannot have a
- * provenance entry — the log did not exist). Recorded in the file, not in code, so the cutoff is
- * the deployment moment rather than an arbitrary constant.
- */
-const PROVENANCE_CUTOFF_PREFIX = "# jev-lines provenance — cutoff ";
-
 /** Explicit "the classifier did not run" markers — recorded, not silent (Rule 22). */
 const GAP_MARKERS = ["unavailable", "not classified", "n/a", "ritual gap"];
-
-/**
- * A model id: `<provider>/<id>`. At least one slash, and MULTIPLE are legal — the real ids this
- * repository dispatches include `openrouter/meta/muse-spark-1.3-contributor` and
- * `openrouter/~typesafe/jev-latest` (a single-slash pattern rejected both, measured 2026-11-08).
- */
-const MODEL_ID_PATTERN = /^[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)+$/;
-
-/** `<level> (<conf>)` in the aware column. The numeric RANGE is checked separately (rejects `1.5`). */
-const LEVEL_MODEL_SHAPE = /^level-model:([A-Za-z]+) \((\d+(?:\.\d+)?)\)$/;
-
-/** A provenance row: 3 positional columns plus up to 3 keyed ones. */
-const PROVENANCE_ROW_BASE_COLUMNS = 3;
-const PROVENANCE_ROW_MAX_COLUMNS = 6;
-
-/** Anything shaped like a keyed column — used to reject one placed before the line column. */
-const KEYED_COLUMN_PREFIX = /^(?:stated|model|level-model):/;
-
-const PROVENANCE_COLUMN_HELP =
-	"expected <iso>\\t<label>\\t<line> then any of stated:worktree, model:<provider>/<id>, " +
-	"level-model:<level> (<conf>)";
 
 /** A confidence in the Jev cell: any decimal with a leading digit (0.84, 1.0) — `.5` is not matched. */
 const CONFIDENCE_IN_CELL = /\d\.\d/;
@@ -190,18 +209,16 @@ const HEADER_FIRST_CELL = "date";
 const SEPARATOR_CELL = /^:?-{2,}:?$/;
 
 // ---------------------------------------------------------------------------
-// Errors — the exit code names the class of failure.
+// Errors — the exit code names the class of failure. StructuralError is the module's: the same
+// class the ledger reader throws, so one `instanceof` still decides exit 2 for both.
 // ---------------------------------------------------------------------------
 
-/** The skipped form: a payload with no usable confidence. Exit 1 — a finding. */
+/**
+ * A FINDING the caller can fix: the skipped form (a payload with no usable confidence), and — since
+ * #616 — a settle column whose VALUE is unusable (`--attempt 2.0`, `--cause Transport`). Exit 1, and
+ * nothing is written; exit 2 stays reserved for input the tool cannot read at all.
+ */
 class SkippedFormError extends Error {}
-
-/** Broken input (unparseable JSON, unreadable/empty table). Exit 2 — cannot check, never pass. */
-class StructuralError extends Error {}
-
-function describe(error) {
-	return error instanceof Error ? error.message : String(error);
-}
 
 // ---------------------------------------------------------------------------
 // Mode 1 — the dispatch line.
@@ -263,12 +280,6 @@ function normalizeWorktree(value) {
 	throw new SkippedFormError(
 		`missing/invalid "worktree" ${JSON.stringify(value)} — expected true|false (the classifier's probability > 0.5)`,
 	);
-}
-
-/** `0.84` → "0.84", `0.9` → "0.9", `1` → "1.0" — the log's own style, never a trailing-zero artifact. */
-function formatConfidence(confidence) {
-	const text = (Math.round(confidence * 100) / 100).toFixed(2).replace(/0+$/, "");
-	return text.endsWith(".") ? `${text}0` : text;
 }
 
 // ---------------------------------------------------------------------------
@@ -509,182 +520,52 @@ function loadDispatchExceptions(path) {
 }
 
 // ---------------------------------------------------------------------------
-// Provenance — the line must come from the classifier, not from the conductor's memory.
+// Provenance — the gate's row predicate (issue #596). The reader itself lives in
+// scripts/lib/provenance-ledger.mjs, so the gate and the audits cannot disagree.
 // ---------------------------------------------------------------------------
 
 /**
- * One provenance row: `<iso>\t<label>\t<canonical line>` followed by optional KEYED columns
- * (`stated:worktree`, `model:<id>`, `level-model:<level> (<conf>)`). Tabs, because a task label or
- * a line can contain anything else (the middle dot is not a separator risk; a tab cannot appear in
- * a shell label without quoting).
+ * `--match-row <label> <line> [--provenance <path>]` — the merge gate's question, answered from the
+ * ledger's own bytes: is there a row whose second column is exactly `<label>` and whose third is
+ * exactly `<line>`?
  *
- * The keyed columns are FACTS ABOUT THE RUN, never part of the matched line: the printed `jev:`
- * line is what `--require-provenance` compares exactly, so a new column can never invalidate a row
- * that was already printed, and 3-, 4-, 5- and 6-column rows coexist in one log.
+ * Exit 0 = yes, 1 = no, 2 = the ledger could not be read as a ledger. The predicate is `matchRow`,
+ * i.e. the `awk -F'\t' 'NF >= 3 && $2 == label && $3 == want'` it replaces: no trim, no `\r` strip,
+ * no `#` skip. The file is PARSED FIRST anyway, because a corrupted log must fail closed here as it
+ * does in every other reader — "no match" would be an answer about rows nobody validated, and the
+ * gate would print it as a missing provenance row.
  *
- * `fields`: `{ stated?: string, model?: string, levelModel?: { level, conf } }`.
+ * Silent on 0 and 1: this is a predicate, so the exit status is the report.
  */
-function formatProvenanceEntry(line, label, now, fields = {}) {
-	const columns = [now.toISOString(), label, line];
-	// #456: a field the classifier answered was STATED by the conductor (`worktree`, a process
-	// fact under Rule 5). Absent = all model answers.
-	if (fields.stated) columns.push(`stated:${fields.stated}`);
-	// #468: the model that will run the dispatch, and the model-aware arm's answer. These are the
-	// two facts the ledger never had — which is why it could never answer "was this level right
-	// for this model". Absent when unrecorded: never a guess, never a padded `model:unstated`.
-	if (fields.model) columns.push(`model:${fields.model}`);
-	if (fields.levelModel) {
-		columns.push(`level-model:${fields.levelModel.level} (${formatConfidence(fields.levelModel.conf)})`);
-	}
-	return columns.join("\t");
-}
-
-/**
- * Parse the provenance log. Returns `{ cutoff, entries }`, where `cutoff` is the `YYYY-MM-DD` from
- * the header (null when the file predates headers). A non-comment row that is not exactly three
- * tab-separated fields is a StructuralError — a corrupted provenance log must never read as
- * "no entries", which would silently fail every dispatch or, worse, silently pass none.
- */
-function parseProvenanceLog(text) {
-	let cutoff = null;
-	const entries = [];
-	const rows = text.split(/\r?\n/);
-	for (let index = 0; index < rows.length; index += 1) {
-		const raw = rows[index];
-		if (raw.trim() === "") continue;
-		if (raw.trimStart().startsWith("#")) {
-			const trimmed = raw.trim();
-			// The cutoff is the log's creation INSTANT, not its date: a date-only cutoff
-			// treats every same-day dispatch as "since the cutoff", which would flag the
-			// dispatches that predate the log (the 2026-10-31 live case). No released log
-			// predates this feature, so a date-only header is a structural error rather
-			// than a silently weaker comparison.
-			if (/\bcutoff\s+\d{4}-\d{2}-\d{2}\s*$/.test(trimmed)) {
-				throw new StructuralError(
-					`${PROVENANCE_CUTOFF_PREFIX.trim()} is date-only — the cutoff must be a full ISO instant ` +
-						"(YYYY-MM-DDThh:mm:ss.sssZ); delete the log and reprint the next line with --label",
-				);
-			}
-			const match = /^#.*\bcutoff\s+(\d{4}-\d{2}-\d{2}T[0-9:.]+Z)\s*$/.exec(trimmed);
-			if (match !== null) cutoff = match[1];
-			continue;
+function reportMatchRow(args) {
+	const positional = [];
+	let path = DEFAULT_PROVENANCE_LOG;
+	for (let index = 0; index < args.length; index += 1) {
+		const arg = args[index];
+		if (arg === "--provenance") {
+			if (index + 1 >= args.length) throw new StructuralError("--provenance needs a ledger path");
+			path = args[index + 1];
+			index += 1;
+		} else if (arg.startsWith("--")) {
+			throw new StructuralError(`unknown --match-row option ${JSON.stringify(arg)}\n\n${USAGE}`);
+		} else {
+			positional.push(arg);
 		}
-		entries.push(parseProvenanceRow(raw, index + 1));
 	}
-	return { cutoff, entries };
-}
-
-/**
- * Parse ONE provenance row. The base is three positional columns (`<iso>`, `<label>`, `<line>`);
- * everything after is keyed, optional, any order, each at most once (#468).
- *
- * Fail-closed on every deviation a hand-edit can produce: an unknown key, a duplicate key, a
- * malformed value, a tab inside a value (which arrives as an extra column — the reason keyed
- * columns exist at all), a truncated row, or a keyed column before the line column. A corrupted
- * log must never read as "no entries".
- */
-function parseProvenanceRow(raw, lineNumber) {
-	const malformed = (why) =>
-		new StructuralError(`provenance log line ${lineNumber} is malformed — ${why}; ${PROVENANCE_COLUMN_HELP}`);
-	const parts = raw.split("\t");
-	if (parts.length < PROVENANCE_ROW_BASE_COLUMNS) {
-		throw malformed(`only ${parts.length} tab-separated column(s), and <iso>, <label>, <line> are required`);
+	if (positional.length !== 2) {
+		throw new StructuralError(`--match-row needs <label> <line> (got ${positional.length} positional argument(s))\n\n${USAGE}`);
 	}
-	if (parts.length > PROVENANCE_ROW_MAX_COLUMNS) {
-		throw malformed(`${parts.length} columns — at most ${PROVENANCE_ROW_MAX_COLUMNS} (the base 3 plus 3 keyed)`);
-	}
-	const at = parts[0].trim();
-	const label = parts[1].trim();
-	const line = parts[2].trim();
-	if (label === "" || line === "") throw malformed("the label or the line column is empty");
-	if (KEYED_COLUMN_PREFIX.test(at) || KEYED_COLUMN_PREFIX.test(label)) {
-		throw malformed(`the keyed column ${JSON.stringify(KEYED_COLUMN_PREFIX.test(at) ? at : label)} appears before the line column`);
-	}
-	const entry = { at, label, line, stated: null, model: null, levelModel: null };
-	const seen = new Set();
-	for (const column of parts.slice(PROVENANCE_ROW_BASE_COLUMNS)) {
-		applyProvenanceColumn(entry, column.trim(), seen, malformed);
-	}
-	return entry;
-}
-
-/** Apply one keyed column to `entry`; `malformed(why)` builds the StructuralError to throw. */
-function applyProvenanceColumn(entry, column, seen, malformed) {
-	if (column === "stated:worktree") {
-		if (seen.has("stated")) throw malformed("duplicate `stated:` column");
-		seen.add("stated");
-		entry.stated = "worktree";
-		return;
-	}
-	if (column.startsWith("model:")) {
-		if (seen.has("model")) throw malformed("duplicate `model:` column");
-		const id = column.slice("model:".length);
-		if (!MODEL_ID_PATTERN.test(id)) {
-			throw malformed(`model id ${JSON.stringify(id)} is not <provider>/<id> (no spaces, at least one "/")`);
-		}
-		seen.add("model");
-		entry.model = id;
-		return;
-	}
-	const aware = LEVEL_MODEL_SHAPE.exec(column);
-	if (aware !== null) {
-		if (seen.has("level-model")) throw malformed("duplicate `level-model:` column");
-		const [, level, confText] = aware;
-		if (!LEVELS.includes(level)) throw malformed(`level ${JSON.stringify(level)} is not one of ${LEVELS.join(" | ")}`);
-		const conf = Number(confText);
-		if (!Number.isFinite(conf) || conf < 0 || conf > 1) {
-			throw malformed(`confidence ${confText} is outside [0, 1]`);
-		}
-		seen.add("level-model");
-		entry.levelModel = { level, conf };
-		return;
-	}
-	// Only `worktree` can be stated today; a hand-crafted row claiming any other field was stated
-	// is rejected rather than silently accepted.
-	if (column.startsWith("stated:")) {
-		throw malformed(`the stated column ${JSON.stringify(column)} is not supported — only stated:worktree is`);
-	}
-	if (column.startsWith("level-model:")) {
-		throw malformed(`the level-model column ${JSON.stringify(column)} is not "<level> (<0..1 conf>)"`);
-	}
-	throw malformed(`unknown column ${JSON.stringify(column)}`);
-}
-
-/**
- * Append one provenance row, creating the file (and its cutoff header) on first use. The cutoff is
- * the creation DATE, which is what exempts every dispatch that predates the log.
- */
-function appendProvenanceEntry(path, line, label, now = new Date(), fields = {}) {
-	let existing = "";
-	try {
-		existing = readFileSync(path, "utf8");
-	} catch (error) {
-		if (error.code !== "ENOENT") throw new StructuralError(`${path}: cannot read the provenance log (${describe(error)})`);
-	}
-	const header = existing.trim() === "" ? `${PROVENANCE_CUTOFF_PREFIX}${now.toISOString()}\n` : "";
-	mkdirSync(dirname(path), { recursive: true });
-	appendFileSync(path, `${header}${formatProvenanceEntry(line, label, now, fields)}\n`);
-}
-
-/** Read the provenance log, fail-closed: a missing/empty log cannot verify anything. */
-function loadProvenance(path) {
+	const [label, line] = positional;
 	let text;
 	try {
 		text = readFileSync(path, "utf8");
 	} catch (error) {
-		throw new StructuralError(
-			`${path}: cannot read the provenance log (${describe(error)}) — --require-provenance is fail-closed; ` +
-				"print every dispatch line with `--line '<json>' --label <name>`",
-		);
+		throw new StructuralError(`${path}: cannot read the provenance log (${describe(error)})`);
 	}
-	const parsed = parseProvenanceLog(text);
-	if (parsed.entries.length === 0) {
-		throw new StructuralError(
-			`${path}: no provenance entries — --require-provenance cannot verify a dispatch line it never saw printed`,
-		);
-	}
-	return parsed;
+	parseProvenanceLog(text);
+	return matchRow(text.split("\n"), label, line) ? 0 : 1;
 }
+
 
 /**
  * `YYYY-MM-DD` part of an ISO timestamp. A missing/unrecognisable timestamp sorts LAST (it can
@@ -917,6 +798,57 @@ function reportLine(raw, label, legacy = false) {
 }
 
 /**
+ * The envelope a codemode classifier response carries: a non-blank `api`, a non-blank `model`, a
+ * finite numeric `timestamp` and a non-zero `usage` (`totalTokens`, or the `input`/`output` pair).
+ *
+ * This is a TRIPWIRE against a forgotten call, NOT authentication (#589): a hand-built payload
+ * satisfying these four rules is accepted, so a row that passed here says "the writer was handed a
+ * response-shaped object" — never "a classifier produced this line". No coercion anywhere: every
+ * rule is typeof-strict, because `"42"` and `"2026-11-22"` are exactly how a hand-typed summary
+ * arrives. A row carries no marker for which of the two it was: an old checkout can keep writing
+ * unvalidated rows after this merge, so a reader cannot date-classify a row.
+ */
+function assertResponseEnvelope(payload, source = "--classifier") {
+	const refuse = (why) => {
+		throw new StructuralError(
+			`${source}: not a response-shaped payload — ${why}. Pass the WHOLE codemode response object; ` +
+				"a four-field {level, conf, risk, worktree} summary is not this input.",
+		);
+	};
+	const isFiniteNumber = (value) => typeof value === "number" && Number.isFinite(value);
+	if (payload === null || typeof payload !== "object" || Array.isArray(payload)) refuse("the payload is not an object");
+	// Collect EVERY broken rule, not the first: the bare four-field summary fails three at once and a
+	// refusal that names only `api` sends the caller back twice for the same mistake.
+	const missing = [];
+	if (typeof payload.api !== "string" || payload.api.trim() === "") missing.push("missing api");
+	if (typeof payload.model !== "string" || payload.model.trim() === "") missing.push("missing model");
+	if (!isFiniteNumber(payload.timestamp)) missing.push("missing a numeric timestamp");
+	const usage = payload.usage;
+	const usageIsObject = usage !== null && typeof usage === "object" && !Array.isArray(usage);
+	if (!usageIsObject) missing.push("missing usage");
+	// Either branch stands alone: a total, OR both components as numbers summing above zero. The
+	// second branch needs BOTH components numeric — `{"input":"900","output":84}` is refused, not
+	// coerced. A malformed field the winning branch does not read is ignored (a tripwire, not a parser).
+	const hasTotal = usageIsObject && isFiniteNumber(usage.totalTokens) && usage.totalTokens > 0;
+	const hasPair =
+		usageIsObject &&
+		isFiniteNumber(usage.input) &&
+		usage.input >= 0 &&
+		isFiniteNumber(usage.output) &&
+		usage.output >= 0 &&
+		usage.input + usage.output > 0;
+	if (usageIsObject && !hasTotal && !hasPair) {
+		const untouched = usage.totalTokens === undefined && usage.input === undefined && usage.output === undefined;
+		missing.push(
+			untouched
+				? "missing usage.totalTokens"
+				: "usage is not non-zero — totalTokens must be a number > 0, or input and output must be numbers >= 0 summing above 0",
+		);
+	}
+	if (missing.length > 0) refuse(missing.join(", "));
+}
+
+/**
  * Derive the dispatch line from the classifier's RAW response. This is the only
  * mode whose input is a classifier output rather than a hand-chosen summary:
  * the shape check is the point, not decoration.
@@ -925,7 +857,7 @@ function classifierPayloadToLine(raw, worktreeOverride) {
 	if (raw.trim() === "") {
 		throw new StructuralError(
 			"--classifier needs the raw answers JSON: " +
-				`'{"answers":{"level":{"choice":"medium","confidence":0.84},"risk":{"choice":"C2"},"worktree":{"probability":0.9}}}'`,
+				`'{"api":"typesafe-system-one","model":"~typesafe/jev-latest","timestamp":1795341505611,"usage":{"totalTokens":984},"answers":{"level":{"choice":"medium","confidence":0.84},"risk":{"choice":"C2"},"worktree":{"probability":0.9}}}'`,
 		);
 	}
 	let payload;
@@ -934,6 +866,9 @@ function classifierPayloadToLine(raw, worktreeOverride) {
 	} catch (error) {
 		throw new StructuralError(`--classifier: the argument is not JSON (${describe(error)})`);
 	}
+	// Envelope FIRST: a payload that is not a classifier response is broken input (exit 2), not a
+	// finding about the answers (exit 1) — the two classes exist so a caller can tell them apart.
+	assertResponseEnvelope(payload);
 	const answers = payload && typeof payload === "object" ? payload.answers : undefined;
 	if (answers === null || typeof answers !== "object" || Array.isArray(answers)) {
 		throw new SkippedFormError(
@@ -1051,7 +986,7 @@ function parseDispatchArgs(args) {
 	if (raw.trim() === "") {
 		throw new StructuralError(
 			"--dispatch needs the classifier's raw answers: --dispatch --classifier " +
-				`'{"answers":{"level":{"choice":"medium","confidence":0.84},"risk":{"choice":"C2"},"worktree":{"probability":0.9}}}' --label <name>`,
+				`'{"api":"typesafe-system-one","model":"~typesafe/jev-latest","timestamp":1795341505611,"usage":{"totalTokens":984},"answers":{"level":{"choice":"medium","confidence":0.84},"risk":{"choice":"C2"},"worktree":{"probability":0.9}}}' --label <name>`,
 		);
 	}
 	if (parsed.legacy) {
@@ -1097,6 +1032,9 @@ function reportDispatch(args, provenancePath = DEFAULT_PROVENANCE_LOG) {
 function awareArmLevelModel(raw) {
 	try {
 		const payload = JSON.parse(raw);
+		// The same envelope rule as the blind arm, but INSIDE the try: a malformed second arm is a
+		// measurement that never ran, so it is ignored (diagnostic, no column) — never a blocked dispatch.
+		assertResponseEnvelope(payload, "--classifier-model-aware");
 		const answers = payload === null || typeof payload !== "object" ? undefined : payload.answers;
 		if (answers === null || typeof answers !== "object" || Array.isArray(answers)) {
 			throw new Error('expected the raw classifier response with an "answers" key');
@@ -1105,8 +1043,10 @@ function awareArmLevelModel(raw) {
 		const conf = normalizeConfidence(answers.level?.confidence);
 		return { level, conf };
 	} catch (error) {
+		// The envelope refusal is a full sentence; the diagnostic appends its own.
+		const why = describe(error).replace(/\.$/, "");
 		console.error(
-			`jev-check: aware arm ignored — ${describe(error)}. Arm 2 is a measurement; the blind line stands ` +
+			`jev-check: aware arm ignored — ${why}. Arm 2 is a measurement; the blind line stands ` +
 				"and the dispatch is unaffected.",
 		);
 		return null;
@@ -1135,10 +1075,17 @@ function normalizeModelId(value, flag) {
 // settle can never invalidate a dispatch that already merged.
 // ---------------------------------------------------------------------------
 
-/** One sidecar row: `<ts>\t<label>\t<kind>\t<outcome>\t<verdict|null>\t<nits|null>\t<model-ran|null>`. */
+/**
+ * One sidecar row: `<ts>\t<label>\t<kind>\t<outcome>\t<verdict|null>\t<nits|null>\t<model-ran|null>`
+ * then the OPTIONAL keyed columns `attempt:<n>` / `cause:<c>`, in that order (#616). A row carrying
+ * neither is byte-identical to the pre-#616 row: the extra columns are appended, never padded.
+ */
 function formatOutcomeRow(row) {
 	const cell = (value) => (value === null || value === undefined ? OUTCOME_NULL : String(value));
-	return [row.at, row.label, row.kind, row.outcome, cell(row.verdict), cell(row.nits), cell(row.modelRan)].join("\t");
+	const columns = [row.at, row.label, row.kind, row.outcome, cell(row.verdict), cell(row.nits), cell(row.modelRan)];
+	if (row.attempt !== null && row.attempt !== undefined) columns.push(`${OUTCOME_ATTEMPT_PREFIX}${row.attempt}`);
+	if (row.cause !== null && row.cause !== undefined) columns.push(`${OUTCOME_CAUSE_PREFIX}${row.cause}`);
+	return columns.join("\t");
 }
 
 /**
@@ -1182,16 +1129,53 @@ function parseOutcomesLog(text, path = DEFAULT_OUTCOMES_LOG) {
 	return { cutoff, rows };
 }
 
+/** The row shape every malformed-row refusal quotes, one source for the read path and the writer. */
+const OUTCOMES_ROW_HELP =
+	"<ts>\\t<label>\\t<kind>\\t<outcome>\\t<verdict|null>\\t<nits|null>\\t<model-ran|null>" +
+	" then optional attempt:<n> / cause:transport|manual";
+
+/**
+ * Parse the OPTIONAL keyed columns after the seven fixed cells (#616). Fail-closed like the rest of
+ * the row: an unknown key, a duplicate, an empty column and a value outside the vocabulary are all
+ * malformed, because a row that says `attempt:two` is not a row that says nothing.
+ */
+function parseOutcomeKeyedColumns(columns, malformed) {
+	const seen = new Set();
+	const keyed = { attempt: null, cause: null };
+	for (const column of columns) {
+		if (column === "") throw malformed("an empty keyed column — a stray tab is not a value");
+		if (column.startsWith(OUTCOME_ATTEMPT_PREFIX)) {
+			if (seen.has("attempt")) throw malformed("duplicate `attempt:` column");
+			seen.add("attempt");
+			const value = column.slice(OUTCOME_ATTEMPT_PREFIX.length);
+			if (!SETTLE_ATTEMPT_PATTERN.test(value) || !Number.isSafeInteger(Number(value))) {
+				throw malformed(`attempt ${JSON.stringify(value)} is not an integer >= 1`);
+			}
+			keyed.attempt = Number(value);
+			continue;
+		}
+		if (column.startsWith(OUTCOME_CAUSE_PREFIX)) {
+			if (seen.has("cause")) throw malformed("duplicate `cause:` column");
+			seen.add("cause");
+			const value = column.slice(OUTCOME_CAUSE_PREFIX.length);
+			if (!OUTCOME_CAUSES.includes(value)) {
+				throw malformed(`cause ${JSON.stringify(value)} is not one of ${OUTCOME_CAUSES.join(" | ")}`);
+			}
+			keyed.cause = value;
+			continue;
+		}
+		throw malformed(`unknown keyed column ${JSON.stringify(column)} — expected attempt:<n> or cause:${OUTCOME_CAUSES.join("|")}`);
+	}
+	return keyed;
+}
+
 /** Parse one outcome row, fail-closed on every deviation a hand-edit can produce. */
 function parseOutcomeRow(raw, lineNumber, path = DEFAULT_OUTCOMES_LOG) {
 	const malformed = (why) =>
-		new StructuralError(
-			`${path}: outcome row at line ${lineNumber} is malformed — ${why}; expected ` +
-				"<ts>\\t<label>\\t<kind>\\t<outcome>\\t<verdict|null>\\t<nits|null>\\t<model-ran|null>",
-		);
+		new StructuralError(`${path}: outcome row at line ${lineNumber} is malformed — ${why}; expected ${OUTCOMES_ROW_HELP}`);
 	const parts = raw.split("\t").map((part) => part.trim());
-	if (parts.length !== OUTCOMES_ROW_COLUMNS) {
-		throw malformed(`${parts.length} tab-separated column(s), expected ${OUTCOMES_ROW_COLUMNS}`);
+	if (parts.length < OUTCOMES_ROW_COLUMNS) {
+		throw malformed(`${parts.length} tab-separated column(s), expected ${OUTCOMES_ROW_COLUMNS} plus optional keyed columns`);
 	}
 	const [at, label, kind, outcome, verdict, nits, modelRan] = parts;
 	if (at === "" || label === "") throw malformed("the timestamp or the label column is empty");
@@ -1208,6 +1192,7 @@ function parseOutcomeRow(raw, lineNumber, path = DEFAULT_OUTCOMES_LOG) {
 	if (modelRan !== OUTCOME_NULL && !MODEL_ID_PATTERN.test(modelRan)) {
 		throw malformed(`model-ran ${JSON.stringify(modelRan)} is not <provider>/<id> or null`);
 	}
+	const keyed = parseOutcomeKeyedColumns(parts.slice(OUTCOMES_ROW_COLUMNS), malformed);
 	return {
 		at,
 		label,
@@ -1216,6 +1201,8 @@ function parseOutcomeRow(raw, lineNumber, path = DEFAULT_OUTCOMES_LOG) {
 		verdict: verdict === OUTCOME_NULL ? null : verdict,
 		nits: nits === OUTCOME_NULL ? null : Number(nits),
 		modelRan: modelRan === OUTCOME_NULL ? null : modelRan,
+		attempt: keyed.attempt,
+		cause: keyed.cause,
 	};
 }
 
@@ -1258,18 +1245,65 @@ function appendOutcomeEntry(path, row, now = new Date()) {
 }
 
 /**
+ * `--attempt N`: which attempt did the work. A malformed value is a FINDING (exit 1, no row), not a
+ * structural failure: the row is being written now, so the caller can repair the value — and an exit
+ * code that says "one bad value" keeps it distinct from the exit-2 class that means the log itself
+ * cannot be joined. The FORM is decided by the pattern; `Number` converts only what the pattern
+ * allowed, which is what the `noJev` guard's coercion path (#419) got wrong.
+ */
+function parseAttemptColumn(raw) {
+	// A NUMBER is already a number: the CLI's string form is the one that needs the pattern. A safe
+	// integer >= 1 is the whole contract on this branch, so `attempt: 2` from a caller is accepted.
+	if (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1) return raw;
+	if (typeof raw !== "string" || !SETTLE_ATTEMPT_PATTERN.test(raw)) {
+		throw new SkippedFormError(
+			`--attempt must be an integer >= 1 in plain digits (got ${JSON.stringify(raw)}) — "0", "2.0", "2 ", ` +
+				'"+2", "0x2" and "1e+21" are refused, never coerced into a valid value',
+		);
+	}
+	const attempt = Number(raw);
+	if (!Number.isSafeInteger(attempt)) {
+		throw new SkippedFormError(
+			`--attempt must be an integer >= 1 in plain digits (got ${JSON.stringify(raw)}) — beyond Number.MAX_SAFE_INTEGER, ` +
+				"so the row would not round-trip it",
+		);
+	}
+	return attempt;
+}
+
+/**
+ * `--cause transport|manual`: exactly those two words, case-sensitive. A retry that inherited its
+ * label died on transport; a stop the conductor asked for is manual. Nothing else is a cause we can
+ * name, and `Transport` is a different value, not a sloppy spelling of this one.
+ */
+function parseCauseColumn(raw) {
+	if (typeof raw !== "string" || !OUTCOME_CAUSES.includes(raw)) {
+		throw new SkippedFormError(
+			`--cause must be exactly ${OUTCOME_CAUSES.join(" or ")} (got ${JSON.stringify(raw)}) — case-sensitive, ` +
+				"no prefix or suffix",
+		);
+	}
+	return raw;
+}
+
+/**
  * Settle one dispatch: append what happened, keyed by the label its provenance row carries.
  *
  * Every refusal is a StructuralError (exit 2) rather than a repaired row: an unknown label, a
  * duplicate settle, an unknown kind/outcome/verdict, `--nits` without a verdict or a non-integer,
- * and a malformed `--model-ran`. A settle that guessed would poison the only ground truth there is.
+ * and a malformed `--model-ran`. The two #616 columns are the deliberate exception — they are pure
+ * values, validated before any join, and a malformed `--attempt`/`--cause` is the exit-1 finding class
+ * (`parseAttemptColumn`). A settle that guessed would poison the only ground truth there is.
  */
 function reportSettle(label, options = {}, outcomesPath = DEFAULT_OUTCOMES_LOG, provenancePath = DEFAULT_PROVENANCE_LOG) {
-	const { kind, outcome, verdict = null, nits = null, modelRan = null } = options;
+	const { kind, outcome, verdict = null, nits = null, modelRan = null, attempt = null, cause = null } = options;
 	if (typeof label !== "string" || label.trim() === "") {
 		throw new StructuralError("--settle needs the dispatch label — the same one the provenance row carries");
 	}
 	const name = label.trim();
+	// #616: settle the run-provenance columns FIRST — they must be refused before any log is read.
+	const attemptColumn = attempt === null ? null : parseAttemptColumn(attempt);
+	const causeColumn = cause === null ? null : parseCauseColumn(cause);
 	if (!OUTCOME_KINDS.includes(kind)) {
 		throw new StructuralError(
 			`--settle needs --kind ${OUTCOME_KINDS.join("|")} (got ${JSON.stringify(kind)}) — reviews are recorded ` +
@@ -1305,11 +1339,14 @@ function reportSettle(label, options = {}, outcomesPath = DEFAULT_OUTCOMES_LOG, 
 				"is append-only and is never overwritten; correct the line in place if it is wrong",
 		);
 	}
-	appendOutcomeEntry(outcomesPath, { label: name, kind, outcome, verdict, nits, modelRan });
+	appendOutcomeEntry(outcomesPath, { label: name, kind, outcome, verdict, nits, modelRan, attempt: attemptColumn, cause: causeColumn });
 	console.log(
 		`jev-check: settled ${JSON.stringify(name)} — ${kind} ${outcome}` +
 			`${verdict === null ? "" : ` ${verdict}`}${nits === null ? "" : ` (${nits} nit(s))`}` +
-			`${modelRan === null ? "" : ` ran ${modelRan}`} → ${outcomesPath}`,
+			`${modelRan === null ? "" : ` ran ${modelRan}`}` +
+			`${attemptColumn === null ? "" : ` · attempt ${attemptColumn}`}` +
+			`${causeColumn === null ? "" : ` · cause ${causeColumn}`}` +
+			` → ${outcomesPath}`,
 	);
 	return 0;
 }
@@ -1554,6 +1591,15 @@ function assertStructural(run, messagePattern, label) {
 	return error;
 }
 
+/** Assert a finding is the exit-1 class (a SkippedFormError) — the answers are the problem, not the input. */
+function assertSkippedForm(run, messagePattern, label) {
+	const error = assertRejects(run, messagePattern, label);
+	if (!(error instanceof SkippedFormError)) {
+		throw new Error(`${label}: expected a SkippedFormError (exit 1), got ${error.constructor.name}`);
+	}
+	return error;
+}
+
 /** Run a mode, capture its stdout/stderr, and restore the console — a case can then assert messages. */
 function captureConsole(run) {
 	const out = [];
@@ -1573,6 +1619,23 @@ function captureConsole(run) {
 const PROVENANCE_HEADER = "# jev-lines provenance — cutoff 2026-11-01T00:00:00.000Z";
 const OUTCOMES_HEADER = "# jev-outcomes — cutoff 2026-11-01T00:00:00.000Z";
 const FIXTURE_LINE = "jev: medium (0.84) · C2 · worktree y";
+
+/**
+ * A classifier response the tool accepts (#589): the envelope is the prerequisite, `answers` is the
+ * observation under test. `envelope(undefined)` is the faithful "I passed the summary, not the
+ * response" shape — valid envelope, no answers — so a missing-answers case still tests its own path.
+ * `overrides` last, so a case can break exactly one envelope field (`envelope(answers, {model: ""})`).
+ */
+function envelope(answers, overrides = {}) {
+	return {
+		api: "typesafe-system-one",
+		model: "~typesafe/jev-latest",
+		timestamp: 1795341505611,
+		usage: { totalTokens: 984 },
+		answers,
+		...overrides,
+	};
+}
 
 /** One provenance row; `extra` columns are appended verbatim as keyed columns. */
 function provenanceRow(label, line, ...extra) {
@@ -2019,13 +2082,13 @@ const SELFTEST_CASES = [
 		name: "--classifier: derives the line from the raw answers object",
 		run() {
 			const line = classifierPayloadToLine(
-				JSON.stringify({
-					answers: {
+				JSON.stringify(
+					envelope({
 						level: { choice: "medium", confidence: 0.63 },
 						risk: { choice: "C1" },
 						worktree: { probability: 0.85 },
-					},
-				}),
+					}),
+				),
 			);
 			assertEqual(line, "jev: medium (0.63) \u00b7 C1 \u00b7 worktree y", "derived line");
 		},
@@ -2033,13 +2096,13 @@ const SELFTEST_CASES = [
 	{
 		name: "--classifier --worktree: a stated process fact wins over the probability (#456)",
 		run() {
-			const raw = JSON.stringify({
-				answers: {
+			const raw = JSON.stringify(
+				envelope({
 					level: { choice: "medium", confidence: 0.64 },
 					risk: { choice: "C2" },
 					worktree: { probability: 0.14 },
-				},
-			});
+				}),
+			);
 			// The classifier says n (p=0.14); Rule 5 says a src change runs in a worktree.
 			assertEqual(
 				classifierPayloadToLine(raw, true),
@@ -2066,13 +2129,13 @@ const SELFTEST_CASES = [
 			const dir = mkdtempSync(join(tmpdir(), "jev-stated-"));
 			try {
 				const path = join(dir, "prov.log");
-				const raw = JSON.stringify({
-					answers: {
+				const raw = JSON.stringify(
+					envelope({
 						level: { choice: "high", confidence: 0.71 },
 						risk: { choice: "C1" },
 						worktree: { probability: 0.22 },
-					},
-				});
+					}),
+				);
 				const line = classifierPayloadToLine(raw, true);
 				appendProvenanceEntry(path, line, "impl-456", new Date("2026-11-07T13:00:00.000Z"), { stated: "worktree" });
 				const text = readFileSync(path, "utf8");
@@ -2117,29 +2180,144 @@ const SELFTEST_CASES = [
 	{
 		name: "--classifier: a summary object (not the raw answers) is the skipped form",
 		run() {
-			let message = "";
-			try {
-				classifierPayloadToLine('{"level":"medium","conf":0.63,"risk":"C1","worktree":true}');
-			} catch (error) {
-				message = error.message;
-			}
-			if (!/raw classifier response/.test(message)) {
-				throw new Error(`expected a raw-response rejection, got ${JSON.stringify(message)}`);
-			}
+			// The faithful shape: a valid response envelope with NO answers — what a caller who typed the
+			// four-field summary instead of pasting the response actually hands over. Envelope-first must
+			// not swallow this into exit 2; it stays the finding class (exit 1) it names.
+			assertSkippedForm(
+				() => classifierPayloadToLine(JSON.stringify(envelope(undefined))),
+				/raw classifier response/,
+				"summary payload",
+			);
+			// Control: the SAME answers-less object with no envelope is broken input (exit 2), so the two
+			// classes are separated by the envelope, not by the caller's intent.
+			assertStructural(
+				() => classifierPayloadToLine(JSON.stringify({ answers: undefined })),
+				/not a response-shaped payload/,
+				"no envelope",
+			);
 		},
 	},
 	{
 		name: "--classifier: a missing worktree probability is rejected",
 		run() {
-			let message = "";
-			try {
-				classifierPayloadToLine('{"answers":{"level":{"choice":"medium","confidence":0.63},"risk":{"choice":"C1"}}}');
-			} catch (error) {
-				message = error.message;
+			assertSkippedForm(
+				() =>
+					classifierPayloadToLine(
+						JSON.stringify(envelope({ level: { choice: "medium", confidence: 0.63 }, risk: { choice: "C1" } })),
+					),
+				/answers\.worktree\.probability/,
+				"missing probability",
+			);
+		},
+	},
+
+	// --- #589: the response envelope ----------------------------------------
+	{
+		name: "#589 envelope: a payload without api/model/timestamp/usage is broken input (exit 2, nothing written)",
+		run() {
+			const answers = { level: { choice: "medium", confidence: 0.81 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } };
+			const cases = [
+				["bare answers payload", { answers }, /not a response-shaped payload/],
+				["bare answers names usage", { answers }, /usage/],
+				["blank api", envelope(answers, { api: "  " }), /missing api/],
+				["blank model", envelope(answers, { model: "" }), /missing model/],
+				["string timestamp", envelope(answers, { timestamp: "2026-11-22" }), /numeric timestamp/],
+				["null usage", envelope(answers, { usage: null }), /missing usage/],
+				["array usage", envelope(answers, { usage: [] }), /missing usage/],
+				["zero usage", envelope(answers, { usage: { totalTokens: 0 } }), /usage is not non-zero/],
+				["one component only", envelope(answers, { usage: { input: 900 } }), /usage is not non-zero/],
+			];
+			for (const [label, payload, pattern] of cases) {
+				assertStructural(() => classifierPayloadToLine(JSON.stringify(payload)), pattern, label);
 			}
-			if (!/answers\.worktree\.probability/.test(message)) {
-				throw new Error(`expected a probability rejection, got ${JSON.stringify(message)}`);
+			// Exit 2 is the class; "nothing appended" is the other half: a refused payload writes no row.
+			withTempPair(
+				() => {},
+				({ provenance }) => {
+					assertStructural(
+						() => reportClassifier(JSON.stringify({ answers }), "impl-589", provenance),
+						/missing api/,
+						"bare payload through the CLI path",
+					);
+					assertEqual(readIfExists(provenance), null, "a refused payload writes no row");
+				},
+			);
+		},
+	},
+	{
+		name: "#589 envelope: usage is typeof-strict — no coercion, no sign slip",
+		run() {
+			const answers = { level: { choice: "medium", confidence: 0.81 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } };
+			const usages = [
+				["string totalTokens", { totalTokens: "42" }],
+				["negative totalTokens", { totalTokens: -1 }],
+				["negative component", { input: -5, output: 6 }],
+				["string input", { input: "900", output: 84 }],
+				["zero pair", { input: 0, output: 0 }],
+				["null totalTokens", { totalTokens: null }],
+			];
+			for (const [label, usage] of usages) {
+				assertStructural(
+					() => classifierPayloadToLine(JSON.stringify(envelope(answers, { usage }))),
+					/usage is not non-zero/,
+					label,
+				);
 			}
+		},
+	},
+	{
+		name: "#589 envelope: the input/output alternative is accepted, and the envelope precedes the answers",
+		run() {
+			const answers = { level: { choice: "medium", confidence: 0.72 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } };
+			// No totalTokens: `input + output` is the other shape a real response carries.
+			assertEqual(
+				classifierPayloadToLine(JSON.stringify(envelope(answers, { usage: { input: 900, output: 84 } }))),
+				"jev: medium (0.72) \u00b7 C2 \u00b7 worktree y",
+				"pair branch accepted",
+			);
+			// Envelope first: the SAME broken answers are the finding class (exit 1) under a valid
+			// envelope and the input class (exit 2) with none. Order decides, never the answers.
+			const broken = { level: { choice: "medium", confidence: 0.72 }, risk: { choice: "C2" } };
+			assertSkippedForm(
+				() => classifierPayloadToLine(JSON.stringify(envelope(broken))),
+				/answers\.worktree\.probability/,
+				"enveloped, broken answers",
+			);
+			assertStructural(
+				() => classifierPayloadToLine(JSON.stringify({ answers: broken })),
+				/not a response-shaped payload/,
+				"bare, broken answers",
+			);
+		},
+	},
+	{
+		name: "#589 envelope: a bare aware payload is ignored — no level-model column, the blind row stands",
+		run() {
+			const raw = JSON.stringify(
+				envelope({ level: { choice: "medium", confidence: 0.72 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } }),
+			);
+			const bareAware = JSON.stringify({
+				answers: { level: { choice: "minimal", confidence: 0.61 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } },
+			});
+			withTempPair(
+				() => {},
+				({ provenance }) => {
+					const result = captureConsole(() =>
+						reportClassifier(raw, "impl-589", provenance, undefined, {
+							model: "deepseek/deepseek-flash",
+							awareRaw: bareAware,
+						}),
+					);
+					assertEqual(result.code, 0, "exit code stays 0 — a measurement never blocks");
+					assertEqual(result.out, "jev: medium (0.72) \u00b7 C2 \u00b7 worktree y", "the blind line stands");
+					if (!/aware arm ignored — .*not a response-shaped payload/.test(result.err)) {
+						throw new Error(`expected the aware refusal diagnostic, got ${JSON.stringify(result.err)}`);
+					}
+					const entry = parseProvenanceLog(readFileSync(provenance, "utf8")).entries[0];
+					assertEqual(entry.levelModel, null, "no level-model column");
+					assertEqual(entry.model, "deepseek/deepseek-flash", "the model is still recorded");
+				},
+			);
 		},
 	},
 	{
@@ -2175,7 +2353,7 @@ const SELFTEST_CASES = [
 			assertEqual(read(), "", "a legacy line must not mint a row");
 			// Control: the CLASSIFIER path DOES write one, so the assertion above discriminates.
 			reportClassifier(
-				JSON.stringify({ answers: { level: { choice: "high", confidence: 0.62 }, risk: { choice: "C2" }, worktree: { probability: 0.2 } } }),
+				JSON.stringify(envelope({ level: { choice: "high", confidence: 0.62 }, risk: { choice: "C2" }, worktree: { probability: 0.2 } })),
 				"legit",
 				path,
 			);
@@ -2555,9 +2733,9 @@ const SELFTEST_CASES = [
 			withTempPair(
 				() => {},
 				({ provenance }) => {
-					const raw = JSON.stringify({
-						answers: { level: { choice: "medium", confidence: 0.72 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } },
-					});
+					const raw = JSON.stringify(
+						envelope({ level: { choice: "medium", confidence: 0.72 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } }),
+					);
 					const result = captureConsole(() =>
 						reportClassifier(raw, "impl-468", provenance, undefined, { model: "deepseek/deepseek-flash" }),
 					);
@@ -2574,7 +2752,7 @@ const SELFTEST_CASES = [
 	{
 		name: "--model: a malformed id is refused, and --line refuses it outright",
 		run() {
-			const raw = JSON.stringify({ answers: { level: { choice: "low", confidence: 0.5 }, risk: { choice: "C3" }, worktree: { probability: 0.2 } } });
+			const raw = JSON.stringify(envelope({ level: { choice: "low", confidence: 0.5 }, risk: { choice: "C3" }, worktree: { probability: 0.2 } }));
 			assertStructural(
 				() => parseLineArgs([raw, "--model", "claude"]),
 				/needs a model id shaped/,
@@ -2587,7 +2765,7 @@ const SELFTEST_CASES = [
 	{
 		name: "--classifier-model-aware without --model exits 2",
 		run() {
-			const raw = JSON.stringify({ answers: { level: { choice: "medium", confidence: 0.72 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } } });
+			const raw = JSON.stringify(envelope({ level: { choice: "medium", confidence: 0.72 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } }));
 			withTempPair(
 				() => {},
 				({ provenance }) => {
@@ -2605,8 +2783,8 @@ const SELFTEST_CASES = [
 	{
 		name: "--classifier-model-aware: records level-model, prints ONE line (the blind arm's)",
 		run() {
-			const raw = JSON.stringify({ answers: { level: { choice: "medium", confidence: 0.72 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } } });
-			const aware = JSON.stringify({ answers: { level: { choice: "minimal", confidence: 0.61 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } } });
+			const raw = JSON.stringify(envelope({ level: { choice: "medium", confidence: 0.72 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } }));
+			const aware = JSON.stringify(envelope({ level: { choice: "minimal", confidence: 0.61 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } }));
 			withTempPair(
 				() => {},
 				({ provenance }) => {
@@ -2635,8 +2813,8 @@ const SELFTEST_CASES = [
 	{
 		name: "blind isolation: the printed line is byte-identical with and without model/aware data",
 		run() {
-			const raw = JSON.stringify({ answers: { level: { choice: "high", confidence: 0.53 }, risk: { choice: "C1" }, worktree: { probability: 0.7 } } });
-			const aware = JSON.stringify({ answers: { level: { choice: "xhigh", confidence: 0.44 }, risk: { choice: "C1" }, worktree: { probability: 0.7 } } });
+			const raw = JSON.stringify(envelope({ level: { choice: "high", confidence: 0.53 }, risk: { choice: "C1" }, worktree: { probability: 0.7 } }));
+			const aware = JSON.stringify(envelope({ level: { choice: "xhigh", confidence: 0.44 }, risk: { choice: "C1" }, worktree: { probability: 0.7 } }));
 			const plain = captureConsole(() => reportClassifier(raw)).out;
 			const withModel = captureConsole(() => reportClassifier(raw, undefined, undefined, undefined, { model: "deepseek/deepseek-flash" })).out;
 			const withAware = captureConsole(() =>
@@ -2650,7 +2828,7 @@ const SELFTEST_CASES = [
 	{
 		name: "arm 2 failure falls back to blind-only (a measurement never blocks a dispatch)",
 		run() {
-			const raw = JSON.stringify({ answers: { level: { choice: "medium", confidence: 0.72 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } } });
+			const raw = JSON.stringify(envelope({ level: { choice: "medium", confidence: 0.72 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } }));
 			withTempPair(
 				() => {},
 				({ provenance }) => {
@@ -2672,7 +2850,7 @@ const SELFTEST_CASES = [
 	{
 		name: "--dispatch: prints the line and the paste text, appends the row, and the row is BYTE-IDENTICAL to --classifier's",
 		run() {
-			const raw = JSON.stringify({ answers: { level: { choice: "high", confidence: 0.62 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } } });
+			const raw = JSON.stringify(envelope({ level: { choice: "high", confidence: 0.62 }, risk: { choice: "C2" }, worktree: { probability: 0.9 } }));
 			withTempPair(
 				() => {},
 				({ provenance }) => {
@@ -2715,7 +2893,7 @@ const SELFTEST_CASES = [
 	{
 		name: "--dispatch without --label exits 2 (a row with no label is invisible to --settle and the gate)",
 		run() {
-			const raw = JSON.stringify({ answers: { level: { choice: "low", "confidence": 0.5 }, risk: { choice: "C3" }, worktree: { probability: 0.2 } } });
+			const raw = JSON.stringify(envelope({ level: { choice: "low", "confidence": 0.5 }, risk: { choice: "C3" }, worktree: { probability: 0.2 } }));
 			withTempPair(
 				() => {},
 				({ provenance }) => {
@@ -2733,7 +2911,7 @@ const SELFTEST_CASES = [
 	{
 		name: "--dispatch then --settle on that label succeeds FIRST TRY (the #500 acceptance case)",
 		run() {
-			const raw = JSON.stringify({ answers: { level: { choice: "high", confidence: 0.62 }, risk: { choice: "C2" }, worktree: { probability: 0.8 } } });
+			const raw = JSON.stringify(envelope({ level: { choice: "high", confidence: 0.62 }, risk: { choice: "C2" }, worktree: { probability: 0.8 } }));
 			withTempPair(
 				() => {},
 				({ provenance, outcomes }) => {
@@ -2879,6 +3057,227 @@ const SELFTEST_CASES = [
 					);
 				},
 			);
+		},
+	},
+
+	// --- #616: --settle --attempt / --cause ----------------------------------
+	{
+		name: "--settle --attempt 2 --cause transport: both keyed columns land on the row and parse back",
+		run() {
+			withTempPair(
+				({ provenance }) => {
+					writeFileSync(provenance, `${provenanceLogFixture(provenanceRow("impl-616", FIXTURE_LINE))}\n`);
+				},
+				({ provenance, outcomes }) => {
+					const result = captureConsole(() =>
+						reportSettle(
+							"impl-616",
+							{ kind: "impl", outcome: "done", verdict: "approve-with-nits", nits: 1, modelRan: "deepseek/deepseek-flash", attempt: 2, cause: "transport" },
+							outcomes,
+							provenance,
+						),
+					);
+					assertEqual(result.code, 0, "exit code");
+					const row = readFileSync(outcomes, "utf8").trimEnd().split("\n")[1];
+					const cells = row.split("\t");
+					assertEqual(cells.length, OUTCOMES_ROW_COLUMNS + 2, "7 fixed cells + 2 keyed");
+					// The fixed prefix is untouched by the new columns — same cells, same order.
+					assertEqual(cells.slice(1, 7).join("\t"), "impl-616\timpl\tdone\tapprove-with-nits\t1\tdeepseek/deepseek-flash", "fixed cells");
+					assertEqual(cells[7], "attempt:2", "attempt column");
+					assertEqual(cells[8], "cause:transport", "cause column");
+					const parsed = parseOutcomesLog(readFileSync(outcomes, "utf8"), outcomes).rows[0];
+					assertEqual(parsed.attempt, 2, "attempt round-trips as a number");
+					assertEqual(parsed.cause, "transport", "cause round-trips");
+					if (!/attempt 2/.test(result.out) || !/cause transport/.test(result.out)) {
+						throw new Error(`the receipt must state both columns, got ${JSON.stringify(result.out)}`);
+					}
+				},
+			);
+		},
+	},
+	{
+		name: "--settle: a row with NEITHER column is byte-identical to the pre-#616 row (captured fixture)",
+		run() {
+			// Both literals were captured by running the PRE-change script (`dev @ 26d2cb7`) in a scratch
+			// directory and copying its sidecar row, timestamp included. Editing either literal is how a
+			// byte-identity claim rots; they are the pre-change shape, not a paraphrase of it.
+			assertEqual(
+				formatOutcomeRow({
+					at: "2026-11-28T13:46:04.545Z",
+					label: "impl-616",
+					kind: "impl",
+					outcome: "done",
+					verdict: "approve-with-nits",
+					nits: 1,
+					modelRan: "deepseek/deepseek-flash",
+				}),
+				"2026-11-28T13:46:04.545Z\timpl-616\timpl\tdone\tapprove-with-nits\t1\tdeepseek/deepseek-flash",
+				"the fully populated pre-#616 row",
+			);
+			assertEqual(
+				formatOutcomeRow({ at: "2026-11-28T13:46:06.482Z", label: "impl-bare", kind: "probe", outcome: "stopped", attempt: null, cause: null }),
+				"2026-11-28T13:46:06.482Z\timpl-bare\tprobe\tstopped\tnull\tnull\tnull",
+				"the all-null pre-#616 row (explicit nulls behave like absent columns)",
+			);
+			// And end to end: a settle with neither flag writes that same seven-cell row.
+			withTempPair(
+				({ provenance }) => {
+					writeFileSync(provenance, `${provenanceLogFixture(provenanceRow("impl-616", FIXTURE_LINE))}\n`);
+				},
+				({ provenance, outcomes }) => {
+					captureConsole(() =>
+						reportSettle(
+							"impl-616",
+							{ kind: "impl", outcome: "done", verdict: "approve-with-nits", nits: 1, modelRan: "deepseek/deepseek-flash" },
+							outcomes,
+							provenance,
+						),
+					);
+					const written = readFileSync(outcomes, "utf8").trimEnd().split("\n")[1];
+					if (!/^\d{4}-\d{2}-\d{2}T[0-9:.]+Z\t/.test(written)) {
+						throw new Error(`the timestamp column changed shape: ${JSON.stringify(written)}`);
+					}
+					assertEqual(
+						written.split("\t").slice(1).join("\t"),
+						"impl-616\timpl\tdone\tapprove-with-nits\t1\tdeepseek/deepseek-flash",
+						"every cell after the timestamp is the pre-#616 cell",
+					);
+					assertEqual(written.split("\t").length, OUTCOMES_ROW_COLUMNS, "no padding, no extra column");
+				},
+			);
+		},
+	},
+	{
+		name: "--attempt: every malformed value is an exit-1 finding and writes no row (no coercion, the #419 trap)",
+		run() {
+			// The coercion path the noJev guard was caught by: `Number()` alone turns `2.0`, `2 `, `0x2`
+			// and `1e+21` into numbers. Every one of these must be refused WITHOUT reaching the log.
+			for (const bad of ["0", "-1", "+2", "2 ", " 2", "2.0", "1e+21", "1e-7", "0x2", "two", "", "99999999999999999999"]) {
+				assertSkippedForm(() => parseAttemptColumn(bad), /--attempt must be an integer >= 1/, `--attempt ${JSON.stringify(bad)}`);
+				assertSkippedForm(
+					() => parseSettleArgs(["impl-616", "--kind", "impl", "--outcome", "done", "--attempt", bad]),
+					/--attempt must be an integer >= 1/,
+					`CLI --attempt ${JSON.stringify(bad)}`,
+				);
+			}
+			// 1 and 2 are the accepted integers; they land on the row as plain digits.
+			assertEqual(parseAttemptColumn("1"), 1, "attempt 1");
+			assertEqual(parseAttemptColumn("2"), 2, "attempt 2");
+			assertEqual(parseAttemptColumn("12"), 12, "attempt 12");
+			withTempPair(
+				({ provenance }) => {
+					writeFileSync(provenance, `${provenanceLogFixture(provenanceRow("impl-616", FIXTURE_LINE))}\n`);
+				},
+				({ provenance, outcomes }) => {
+					assertSkippedForm(
+						() => reportSettle("impl-616", { kind: "impl", outcome: "done", attempt: 0 }, outcomes, provenance),
+						/--attempt must be an integer >= 1/,
+						"reportSettle refuses a 0 attempt",
+					);
+					assertEqual(readIfExists(outcomes), null, "no malformed attempt created a row");
+				},
+			);
+		},
+	},
+	{
+		name: "--cause: only exactly `transport` or `manual` is accepted — case, padding and prefixes are findings",
+		run() {
+			for (const bad of ["Transport", "TRANSPORT", "transport ", " transport", "transport,manual", "retry", "", "manual-exit"]) {
+				assertSkippedForm(() => parseCauseColumn(bad), /--cause must be exactly transport or manual/, `--cause ${JSON.stringify(bad)}`);
+			}
+			assertEqual(parseCauseColumn("transport"), "transport", "transport");
+			assertEqual(parseCauseColumn("manual"), "manual", "manual");
+			withTempPair(
+				({ provenance }) => {
+					writeFileSync(provenance, `${provenanceLogFixture(provenanceRow("impl-616", FIXTURE_LINE))}\n`);
+				},
+				({ provenance, outcomes }) => {
+					assertSkippedForm(
+						() => reportSettle("impl-616", { kind: "impl", outcome: "done", cause: "Transport" }, outcomes, provenance),
+						/--cause must be exactly transport or manual/,
+						"reportSettle refuses `Transport`",
+					);
+					assertEqual(readIfExists(outcomes), null, "no malformed cause created a row");
+				},
+			);
+		},
+	},
+	{
+		name: "--attempt/--cause with no value (or the next flag) is a missing value, never a swallowed one",
+		run() {
+			assertSkippedForm(
+				() => parseSettleArgs(["impl-616", "--kind", "impl", "--outcome", "done", "--attempt"]),
+				/--attempt needs a value/,
+				"--attempt at the end of the line",
+			);
+			assertSkippedForm(
+				() => parseSettleArgs(["impl-616", "--kind", "impl", "--outcome", "done", "--attempt", "--cause", "transport"]),
+				/--attempt needs a value — "--cause" is the next flag/,
+				"--attempt followed by a flag",
+			);
+			assertSkippedForm(
+				() => parseSettleArgs(["impl-616", "--kind", "impl", "--outcome", "done", "--cause"]),
+				/--cause needs a value/,
+				"--cause at the end of the line",
+			);
+			// The valid pair still parses, so the refusal is about the VALUE, not the flag.
+			const parsed = parseSettleArgs(["impl-616", "--kind", "impl", "--outcome", "done", "--attempt", "2", "--cause", "transport"]);
+			assertEqual(parsed.options.attempt, 2, "attempt parsed");
+			assertEqual(parsed.options.cause, "transport", "cause parsed");
+		},
+	},
+	{
+		name: "--attempt/--cause WITHOUT --settle: refused as a misuse that names the column (exit 2)",
+		run() {
+			for (const argv of [["--attempt", "2"], ["--cause", "transport"], ["--calibrate", "--attempt", "2"], ["--ledger", ".development/investigations/jev-calibration-log.md", "--cause", "manual"]]) {
+				const result = captureConsole(() => main(argv));
+				assertEqual(result.code, 2, `${JSON.stringify(argv)} exit code`);
+				if (!/is a --settle COLUMN, not a ledger field/.test(result.err) || !/--settle <label>/.test(result.err)) {
+					throw new Error(`${JSON.stringify(argv)}: the refusal must name the misuse, got ${JSON.stringify(result.err)}`);
+				}
+			}
+		},
+	},
+	{
+		name: "--calibrate reads a #616 row: the keyed columns never change the cohort or the join",
+		run() {
+			withTempPair(
+				({ provenance, outcomes }) => {
+					writeFileSync(provenance, `${provenanceLogFixture(provenanceRow("impl-616", FIXTURE_LINE))}\n`);
+					writeFileSync(
+						outcomes,
+						`${outcomesLogFixture(`${outcomeRow("impl-616", "impl", "done", "approve")}\tattempt:2\tcause:transport`)}\n`,
+					);
+				},
+				({ provenance, outcomes }) => {
+					const out = captureConsole(() => reportCalibration(provenance, outcomes)).out;
+					if (!/eligible 1 \/ settled 1/.test(out)) throw new Error(`the row still joins and counts: ${JSON.stringify(out)}`);
+				},
+			);
+		},
+	},
+	{
+		name: "the outcome reader is fail-closed on a malformed keyed column (hand-edited rows)",
+		run() {
+			const row = (extra) => `${outcomesLogFixture(`${outcomeRow("impl-616", "impl", "done", "approve")}${extra}`)}\n`;
+			for (const [extra, why, label] of [
+				["\tattempt:0", /attempt "0" is not an integer >= 1/, "attempt 0"],
+				["\tattempt:2.0", /attempt "2\.0" is not an integer >= 1/, "attempt 2.0"],
+				["\tcause:Transport", /cause "Transport" is not one of transport \| manual/, "cause Transport"],
+				["\tattempt:2\tattempt:3", /duplicate `attempt:` column/, "duplicate attempt"],
+				["\tmodel:x/y", /unknown keyed column "model:x\/y"/, "unknown key"],
+				["\t", /empty keyed column/, "stray tab"],
+			]) {
+				assertStructural(() => parseOutcomesLog(row(extra), "fixture.log"), why, label);
+			}
+			// A well-formed pair parses back to the same values the writer produced.
+			const parsed = parseOutcomesLog(row("\tattempt:1\tcause:manual"), "fixture.log").rows[0];
+			assertEqual(parsed.attempt, 1, "attempt 1 round-trips");
+			assertEqual(parsed.cause, "manual", "manual round-trips");
+			// Any order is legal, exactly like the provenance row's keyed columns.
+			const reversed = parseOutcomesLog(row("\tcause:manual\tattempt:1"), "fixture.log").rows[0];
+			assertEqual(reversed.attempt, 1, "attempt round-trips in column 9");
+			assertEqual(reversed.cause, "manual", "cause round-trips in column 8");
 		},
 	},
 
@@ -3156,7 +3555,7 @@ function runSelftest() {
 // ---------------------------------------------------------------------------
 
 const USAGE = [
-	"usage: jev-check.mjs --dispatch --classifier '<raw-answers>' --label <name> [--worktree y|n] [--model <id>] [--kind impl|review|probe] | --classifier '<raw-answers>' [--model <id>] [--classifier-model-aware '<raw-answers>'] [--label <name>] | --line '<json>' [--label <name>] [--legacy-line] | --ledger [path] | --log [path] [--since YYYY-MM-DD] [--require-provenance] | --settle <label> --kind <k> --outcome <o> [--verdict <v>] [--nits N] [--model-ran <id>] | --calibrate | --selftest",
+	"usage: jev-check.mjs --dispatch --classifier '<raw-answers>' --label <name> [--worktree y|n] [--model <id>] [--kind impl|review|probe] | --classifier '<raw-answers>' [--model <id>] [--classifier-model-aware '<raw-answers>'] [--label <name>] | --line '<json>' [--label <name>] [--legacy-line] | --match-row <label> <line> [--provenance <path>] | --ledger [path] | --log [path] [--since YYYY-MM-DD] [--require-provenance] | --settle <label> --kind <k> --outcome <o> [--verdict <v>] [--nits N] [--model-ran <id>] [--attempt N] [--cause transport|manual] | --calibrate | --selftest",
 	"",
 	"  --dispatch        ONE command for a dispatch (#500): classify, print the line, append the",
 	"                    provenance row under --label, and print the exact `paste:` text. --label is",
@@ -3179,6 +3578,9 @@ const USAGE = [
 	"                     It is a measurement: ONE pasteable line is printed (the blind arm's), and an",
 	"                     unusable arm 2 falls back to blind-only rather than blocking the dispatch",
 	"  --legacy-line     with --line --label: acknowledge a conductor-assigned (non-classified) line",
+	"  --match-row <label> <line>  ask the provenance log whether a row carries exactly this label",
+	`                    and line (default log: ${DEFAULT_PROVENANCE_LOG}); exit 0 match, 1 none,`,
+	"                    2 the log cannot be read. The merge gate's (f) check calls this verb",
 	"  --label <name>    with --classifier/--line: append the printed line to the provenance log",
 	`                    (${DEFAULT_PROVENANCE_LOG}) so the dispatch line is machine-produced`,
 	"  --require-provenance  with --log: every dispatch line since the provenance cutoff must",
@@ -3187,9 +3589,17 @@ const USAGE = [
 	"                    a matching offender prints as acknowledged, never as clean or failing",
 	`  --settle <label> --kind impl|review|probe --outcome done|failed|stopped|unknown`,
 	"                    [--verdict approve|approve-with-nits|changes-requested] [--nits N] [--model-ran <id>]",
+	"                    [--attempt N] [--cause transport|manual]",
 	`                    append what HAPPENED to the sidecar ${DEFAULT_OUTCOMES_LOG} (keyed by label).`,
 	"                    Every refusal (unknown label, duplicate settle, bad vocabulary, --nits without a",
 	"                    verdict) is exit 2 — a guessed settle poisons the only ground truth there is",
+	"  --attempt N       with --settle: which attempt did the work (the Nth spawn of that dispatch), an",
+	"                    integer >= 1 in plain digits. --cause transport|manual says why there was more",
+	"                    than one: an automatic transport retry inherits the label and never re-enters",
+	"                    delegate_task, so the single settle row must say which agent did the work",
+	"                    (#616). Both are optional keyed columns (attempt:<n>, cause:<c>); a row with",
+	"                    neither is byte-identical to a pre-#616 row. A malformed value is exit 1 and",
+	"                    writes nothing; either flag WITHOUT --settle is refused as a misuse",
 	`  --calibrate       read the sidecar against the provenance log: eligible impl rows, both arms'`,
 	"                    agreement with the DISPATCHED level, and the delta. Below 20 eligible rows it",
 	"                    prints counts and NO conclusion; it never names a winner",
@@ -3225,16 +3635,34 @@ function parseLogArgs(args) {
 	return { path: path ?? DEFAULT_SUBAGENT_LOG, since, exceptions, requireProvenance };
 }
 
-/** Parse `--settle <label> --kind <k> --outcome <o> [--verdict <v>] [--nits N] [--model-ran <id>]`. */
+/**
+ * Parse `--settle <label> --kind <k> --outcome <o> [--verdict <v>] [--nits N] [--model-ran <id>]`
+ * `[--attempt N] [--cause transport|manual]`.
+ *
+ * `--attempt`/`--cause` read their value with `columnValue`, not the shared `value`: a missing value
+ * (or the next flag in that position) is refused as a missing value rather than swallowed, so
+ * `--attempt --cause transport` never reads `--cause` as an attempt ordinal.
+ */
 function parseSettleArgs(args) {
 	let label;
-	const options = { kind: null, outcome: null, verdict: null, nits: null, modelRan: null };
+	const options = { kind: null, outcome: null, verdict: null, nits: null, modelRan: null, attempt: null, cause: null };
 	for (let index = 0; index < args.length; index += 1) {
 		const arg = args[index];
 		const value = () => {
 			if (index + 1 >= args.length) throw new StructuralError(`${arg} needs a value`);
 			index += 1;
 			return args[index];
+		};
+		/** A settle COLUMN's value: nothing, or another flag, is a missing value — never a swallowed one. */
+		const columnValue = () => {
+			const next = index + 1 < args.length ? args[index + 1] : undefined;
+			if (next === undefined || next.startsWith("--")) {
+				throw new SkippedFormError(
+					`${arg} needs a value — ${next === undefined ? "the line ends here" : `${JSON.stringify(next)} is the next flag, not its value`}`,
+				);
+			}
+			index += 1;
+			return next;
 		};
 		if (arg === "--kind") {
 			options.kind = value();
@@ -3248,6 +3676,10 @@ function parseSettleArgs(args) {
 			options.nits = Number(raw);
 		} else if (arg === "--model-ran") {
 			options.modelRan = normalizeModelId(value(), "--model-ran");
+		} else if (arg === "--attempt") {
+			options.attempt = parseAttemptColumn(columnValue());
+		} else if (arg === "--cause") {
+			options.cause = parseCauseColumn(columnValue());
 		} else if (arg.startsWith("--")) {
 			throw new StructuralError(`unknown --settle option ${JSON.stringify(arg)}\n\n${USAGE}`);
 		} else if (label === undefined) {
@@ -3261,7 +3693,19 @@ function parseSettleArgs(args) {
 
 function main(argv) {
 	const [mode, ...rest] = argv;
-	try {		if (mode === "--classifier") {
+	try {
+		// #616: `--attempt`/`--cause` are SETTLE COLUMNS. Anywhere else they name no row, so the misuse
+		// is refused by name rather than falling through to `unknown mode`.
+		if (mode !== "--settle") {
+			const stray = argv.find((arg) => SETTLE_COLUMN_FLAGS.includes(arg));
+			if (stray !== undefined) {
+				throw new StructuralError(
+					`${stray} is a --settle COLUMN, not a ledger field or a mode of its own — it records which attempt ` +
+						`did the work on that dispatch's settle row. Use it as: --settle <label> --kind <k> --outcome <o> ${stray} …`,
+				);
+			}
+		}
+		if (mode === "--classifier") {
 			const { raw, label, worktree, model, awareRaw } = parseLineArgs(rest);
 			return reportClassifier(raw, label, DEFAULT_PROVENANCE_LOG, worktree, { model, awareRaw });
 		}
@@ -3292,6 +3736,7 @@ function main(argv) {
 			const { path, since, exceptions, requireProvenance } = parseLogArgs(rest);
 			return reportDispatchLog(path, since, exceptions, requireProvenance);
 		}
+		if (mode === "--match-row") return reportMatchRow(rest);
 		if (mode === "--settle") {
 			const { label, options } = parseSettleArgs(rest);
 			return reportSettle(label, options);

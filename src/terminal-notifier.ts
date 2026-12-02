@@ -44,14 +44,16 @@
  */
 
 import type { RuntimeContext } from "./runtime";
-import type { DelegateTaskParams, SubagentEvent, SubagentEventListener, SubagentRun, ToolResult } from "./types";
+import type { DelegateTaskParams, RetryCause, SubagentEvent, SubagentEventListener, SubagentRun, ToolResult } from "./types";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import { isAbsolute, join } from "node:path";
 import * as eventBus from "./event-bus";
 import { resolveRetryParams } from "./history";
 import {
+	appendCompletionParagraph,
 	buildCompletionMessage,
+	buildRepeatTransportAdvisory,
 	claimTerminalNotice,
 	resolveDelivery,
 	resolveRunEntry,
@@ -59,6 +61,7 @@ import {
 	withWorktreeState,
 } from "./notify-completion";
 import { bankPath, resolveRoot, RUNS_DIR, type RootOptions } from "./scratch-root";
+import { armRetry, clearArmedRetry } from "./retry-armed";
 import { isTransportRetryable, TRANSPORT_RETRY_TOAST } from "./transport-retry";
 import { describeWorktreeState } from "./worktree-report";
 
@@ -85,6 +88,7 @@ interface TerminalNotifierDeps {
 		singleTask: string,
 		retrySourceRun?: SubagentRun,
 		attemptContext?: string,
+		retryCause?: RetryCause,
 	) => Promise<ToolResult<undefined>>;
 }
 
@@ -309,6 +313,26 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 		run: SubagentRun,
 	): Promise<boolean> {
 		const sourceAttempt = run.attempt ?? 1;
+		// Issue #616 (Q3): the retry is UNADDRESSABLE until its own agent record
+		// lands, so a durable INTENT is written BEFORE the spawn — keyed by the
+		// source run, the only id that exists yet. A `stop_subagent` that reaches
+		// the dispatch inside that window sets the cancel, and the spawn honours it
+		// at its pre-prompt gate instead of prompting.
+		//
+		// Best-effort: a marker that cannot be written leaves the pre-#616 window
+		// (the retry starts unannounced) — strictly better than dropping a retry the
+		// transport predicate just decided to run.
+		const armed = armRetry({
+			parentId: run.id,
+			attempt: sourceAttempt + 1,
+			armedAt: new Date().toISOString(),
+		});
+		if (!armed) {
+			log.warn("Transport auto-retry could not arm its pre-spawn marker — the retry is unaddressable until it has a record", {
+				sourceId: run.id,
+				attempt: sourceAttempt + 1,
+			});
+		}
 		try {
 			const retryParams = resolveRetryParams({}, run);
 			// Issue #404: point at the retained session ONLY when it is really
@@ -330,6 +354,9 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 				retryParams.task!,
 				run,
 				buildRetryResumePreamble(run, sourceAttempt + 1, retainedSessionDir),
+				// Issue #616: the mint site states the cause — this IS the automatic
+				// transport retry, and nothing else may claim it.
+				"transport",
 			);
 			if (result.isError) {
 				log.warn("Transport auto-retry spawn rejected — surfacing the original failure", {
@@ -346,6 +373,12 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 				error: (err as Error).message,
 			});
 			return false;
+		} finally {
+			// Issue #616: the intent's window ends with the spawn — either the gate
+			// already cleared it (the retry is durable), or the spawn failed before
+			// reaching the gate (nothing will prompt, and a stale marker would make a
+			// later stop disclose an "armed" retry that cannot exist).
+			clearArmedRetry(run.id, sourceAttempt + 1);
 		}
 		log.info("Background run settled — transport auto-retry scheduled", {
 			sourceId: run.id,
@@ -353,6 +386,29 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 		});
 		ctx.ui.notify(TRANSPORT_RETRY_TOAST, "warning");
 		return true;
+	}
+
+	/**
+	 * Issue #556: the paragraph a SECOND transport death carries, resolved from the
+	 * durable records — the settled run and the record it resumed (`resumeOf`).
+	 *
+	 * EMPTY for every case this cannot prove. The lookup is inside the try, so a
+	 * missing run record, an unknown `resumeOf`, or a throwing registry read costs
+	 * the paragraph and NOTHING else: the ordinary notice is delivered untouched
+	 * (the same fail-open rule `scheduleTransportRetry` follows). A toast is
+	 * deliberately absent — the retry toast already fired when attempt 2 was armed,
+	 * and a second one would report the same lineage twice.
+	 */
+	function repeatTransportAdvisory(run: SubagentRun | undefined): string {
+		if (!run?.resumeOf) return "";
+		try {
+			const ctx = getSession();
+			if (!ctx) return "";
+			const source = resolveRunEntry(state.getLogicalRunEntries(ctx), run.resumeOf);
+			return buildRepeatTransportAdvisory(run, source, run.label);
+		} catch {
+			return "";
+		}
 	}
 
 	async function deliverCompletionAlert(event: SubagentEvent): Promise<void> {
@@ -375,6 +431,16 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 				if (retried) return;
 			}
 			const message = buildCompletionMessage(agent, run);
+			// Issue #556: the line between "this class of death is retried" and "a
+			// second death is not made to matter" is the change-shape rule, and the
+			// completion notice is where the conductor reads it. Appended as its own
+			// part (before the closing directive), and warned once on the log so the
+			// event is machine-readable too.
+			const advisory = repeatTransportAdvisory(run);
+			if (advisory) {
+				log.warn(advisory, { agentId: id, resumeOf: run?.resumeOf, attempt: run?.attempt });
+			}
+			const advisedMessage = appendCompletionParagraph(message, advisory);
 			// Issue #474: a settle that is not a success reports the worktree it may
 			// have left. The CLASSIFIED status gates it (not `agent.status`), so the
 			// #179 completed→failed downgrade carries the block too, and a genuinely
@@ -384,9 +450,9 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 			// against this process's cwd).
 			const settledMessage =
 				message.details.status === "completed"
-					? message
+					? advisedMessage
 					: withWorktreeState(
-							message,
+							advisedMessage,
 							describeWorktreeState(agent.cwd ?? run?.originalParams?.cwd),
 						);
 			// Issue #179 (D2): resolve delivery from the CLASSIFIED notification

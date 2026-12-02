@@ -26,7 +26,7 @@
  *    property of the host. The message shape is what the change is about; the mount is pinned in
  *    `scratch-root.test.ts`.
  */
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -34,6 +34,7 @@ import {
 	CODES,
 	LABELS,
 	MAX_DEPTH,
+	PROVENANCE_SUFFIX,
 	REPORTS_DIR_NAME,
 	ReportError,
 	collectReportCandidates,
@@ -45,7 +46,7 @@ import {
 	reportsDir,
 	resolveReport,
 } from "../lib/suite-report.mjs";
-import { EXIT, captureReport, describeCapture, main, markRefusal, markReport, parseArgs, testedTree } from "../suite-report.mjs";
+import { EXIT, captureReport, describeCapture, dirtyTreeRefusal, main, markRefusal, markReport, parseArgs, testedTree } from "../suite-report.mjs";
 
 const REPO = process.cwd();
 const FIXTURES = join(REPO, "scripts", "__tests__", "fixtures", "handoffs");
@@ -117,11 +118,49 @@ function messageOf(run: () => unknown): string {
 }
 
 describe("suite-report — the count is derived, never quoted", () => {
-	it("counts assertionResults, so a low numPassedTests cannot shrink the suite", () => {
+	it("derives passed/failed/skipped from the assertion statuses, not from the stated counts", () => {
 		const { reports } = rootWith();
-		// 12 assertions, a stated pass count of 7: a red run, and the derivation wins on the total.
-		const path = writeReport(reports, "red.json", { numPassedTests: 7, testResults: [{ assertionResults: assertions(12) }] });
-		expect(readSuiteReport(path)).toMatchObject({ path, files: 1, tests: 12 });
+		// 7 passed + 5 failed assertions, and every stated count agrees — a legitimate red run whose
+		// derivation (not `numPassedTests`) is what the snapshot carries.
+		const path = writeReport(reports, "red.json", {
+			numTotalTests: 12,
+			numPassedTests: 7,
+			numFailedTests: 5,
+			numFailedTestSuites: 1,
+			success: false,
+			testResults: [{ name: join(REPO, "scripts", "__tests__", "red.test.ts"), status: "failed", assertionResults: [...assertions(7), ...assertions(5, "failed")] }],
+		});
+		expect(readSuiteReport(path)).toMatchObject({
+			path,
+			files: 1,
+			tests: 12,
+			passed: 7,
+			failed: 5,
+			skipped: 0,
+			failedSuites: 1,
+			success: false,
+			hasTotal: true,
+		});
+		// Repo-relative when it can be made so (cwd is the repo here), never the absolute path vitest wrote.
+		expect(readSuiteReport(path).firstFailure).toBe("scripts/__tests__/red.test.ts");
+	});
+
+	it("counts skipped, pending and todo as skipped — and says so in the snapshot", () => {
+		const { reports } = rootWith();
+		const path = writeReport(reports, "skip.json", {
+			numTotalTests: 4,
+			numPassedTests: 1,
+			numPendingTests: 3,
+			success: true,
+			testResults: [
+				{
+					name: "/repo/a.test.ts",
+					status: "passed",
+					assertionResults: [{ status: "passed" }, { status: "skipped" }, { status: "pending" }, { status: "todo" }],
+				},
+			],
+		});
+		expect(readSuiteReport(path)).toMatchObject({ tests: 4, passed: 1, failed: 0, skipped: 3, success: true, firstFailure: "" });
 	});
 
 	it("accepts a legitimate red run — 2840 passed, 2842 total", () => {
@@ -132,7 +171,26 @@ describe("suite-report — the count is derived, never quoted", () => {
 			numFailedTests: 2,
 			testResults: [{ assertionResults: assertions(2840) }, { assertionResults: assertions(2, "failed") }],
 		});
-		expect(readSuiteReport(path)).toMatchObject({ files: 2, tests: 2842 });
+		expect(readSuiteReport(path)).toMatchObject({ files: 2, tests: 2842, passed: 2840, failed: 2, skipped: 0 });
+	});
+
+	it("refuses an assertion whose status nobody classified — a missing status is not a skip", () => {
+		const { reports } = rootWith();
+		const unknown = writeReport(reports, "weird.json", {
+			numTotalTests: 2,
+			numPassedTests: 2,
+			testResults: [{ name: "/repo/a.test.ts", assertionResults: [{ status: "passed" }, { status: "weird" }] }],
+		});
+		expect(codeOf(() => readSuiteReport(unknown))).toBe(CODES.UNKNOWN_STATUS);
+		// The message names the file AND the value, so the fix is a lookup rather than a hunt.
+		expect(messageOf(() => readSuiteReport(unknown))).toContain("a.test.ts");
+		expect(messageOf(() => readSuiteReport(unknown))).toContain('"weird"');
+		const missing = writeReport(reports, "missing-status.json", {
+			testResults: [{ name: "/repo/b.test.ts", assertionResults: [{ fullName: "no status" }] }],
+		});
+		expect(codeOf(() => readSuiteReport(missing))).toBe(CODES.UNKNOWN_STATUS);
+		expect(messageOf(() => readSuiteReport(missing))).toContain("null");
+		expect(CODES.UNKNOWN_STATUS).toBe("unknown-status");
 	});
 
 	it("refuses a hollow report — a pass count with nothing behind it", () => {
@@ -143,11 +201,36 @@ describe("suite-report — the count is derived, never quoted", () => {
 		expect(messageOf(() => readSuiteReport(path))).toContain("9999");
 	});
 
-	it("refuses a pass count larger than the run it describes", () => {
+	it("refuses a pass count that disagrees with the results, in either direction", () => {
 		const { reports } = rootWith();
-		const path = writeReport(reports, "liar.json", { numPassedTests: 9999, testResults: [{ assertionResults: assertions(2) }] });
-		expect(codeOf(() => readSuiteReport(path))).toBe(CODES.COUNT_MISMATCH);
-		expect(messageOf(() => readSuiteReport(path))).toContain("9999 > 2");
+		const liar = writeReport(reports, "liar.json", { numPassedTests: 9999, testResults: [{ assertionResults: assertions(2) }] });
+		expect(codeOf(() => readSuiteReport(liar))).toBe(CODES.COUNT_MISMATCH);
+		expect(messageOf(() => readSuiteReport(liar))).toContain("numPassedTests 9999");
+		expect(messageOf(() => readSuiteReport(liar))).toContain("≠ 2");
+		// A pass count BELOW the passed results is the same refusal: exactness is not a one-way rule.
+		const under = writeReport(reports, "under.json", { numPassedTests: 1, testResults: [{ assertionResults: assertions(2) }] });
+		expect(codeOf(() => readSuiteReport(under))).toBe(CODES.COUNT_MISMATCH);
+	});
+
+	it("cross-checks the failed and skipped counts too, not only the total", () => {
+		const { reports } = rootWith();
+		// The shape that certified a red run green: `numFailedTests: 0` against a failed assertion.
+		const hiddenFailure = writeReport(reports, "hidden.json", {
+			numTotalTests: 2,
+			numPassedTests: 1,
+			numFailedTests: 0,
+			testResults: [{ assertionResults: [...assertions(1), ...assertions(1, "failed")] }],
+		});
+		expect(codeOf(() => readSuiteReport(hiddenFailure))).toBe(CODES.COUNT_MISMATCH);
+		expect(messageOf(() => readSuiteReport(hiddenFailure))).toContain("numFailedTests 0");
+		const hiddenSkip = writeReport(reports, "hidden-skip.json", {
+			numTotalTests: 2,
+			numPassedTests: 1,
+			numPendingTests: 0,
+			testResults: [{ assertionResults: [...assertions(1), ...assertions(1, "pending")] }],
+		});
+		expect(codeOf(() => readSuiteReport(hiddenSkip))).toBe(CODES.COUNT_MISMATCH);
+		expect(messageOf(() => readSuiteReport(hiddenSkip))).toContain("numPendingTests 0");
 	});
 
 	it("refuses a report that contradicts itself on numTotalTests", () => {
@@ -155,6 +238,28 @@ describe("suite-report — the count is derived, never quoted", () => {
 		const path = writeReport(reports, "torn.json", { numTotalTests: 40, numPassedTests: 3, testResults: [{ assertionResults: assertions(3) }] });
 		expect(codeOf(() => readSuiteReport(path))).toBe(CODES.COUNT_MISMATCH);
 		expect(messageOf(() => readSuiteReport(path))).toContain("numTotalTests 40");
+	});
+
+	it("carries `hasTotal` and `success` so a consumer never re-reads the raw JSON", () => {
+		const { reports } = rootWith();
+		const withoutTotal = writeReport(reports, "no-total.json", { testResults: [{ assertionResults: assertions(3) }] });
+		// The validator tolerates an absent total (an archived report may omit it); the consumer decides.
+		expect(readSuiteReport(withoutTotal)).toMatchObject({ tests: 3, hasTotal: false, success: true });
+		const failedLoad = writeReport(reports, "load.json", {
+			numTotalTests: 1,
+			numPassedTests: 1,
+			numFailedTestSuites: 1,
+			success: false,
+			// A load error: the FILE failed, and no assertion did — `failed` alone would call this green.
+			testResults: [{ name: "/repo/broken.test.ts", status: "failed", assertionResults: [{ status: "passed" }] }],
+		});
+		expect(readSuiteReport(failedLoad)).toMatchObject({
+			failed: 0,
+			failedSuites: 1,
+			success: false,
+			// Not under this checkout's cwd, so the absolute name is kept rather than mangled.
+			firstFailure: "/repo/broken.test.ts",
+		});
 	});
 
 	it("names an empty result set, in all three shapes", () => {
@@ -482,8 +587,10 @@ describe("suite-report — the producer: --mark and --capture", () => {
 		expect(result.path).toBe(join(root, REPORTS_DIR_NAME, `${head}.json`));
 		expect(result.report).toMatchObject({ files: 2, tests: 12 });
 		expect(result.record.head).toBe(head);
-		expect(describeCapture(result)).toContain("[unit]");
-		expect(describeCapture(result)).toContain("12 tests in 2 files");
+		// #626: name the annotation, counts and tree once each, without repeating the reader's head label.
+		expect(describeCapture(result)).toBe(
+			`suite-report: captured 12 tests in 2 files [unit] → ${result.path} (head ${head}, tree clean; suite exit 0)`,
+		);
 		// #520: the capture's report is 0600 like its sidecar — the mode travels with the file.
 		expect(statSync(result.path).mode & 0o777).toBe(0o600);
 		// The default path is a path the gate can then read with its provenance intact.
@@ -522,6 +629,60 @@ describe("suite-report — the producer: --mark and --capture", () => {
 		).toBe(CODES.UNREADABLE);
 	});
 
+	/**
+	 * #626, regression row 1: `suite-report --capture` on a dirty tree exited 0 and wrote a report the
+	 * reader labelled `unattributed (dirty tree)` — the conductor had to notice the parenthetical. The
+	 * predicate is now stated: a report must name the tree it measured, so a dirty tree is refused BEFORE
+	 * the suite runs, and the refusal says which paths made it dirty.
+	 */
+	it("refuses a dirty tree before running the suite, naming the paths (#626)", () => {
+		const { root, reports } = rootWith("capture-dirty");
+		const repo = gitRepo("capture-dirty-repo");
+		const head = String(spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout).trim();
+		writeFileSync(join(repo, "a.txt"), "a changed\n"); // a tracked file, modified
+		writeFileSync(join(repo, "notes.txt"), "n\n"); // an untracked one
+		const calls: string[][] = [];
+		const message = messageOf(() =>
+			captureReport({
+				root,
+				repo,
+				run: (command: string, args: string[]) => {
+					calls.push([command, ...args]);
+					return { status: 0, stdout: "", stderr: "" };
+				},
+			}),
+		);
+		expect(message).toContain(CODES.DIRTY_TREE);
+		expect(message).toContain(head);
+		expect(message).toContain("a.txt");
+		expect(message).toContain("notes.txt");
+		expect(message).toContain("commit or stash first");
+		// NOTHING ran and nothing landed: a refusal that still spends a suite run is a slow refusal.
+		expect(calls).toEqual([]);
+		expect(readdirSync(reports)).toEqual([]);
+
+		// The CLI answers 1 with the code in the message — the degraded input is not a usage fault.
+		const out: string[] = [];
+		const err: string[] = [];
+		const code = main(["--capture", "--root", root], {
+			out: (line: string) => void out.push(line),
+			err: (line: string) => void err.push(line),
+			capture: () => captureReport({ root, repo }),
+		});
+		expect(code).toBe(EXIT.REFUSED);
+		expect(err.join("\n")).toContain(CODES.DIRTY_TREE);
+		expect(out.join("\n")).toBe(""); // no success line for a report that was never written
+	});
+
+	it("counts the dirty paths it does not name, so a long list stays a message (#626)", () => {
+		const paths = Array.from({ length: 13 }, (_unused, index) => `f${index}.ts`);
+		const message = dirtyTreeRefusal("abc1234", paths);
+		expect(message).toContain("13 uncommitted path(s)");
+		expect(message).toContain("f9.ts");
+		expect(message).not.toContain("f10.ts");
+		expect(message).toContain("+3 more");
+	});
+
 	it("parses the documented flags, and refuses the shapes a marker cannot have", () => {
 		expect(parseArgs(["--mark", "r.json"]).options).toMatchObject({ command: "mark", report: "r.json" });
 		expect(parseArgs(["--capture", "--label", "dev", "--", "--bail"]).options).toMatchObject({ command: "capture", label: "dev", extra: ["--bail"] });
@@ -544,8 +705,22 @@ describe("suite-report — the producer: --mark and --capture", () => {
 		};
 		const marked = run(["--mark", path]);
 		expect(marked.code).toBe(EXIT.OK);
-		expect(marked.out).toContain("marked");
+		// #626: name the record once, without repeating the reader's head label.
+		expect(marked.out).toBe(
+			`suite-report: marked ${path} → ${path}${PROVENANCE_SUFFIX} (head ${testedTree(repo).head}, dirty: false)`,
+		);
 		expect(readProvenance(path).provenance?.head).toBe(testedTree(repo).head);
+
+		// `--mark` stays PERMISSIVE on a dirty tree (#513): a hand-captured report is allowed, and labelled —
+		// but the line has to say `dirty: true`, which is the fact the reader's label stands on.
+		writeFileSync(join(repo, "dirty.txt"), "d\n");
+		const dirtyMark = run(["--mark", path]);
+		expect(dirtyMark.code).toBe(EXIT.OK);
+		expect(dirtyMark.out).toBe(
+			`suite-report: marked ${path} → ${path}${PROVENANCE_SUFFIX} (head ${testedTree(repo).head}, dirty: true)`,
+		);
+		expect(readSuiteReport(path).label).toBe(LABELS.DIRTY);
+		rmSync(join(repo, "dirty.txt"));
 
 		const usage = run([]);
 		expect(usage.code).toBe(EXIT.USAGE);

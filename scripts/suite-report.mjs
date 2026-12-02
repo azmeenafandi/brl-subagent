@@ -18,6 +18,15 @@
 // capture never lands somewhere the gate has to guess about. Nothing else depends on it — `--mark`
 // on a report captured by hand is the same operation, and the gate reads whatever the two produce.
 //
+// A CAPTURE REFUSES A DIRTY TREE (#626). It used to read `dirty: true`, record it, and exit 0 with a
+// report the reader labels `unattributed (dirty tree)` — a success line for an artifact that cannot name
+// the tree it measured. The rule the issue states is one predicate per tool: if the input is not the thing
+// the output claims to describe, exit non-zero with a named reason. So the predicate is the working tree,
+// the refusal is `dirty-tree` BEFORE the suite runs (nothing is measured, no report is written), and the
+// message names the head, the dirty paths and the fix. `--mark` deliberately stays permissive: #513 fixes
+// that a hand-captured report may exist, and a refusal there would break the documented degrade — but its
+// success line now names the head and the dirty flag it recorded.
+//
 // `--label` is a HUMAN annotation for the capture line only. It is deliberately not written into the
 // sidecar: the sidecar is `{head, dirty, capturedAt}` — a statement about the tested TREE — and a run
 // label is a statement about the run. Two kinds of claim in one record is how a record starts lying.
@@ -56,7 +65,8 @@ export const EXIT = Object.freeze({ OK: 0, REFUSED: 1, USAGE: 2 });
 export const USAGE = `usage: suite-report.mjs --capture [--label <text>] [--root <path>] [-- <vitest args>]
        suite-report.mjs --mark <report> [--root <path>]
 
-  --capture   run the suite into <root>/reports/<head>.json and mark it
+  --capture   run the suite into <root>/reports/<head>.json and mark it; a DIRTY tree is
+              refused (dirty-tree), because a report must name the tree it measured
   --mark      write <report>${PROVENANCE_SUFFIX} = {head, dirty, capturedAt}
 
   <root> defaults to ~/.cache/brl-subagent (the private root, mode 0700, not tmpfs).
@@ -110,7 +120,7 @@ export function parseArgs(argv) {
 
 const git = (repo, args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
 
-/** `{ head, dirty }` from one checkout. A git that cannot answer is a refusal, never a guessed tree. */
+/** `{ head, dirty, paths }` from one checkout. A git that cannot answer is a refusal, never a guessed tree. */
 export function testedTree(repo, { run = git } = {}) {
 	const head = run(repo, ["rev-parse", "HEAD"]);
 	if (head.error || head.status !== 0) {
@@ -123,7 +133,42 @@ export function testedTree(repo, { run = git } = {}) {
 	if (status.error || status.status !== 0) {
 		throw new ReportError(CODES.GIT_UNAVAILABLE, `cannot read the working tree of ${repo} — the dirty flag is part of the record`);
 	}
-	return { head: String(head.stdout).trim(), dirty: String(status.stdout).trim() !== "" };
+	const paths = dirtyPaths(status.stdout);
+	return { head: String(head.stdout).trim(), dirty: paths.length > 0, paths };
+}
+
+/**
+ * The paths a `git status --porcelain` answer names, one per entry, in git's own order. The status columns
+ * are dropped (they are the KIND of change, not the subject) and a rename reports the DESTINATION, which is
+ * the path that exists now — the one a reader can act on (`git status` prints `old -> new`).
+ */
+export function dirtyPaths(status) {
+	return String(status)
+		.split("\n")
+		.map((line) => line.replace(/\s+$/, ""))
+		.filter((line) => line !== "")
+		.map((line) => {
+			const entry = line.slice(3);
+			const arrow = entry.lastIndexOf(" -> ");
+			return arrow === -1 ? entry : entry.slice(arrow + 4);
+		});
+}
+
+/** How many dirty paths a refusal names before it counts the rest — a message, not a dump. */
+export const DIRTY_PATHS_SHOWN = 10;
+
+/**
+ * The `dirty-tree` refusal (#626), as one sentence: the cause, the head, the paths, and the fix. It is
+ * exported because the message IS the deliverable — a refusal a reader cannot act on is the same defect as
+ * a success line that names nothing.
+ */
+export function dirtyTreeRefusal(head, paths) {
+	const shown = paths.slice(0, DIRTY_PATHS_SHOWN);
+	const more = paths.length > shown.length ? `, +${paths.length - shown.length} more` : "";
+	return (
+		`refusing to capture at ${head}: the working tree has ${paths.length} uncommitted path(s) (${shown.join(", ")}${more}) ` +
+		"— nothing was run and no report was written; commit or stash first, because a report must name the tree it measured"
+	);
 }
 
 // ---------------------------------------------------------------------------
@@ -179,6 +224,9 @@ export function markReport(reportPath, options = {}) {
  * `npx vitest run --reporter=json --outputFile=<root>/reports/<head>.json`, then mark it. A RED suite is
  * not a capture failure: exit 1 with a written report is a legitimate report (it is what a `2840 of
  * 2842` run looks like), so the suite's exit status is reported and the file is validated on its own.
+ *
+ * A DIRTY tree is a capture failure, and it is refused BEFORE the run (#626): the report's name is its
+ * head, so a tree that is not a commit produces a file whose name answers the one question the gate asks.
  */
 export function captureReport(options = {}) {
 	const {
@@ -191,9 +239,12 @@ export function captureReport(options = {}) {
 	} = options;
 	const ensuredRoot = ensureRoot(root);
 	if (!ensuredRoot.ok) throw new ReportError(ensuredRoot.code, ensuredRoot.message);
+	const tree = testedTree(repo);
+	// REFUSE BEFORE ANY SIDE EFFECT (#626): nothing was run, no report was written, and the report directory is
+	// not created for a run that will not happen.
+	if (tree.dirty) throw new ReportError(CODES.DIRTY_TREE, dirtyTreeRefusal(tree.head, tree.paths));
 	const ensuredDir = ensureDir(join(root, REPORTS_DIR_NAME), { root });
 	if (!ensuredDir.ok) throw new ReportError(ensuredDir.code, ensuredDir.message);
-	const tree = testedTree(repo);
 	const path = join(ensuredDir.dir, `${tree.head}.json`);
 	const result = run("npx", ["vitest", "run", "--reporter=json", `--outputFile=${path}`, ...extra], { cwd: repo, encoding: "utf8" });
 	if (result.error) throw new ReportError(CODES.CAPTURE_FAILED, `cannot run vitest (${describe(result.error)})`);
@@ -205,12 +256,21 @@ export function captureReport(options = {}) {
 // CLI
 // ---------------------------------------------------------------------------
 
-/** One human line: what was captured, where, and which tree it claims. Deterministic except the capture time. */
+/** One human line: what was captured, where, and WHICH tree it claims. Deterministic except the capture time. */
 export function describeCapture(result) {
 	const tests = `${result.report.tests} test${result.report.tests === 1 ? "" : "s"} in ${result.report.files} file${result.report.files === 1 ? "" : "s"}`;
 	const label = result.label === "" ? "" : ` [${result.label}]`;
 	const suite = result.suiteExit === 0 ? "exit 0" : `exit ${result.suiteExit} — a red run is still a report`;
-	return `suite-report: captured ${tests}${label} → ${result.path} (${result.report.label}; suite ${suite})`;
+	// The head and the tree state are the claim: a capture that refused a dirty tree can only have measured
+	// a clean one, and saying so is what makes the counts beside it readable (#626). The reader's own label
+	// is NOT repeated: for a capture it spells the same head this line already names.
+	return `suite-report: captured ${tests}${label} → ${result.path} (head ${result.record.head}, tree ${result.record.dirty ? "dirty" : "clean"}; suite ${suite})`;
+}
+
+/** One human line for `--mark`, naming the record it wrote: the head, and whether the tree was clean. */
+export function describeMark(marked) {
+	// The reader's label restates the head or the dirty tree, both already named by the record (#626).
+	return `suite-report: marked ${marked.path} → ${marked.sidecar} (head ${marked.record.head}, dirty: ${marked.record.dirty})`;
 }
 
 export function main(argv = process.argv.slice(2), io = {}) {
@@ -225,7 +285,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
 	try {
 		if (options.command === "mark") {
 			const marked = io.mark === undefined ? markReport(options.report, { root: options.root }) : io.mark(options.report, { root: options.root });
-			out(`suite-report: marked ${marked.path} → ${marked.sidecar} (${marked.report.label})`);
+			out(describeMark(marked));
 			return EXIT.OK;
 		}
 		const captured = io.capture === undefined ? captureReport({ root: options.root, label: options.label, extra: options.extra }) : io.capture(options);

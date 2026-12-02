@@ -56,5 +56,14 @@ pi -ne -e /abs/path/to/brl-subagent     # or an unmerged worktree
   context7, …) — a bare session of pi's built-ins plus brl-subagent. That
   isolation is usually what you want when testing this extension; when you need
   your normal session, use the toggle above instead.
+- **Save the probe's session (#632).** A probe that calls `delegate_task` starts a
+  child the extension logs, so the cycle-close reconcile counts the **spawn** — but
+  a `--no-session` probe leaves no session log for the scan to count the **call**
+  in, and the metrics run then refuses a window that is correct
+  (`RECONCILE FAILED: under-count … dispatch calls are missing from the scan`).
+  Drop `--no-session`, or keep it explicit with
+  `--session-dir <scratch root>/probe-sessions`, so the dispatch is counted. The
+  metrics run's `--reconcile-exception <n> --reason "…"` exists for the probe that
+  could not save a session — it is the last resort, not the habit.
 - **Nothing to undo** — no settings change, so there is no way to forget to
   revert and unknowingly run dev code.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check-repo.sh — pre-flight: is the cockpit (dev) checkout healthy enough to build a worktree from?
 # Part of the worktree framework (see .development/WORKTREE_FRAMEWORK.md).
-# Usage: ./check-repo.sh [--repo-root <path>]   (defaults to the repo containing this script)
+# Usage: ./check-repo.sh [<repo-root>]   (defaults to the repo containing this script)
 set -euo pipefail
 
 # Resolve the cockpit repo root: the directory containing this script's parent's parent's .git
@@ -108,6 +108,87 @@ else
         fail "dev is BEHIND origin — run 'git pull --rebase origin dev' first"
     else
         pass "dev up to date with origin"
+    fi
+fi
+
+# ── Advisory. CodeGraph structural check (never fails the pre-flight) ─────
+# CodeGraph is the sole structural index (ADR 0016), and a circular-import
+# group is cheapest to see here. ADVISORY only: TypeScript type-only imports
+# (`import type …`) are erased at runtime, so a group can be benign — the
+# schema.ts ↔ types.ts pair is (one side is `import type`). CodeGraph 1.6.3+
+# ships `cycles` (exit 1 when any group exists).
+CG_BIN="${CODEGRAPH_BIN:-codegraph}"
+if ! command -v "${CG_BIN}" >/dev/null 2>&1 || [[ ! -f "${REPO_ROOT}/.codegraph/codegraph.db" ]]; then
+    echo "  ~ CodeGraph not installed/indexed here — circular-import check skipped"
+else
+    set +e
+    CYCLES_OUT="$(cd "${REPO_ROOT}" && DO_NOT_TRACK=1 "${CG_BIN}" cycles . 2>&1)"
+    CG_RC=$?
+    set -e
+    case "${CG_RC}" in
+        0) pass "no circular imports (codegraph cycles)" ;;
+        1)
+            echo "  ~ circular imports found — ADVISORY: check whether every edge is a VALUE import"
+            echo '       (type-only `import type` edges are erased at runtime and harmless):'
+            echo "${CYCLES_OUT}" | sed 's/^/       /' | head -12
+            ;;
+        *)
+            echo "  ~ codegraph cycles could not run (exit ${CG_RC}) — advisory skipped"
+            ;;
+    esac
+fi
+
+# ── 5. No private-channel leak in tracked files ─────────────────────────
+# The owner notification channel is private (.pi/skills/notify/, gitignored).
+# This repo is PUBLIC, so its service name or address must never appear in a
+# tracked file. Fragment-built so this script cannot match itself.
+LEAK_PAT="$(printf 'claw%s' 'mail')"
+LEAK_HITS="$(cd "${REPO_ROOT}" && git grep -l -i -e "${LEAK_PAT}" -- . 2>/dev/null | head -5 || true)"
+if [[ -n "${LEAK_HITS}" ]]; then
+    fail "private notification channel referenced in TRACKED files (this repo is public):"
+    echo "       ${LEAK_HITS}"
+else
+    pass "no private-channel references in tracked files"
+fi
+# Private paths, when present, must stay ignored: they are machine-local, never tracked.
+for PRIV in .pi/skills/notify .pi/extensions/mail-wake.ts; do
+    [[ -e "${REPO_ROOT}/${PRIV}" ]] || continue
+    if (cd "${REPO_ROOT}" && git check-ignore -q "${PRIV}"); then
+        pass "private path ignored: ${PRIV}"
+    else
+        fail "private path is NOT ignored — it would be committed: ${PRIV}"
+    fi
+done
+
+# ── 6. Exactly one brl-subagent install (issue #581) ─────────────────────
+# `pi list` prints a dev install as a RELATIVE source (../../public_projects/…);
+# passing that string back to `pi remove` matches nothing and the package stays
+# loaded. The next install then puts TWO copies in one session, silently — which
+# is how the v2.9.0 and v2.9.1 releases each re-learned it. The ritual's remove
+# step cannot see that, so this pre-flight counts instead. Absent settings
+# (a scratch env, CI) means no install to check, not a failure.
+PI_SETTINGS="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json"
+if [[ -f "${PI_SETTINGS}" ]]; then
+    BR_SOURCES="$(node -e '
+        const fs = require("node:fs");
+        const settings = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+        const list = Array.isArray(settings.packages) ? settings.packages : [];
+        for (const entry of list) {
+            if (typeof entry === "string" && entry.includes("brl-subagent")) console.log(entry);
+        }
+    ' "${PI_SETTINGS}" 2>/dev/null || true)"
+    BR_COUNT="$(printf '%s' "${BR_SOURCES}" | grep -c . || true)"
+    if [[ "${BR_COUNT}" -gt 1 ]]; then
+        fail "${BR_COUNT} brl-subagent packages are installed at once — one session would load both:"
+        printf '%s
+' "${BR_SOURCES}" | sed 's/^/         /'
+        echo "       remove with the ABSOLUTE path (a relative source prints from 'pi list' but removes nothing):"
+        echo "         pi remove /abs/path/to/brl-subagent-dev      # dev checkout"
+        echo "         pi remove npm:brl-subagent                    # published copy"
+    elif [[ "${BR_COUNT}" -eq 1 ]]; then
+        pass "one brl-subagent install: $(printf '%s' "${BR_SOURCES}" | head -1)"
+    else
+        pass "no brl-subagent package installed (running from an extension path)"
     fi
 fi
 
