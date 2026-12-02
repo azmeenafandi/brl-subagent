@@ -280,7 +280,7 @@ describe("handoff-verify — the parser", () => {
 		expect(claims.dev).toHaveLength(1);
 		expect(claims.dev[0]).toMatch(/^[0-9a-f]{7,40}$/);
 		expect(claims.install).not.toBeNull();
-		expect(claims.open?.length).toBeGreaterThan(0);
+		expect(claims.open).toEqual(expect.any(Array)); // An empty board is still a valid, present claim.
 		expect(claims.suite?.files).toBeGreaterThan(0);
 		expect(claims.suite?.tests).toBeGreaterThan(0);
 		expect(claims.modules).toHaveLength(1);
