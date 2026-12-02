@@ -14,7 +14,10 @@ line below is a claim it recomputes, and a drift means the claim is wrong, never
 
 The maintainer reset the board on 2026-12-02: the formerly open issues were closed as not planned, not fixed.
 References to open issues in the historical notes below describe their state at the time. The dev-to-main merge is
-PR #640 (`d86f4ea`); release PR #641 merged v2.9.2 at `ab0397b`. Its main push CI passed. Publication is next.
+PR #640 (`d86f4ea`); release PR #641 merged v2.9.2 at `ab0397b`. Main push CI passed and the GitHub release
+is published, but npm staging failed: the publish workflow used a shallow checkout and could not find the historical
+receipt commit used by the friction test. A shallow-clone probe reproduced the failure; full history passed. The
+workflow correction is in progress; npm is still at 2.9.1, and tag v2.9.2 must not be moved.
 
 - **Cycle `proof-and-resume` — #562 amendment approved:** acting on the maintainer's verified 2026-11-30 13:57 reply,
   “Changes approved”; the original spec was approved in the verified 13:42 reply and remains unchanged at `c302761`.
