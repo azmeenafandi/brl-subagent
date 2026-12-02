@@ -4,6 +4,8 @@ Release history for brl-subagent. Newest first. The full narrative for each rele
 
 ## Unreleased
 
+## [2.9.2] - 2026-12-02
+
 - **Internal — background worktree protection (issue #620):** projects can explicitly name a background guard with `brl-subagent.backgroundGuard`. The named extension is loaded from the conductor's project and checked for its required handlers before the background session starts; a missing or broken guard is refused rather than silently omitted. Extension discovery remains disabled for background sessions.
 
 - **Internal — resume and handoff tooling (issues #552, #562, #625, #626, #632, #634):** `scripts/loop-state.mjs` reports the repository, PRs, worktrees, provenance, scratch artifacts and handoff state to help resume after a drop, while naming unavailable or incomplete sources. Its drop test uses a synthetic process, not a real pi session. Handoff verification checks the cycle boundary, distinguishes an uncheckable input from drift, and accepts `Next action: none` when there is no selected issue; suite capture refuses a dirty tree. The maintenance notes and their ledger receipts were reconciled; the metrics tool can record an explicit reconciliation exception.
