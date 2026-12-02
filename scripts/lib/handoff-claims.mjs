@@ -1562,9 +1562,9 @@ function checkIndexCounts(index) {
 }
 
 /**
- * Check 6 — exactly ONE next action, naming an issue, in the state `(open)` (`next-action-ambiguous` /
- * `next-action-issue-missing` / `next-action-state-missing`). A next action is open by definition, so a
- * closed one is drift either way: the field is wrong, or the citation is (check 4 compares it to gh).
+ * Check 6 — exactly ONE next action: either `none`, or an issue in the state `(open)`
+ * (`next-action-ambiguous` / `next-action-issue-missing` / `next-action-state-missing`). A named
+ * issue is checked against gh by check 4.
  */
 function checkNextAction(index) {
 	const actions = index.nextActions;
@@ -1581,6 +1581,9 @@ function checkNextAction(index) {
 		];
 	}
 	const [action] = actions;
+	if (/^Next action:[ \t]*none[ \t]*$/i.test(action.line)) {
+		return [pass("Next action: none", "Next action: none — no issue is needed when no action is selected")];
+	}
 	const issue = /#(\d+)/.exec(action.line);
 	if (issue === null) {
 		return [
