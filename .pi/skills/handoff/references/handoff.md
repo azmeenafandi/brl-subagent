@@ -23,7 +23,7 @@ prose can ever be smuggled in.
 ## STATE
 Verified: <sha> (<date>)
 In flight: <one line, or `nothing`>
-Next action: #<n> (open) — <one line>
+Next action: #<n> (open) — <one line>  (or `Next action: none`)
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → <the pages>
 Cycle: <label> <open|closed> <YYYY-MM-DDTHH:MM[:SS]Z>
 
@@ -50,7 +50,7 @@ Rules the verifier enforces, one code each:
 | every `handoff/*.md` page is linked from §Pointers, and every linked page exists | `unindexed-page` / `dead-link` |
 | `#<n> (open|closed|merged)` matches the board; a backticked sha is on `dev`; a `## Pointers` target exists | `issue-state-drift` / `sha-not-ancestor` / `path-missing` |
 | no bare count in prose, even inside a blockquote (units: files · tests · lines · modules · ADRs · issues · commands · dispatches · spawns) | `unattributed-count` |
-| exactly one `Next action:` line, citing `#<n>` in the state `(open)` | `next-action-ambiguous` / `next-action-issue-missing` / `next-action-state-missing` |
+| exactly one `Next action:` line: `none`, or `#<n>` in the state `(open)` | `next-action-ambiguous` / `next-action-issue-missing` / `next-action-state-missing` |
 | the index's `Verified:` is an ancestor of HEAD, and nothing on `dev` after it touches a non-handoff path | `verified-not-ancestor` / `verified-drift` / `verified-missing` |
 | a `closed` `Cycle:` names a METRICS row for its label whose `Since` is a recorded instant and whose `Until` is the close instant | `cycle-metrics-missing` / `cycle-metrics-drift` |
 | `--close` only: the `Verified:` commit's own index and ledger carry the declared close (a commit cannot be re-measured after the flip) | `cycle-not-captured` |

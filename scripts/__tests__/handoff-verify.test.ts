@@ -1609,6 +1609,13 @@ describe("handoff-verify — the cycle boundary (#625)", () => {
 	});
 });
 
+describe("handoff-verify — no selected action", () => {
+	it("accepts an explicit none without requiring a placeholder issue", () => {
+		const index = parseIndex(indexText("correct").replace(/^Next action:.*$/m, "Next action: none"));
+		expect(evaluateIndex(index, stub()).drifts).toEqual([]);
+	});
+});
+
 describe("handoff-verify — the command", () => {
 	/** Page drifts: the claim is in the page, the index is the correct fixture. */
 	const pageDrift: [string, string][] = [

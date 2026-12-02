@@ -48,7 +48,7 @@ non-project cwds. It reads; it never writes (except `/handoff mark`, which touch
 ```
 # Handoff
 > 2 lines of preamble at most
-## STATE             Verified: · In flight: · Next action: #<n> (open) · Index: · Cycle:
+## STATE             Verified: · In flight: · Next action: #<n> (open) or none · Index: · Cycle:
 ## Invariants        ≤8 `- ` bullets
 ## Pointers          ≤12 `|` rows — markdown links, one per page
 ## Resume protocol   ≤3 command lines
@@ -73,7 +73,7 @@ Run the verifier — it makes TWO passes and prints both:
 - **the index**: structure (H2 set, no H3), shape (five §STATE fields, per-line bound), budget,
   index completeness (`unindexed-page` / `dead-link`), citation liveness (`#<n> (open|closed|merged)`
   against `gh`, a backticked sha against `dev`, a `## Pointers` target against the filesystem), no
-  counts in prose, and one open next action;
+  counts in prose, and one next action (an open issue or `none`);
 - **the page**: the mechanical claims — dev, install, open set, suite, modules/ADRs, file sizes — with
   the index's `Verified:` as the head the suite report must have been captured at.
 
