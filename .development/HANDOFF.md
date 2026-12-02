@@ -4,8 +4,8 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: b5fc14a (2026-12-02)
-In flight: cleaning merged branches and preparing the v2.9.2 release
+Verified: ab0397b (2026-12-02)
+In flight: v2.9.2 release prepared; staging publication
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
