@@ -19,7 +19,7 @@ staging run failed because the publish workflow used a shallow checkout; a shall
 and fix. PR #642 (`52a9403`) made the publish checkout full-depth; main CI passed and manual staging run 46872841457
 staged v2.9.2. Tarballs from the unchanged tag and the workflow-fix commit were byte-identical (SHA-256
 `62c817205e1fab94c9a7d993b5ac4083cf8f4926f480ae48b39a01cd348c4134`). npm latest is still 2.9.1 until the
-maintainer approves v2.9.2 with 2FA. The separate local `main` checkout remains at `3b9d1b2`; remote `main` is current.
+maintainer approves v2.9.2 with 2FA. The separate local `main` checkout was fast-forwarded to `52a9403`.
 
 - **Cycle `proof-and-resume` — #562 amendment approved:** acting on the maintainer's verified 2026-11-30 13:57 reply,
   “Changes approved”; the original spec was approved in the verified 13:42 reply and remains unchanged at `c302761`.
