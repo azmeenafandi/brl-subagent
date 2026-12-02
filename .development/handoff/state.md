@@ -4,7 +4,7 @@ The mechanical snapshot #607 moved out of the index. Read by `node scripts/hando
 line below is a claim it recomputes, and a drift means the claim is wrong, never the checker.
 
 - **dev** @ `52a9403` — **#552 closed** (PR #639 `405e5e7`); **#562 closed** (PR #638 `3571df1`); **#631 closed** (PR #636 `c46c202`: the suite decides its own depth; CI runs it as a nested conductor) with its companions: the live-index ledger fix **#634** (PR #635 `327cb7b`) and the **close receipt** (PR #637: `handoff-verify --close`). On top of the `guard-reach` cycle: #625 (PR #630 `0caa945`), #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
-- **Running install:** the **dev checkout** at `/home/azmeen/public_projects/brl-subagent_workspace/brl-subagent-dev` (`pi install` of that path) on pi **1.7.0**, `dev @ 52a9403`; every dispatch dogfoods the branch. The declared SDK line is aligned at **1.7.0** — the cockpit `npm ci` is done. Revert to the published build: remove that path → install `npm:brl-subagent@2.9.1` → `/reload`.
+- **Running install:** `npm:brl-subagent@2.9.2` is configured on pi **1.7.0** (source `npm:brl-subagent`); the previous local-path package was removed. The current session still has the previously loaded extension until the maintainer runs `/reload`.
 - **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#626` closed by #629 (`02f32c3`)**; **`#625` closed by #630 (`0caa945`)**; **`#632` closed by #633 (`6ba9380`)**; **`#634` closed by #635 (`327cb7b`)**; **`#631` closed by #636 (`c46c202`)**; the close receipt is PR #637 (`2385a2f`); **`#628` was closed as not planned**.
   Open: none.
 - **Suite:** 161 files / **3736** (3735 passed, 0 failed, 1 skipped) captured at `52a9403` — measured on
@@ -18,8 +18,8 @@ PR #640 (`d86f4ea`); release PR #641 merged v2.9.2 at `ab0397b`, and its GitHub 
 staging run failed because the publish workflow used a shallow checkout; a shallow/full clone reproduced the failure
 and fix. PR #642 (`52a9403`) made the publish checkout full-depth; main CI passed and manual staging run 46872841457
 staged v2.9.2. Tarballs from the unchanged tag and the workflow-fix commit were byte-identical (SHA-256
-`62c817205e1fab94c9a7d993b5ac4083cf8f4926f480ae48b39a01cd348c4134`). npm latest is still 2.9.1 until the
-maintainer approves v2.9.2 with 2FA. The separate local `main` checkout was fast-forwarded to `52a9403`.
+`62c817205e1fab94c9a7d993b5ac4083cf8f4926f480ae48b39a01cd348c4134`). The maintainer approved the stage;
+`npm view brl-subagent@2.9.2 version` confirms it is live. The separate local `main` checkout was fast-forwarded to `52a9403`.
 
 - **Cycle `proof-and-resume` — #562 amendment approved:** acting on the maintainer's verified 2026-11-30 13:57 reply,
   “Changes approved”; the original spec was approved in the verified 13:42 reply and remains unchanged at `c302761`.

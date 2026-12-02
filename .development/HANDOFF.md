@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 52a9403 (2026-12-02)
-In flight: v2.9.2 staged on npm; maintainer 2FA approval pending
+In flight: npm v2.9.2 configured; current session reload pending
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
