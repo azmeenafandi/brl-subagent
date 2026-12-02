@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: b5fc14a (2026-12-02)
-In flight: preparing the dev-to-main merge
+In flight: cleaning merged branches and preparing the v2.9.2 release
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
