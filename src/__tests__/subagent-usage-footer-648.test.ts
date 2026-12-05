@@ -13,7 +13,10 @@
  *     nothing (Q5);
  *   - the entry scanners (`getRunEntries`, `getLogicalRunEntries`,
  *     `getSessionTotalCost`, `restoreFromSession`) ignore `type: "usage"`, and
- *     `pruneSessionRuns` cannot even see one (Q7 — usage is never pruned).
+ *     `pruneSessionRuns` cannot even see one (Q7 — usage is never pruned);
+ *   - a FOUR-source corpus (assistant messages, `toolResult` usage, `usage`
+ *     entries, compaction) matches the INSTALLED host totals function at every
+ *     step — the parity pin the C2 review's probe asked for (r2).
  */
 
 import type { Usage } from "@earendil-works/pi-ai";

@@ -511,7 +511,13 @@ export function __resetAppendUsageWarning(): void {
 	appendUsageWarningLogged = false;
 }
 
-/** Q8: `<label|description|run> (<run id, 8>)` — survives record pruning, keys a retry. */
+/**
+ * Q8: `<label|description|run> (<run id, 8>)` — survives record pruning, and the
+ * 8-character prefix is a DISPLAY POINTER a human can see and type, not a value
+ * `retryRunId` accepts: retry resolution is an exact full-id match
+ * (`findSpawnRunById` → `r.id === id`, no prefix match anywhere in `src/`), the
+ * same way the retry surface renders `run.id.slice(0, 8)` beside the full id.
+ */
 function usageNote(run: SubagentRun): string {
 	const name = run.label?.trim() || run.description?.trim() || "run";
 	return `${name} (${run.id.slice(0, 8)})`;
