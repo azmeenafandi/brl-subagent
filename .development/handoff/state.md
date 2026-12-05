@@ -3,11 +3,11 @@
 The mechanical snapshot #607 moved out of the index. Read by `node scripts/handoff-verify.mjs` — every
 line below is a claim it recomputes, and a drift means the claim is wrong, never the checker.
 
-- **dev** @ `efce916` — **#552 closed** (PR #639 `405e5e7`); **#562 closed** (PR #638 `3571df1`); **#631 closed** (PR #636 `c46c202`: the suite decides its own depth; CI runs it as a nested conductor) with its companions: the live-index ledger fix **#634** (PR #635 `327cb7b`) and the **close receipt** (PR #637: `handoff-verify --close`). On top of the `guard-reach` cycle: #625 (PR #630 `0caa945`), #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
+- **dev** @ `c6dcddc` — **#643 merged** (`5f514a9`: vitest 5.1.2; cockpit refreshed with `npm ci`, suite re-captured green at that head); **#552 closed** (PR #639 `405e5e7`); **#562 closed** (PR #638 `3571df1`); **#631 closed** (PR #636 `c46c202`: the suite decides its own depth; CI runs it as a nested conductor) with its companions: the live-index ledger fix **#634** (PR #635 `327cb7b`) and the **close receipt** (PR #637: `handoff-verify --close`). On top of the `guard-reach` cycle: #625 (PR #630 `0caa945`), #626 (PR #629 `02f32c3`), #620 (PR #627 `52230cd`), #616 (PR #624), #621 (`ff7b2e6`), #617 (`812b492`), #615 (`700fe07`), #606's three units and the pi 1.7.0 SDK parity (#611).
 - **Running install:** `npm:brl-subagent@2.9.2` is configured on pi **1.7.0** (source `npm:brl-subagent`); the previous local-path package was removed. The session was reloaded on 2026-12-05.
 - **Board:** `#600`–`#607`, `#609`–`#624` closed as recorded; **`#620` closed by #627 (`52230cd`)**; **`#626` closed by #629 (`02f32c3`)**; **`#625` closed by #630 (`0caa945`)**; **`#632` closed by #633 (`6ba9380`)**; **`#634` closed by #635 (`327cb7b`)**; **`#631` closed by #636 (`c46c202`)**; the close receipt is PR #637 (`2385a2f`); **`#628` was closed as not planned**.
-  Open: none.
-- **Suite:** 161 files / **3736** (3735 passed, 0 failed, 1 skipped) captured at `efce916` — measured on
+  Open: #644.
+- **Suite:** 161 files / **3736** (3735 passed, 0 failed, 1 skipped) captured at `c6dcddc` — measured on
   pi 1.7.0; typecheck clean; docs guards current (**66 modules**, **29 ADRs**). Sizes: `index.ts` 382; `tui.ts` 3,240; `friction-disposition.mjs` 1,692; `delegate-handler.ts` 2,294; `session-manager.ts` 3,533; `mode-runners.ts` 1,575; `background-pipeline.ts` 1,043; `agent-tools.ts` 491; `stop-lineage.ts` 280; `retry-armed.ts` 383; `boot-recovery.ts` 376; `terminal-notifier.ts` 471; `worktree-report.ts` 142; `commands.ts` 137; `unit-params.ts` 113; `atomic-write.ts` 101; `runtime.ts` 50; `brief.ts` 228; `dispatch-header.ts` 230; `background-guard.ts` 295; `lib/handoff-claims.mjs` 1,700; `handoff-verify.mjs` 581.
 
 ## Open items
