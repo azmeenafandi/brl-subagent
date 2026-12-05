@@ -692,9 +692,6 @@ describe("seam C — the #412 dispatch pre-flight", () => {
 				timeout: 5_000,
 				background: false,
 				approvalMode: "always",
-				// The project opts into the process checks, so the foreground path
-				// needs the Jev line bypass to reach the runner at all.
-				noJev: "s6 seam test",
 			} as never,
 			undefined,
 			undefined,
@@ -743,7 +740,6 @@ describe("seam C — the #412 dispatch pre-flight", () => {
 				background: false,
 				approvalMode: "auto",
 				force: true,
-				noJev: "s6 seam test",
 			} as never,
 			undefined,
 			undefined,

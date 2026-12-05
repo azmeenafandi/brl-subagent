@@ -1,40 +1,37 @@
 #!/usr/bin/env node
-// Purpose: the resume-state reader for a dropped run (issue #552) — six independent observations, one
+// Purpose: the resume-state reader for a dropped run (issue #552) — five independent observations, one
 // read-only command, so an operator coming back to a half-finished unit can see the durable facts the
 // handoff's prose was written against instead of trusting that prose.
 //
 // Why a reader and not a banner: after a drop, three sources disagree by construction — the handoff's
 // declared `In flight:` / `Next action:`, the repository/worktree state, and the artifacts the run left
 // in the private scratch root. `handoff-verify` checks the handoff's CLAIMS; it answers none of "where is
-// dev", "what PRs are open", "which worktrees are dirty", "what did the ledger last record", "what is
-// newer (or older) than the last handoff commit". This command prints those six, each labelled, each
-// independently sourced, and then reconciles nothing on its own: the prose is unverified prose, the
-// facts are facts, and the human draws the line. It never mutates git, worktrees, issues, caches, the
-// ledger, the handoff or the scratch root.
+// dev", "what PRs are open", "which worktrees are dirty", "what is newer (or older) than the last
+// handoff commit". This command prints those five, each labelled, each independently sourced, and then
+// reconciles nothing on its own: the prose is unverified prose, the facts are facts, and the human draws
+// the line. It never mutates git, worktrees, issues, caches, the handoff or the scratch root.
 //
-//   node scripts/loop-state.mjs [--root <repo>] [--scratch-root <dir>] [--last <n>]
+//   node scripts/loop-state.mjs [--root <repo>] [--scratch-root <dir>]
 //
 // Exit 0 every section is complete · 2 usage, or one or more sources unavailable/truncated (the other
 // sections are still printed). Exit 2 is a READER status — "I could not see this" — never a merge gate
 // and never a claim that something is wrong. Positive emptiness (`older bank (0): none`) and an
 // unavailable source (`bank: unavailable — …`) are rendered differently on purpose.
 //
-// THE COMPARISON IN SECTION 5 IS MTIME-BASED, NOT CAUSAL. A bank/review artifact is "newer" when its
+// THE COMPARISON IN SECTION 4 IS MTIME-BASED, NOT CAUSAL. A bank/review artifact is "newer" when its
 // mtime is strictly after the last handoff commit's committer time, and "older" otherwise (equal
 // included). Both halves are printed because a still-relevant artifact can precede the transition
 // commit that was supposed to capture it — a boundary that only showed "newer" would hide it. mtimes
 // are snapshots of a scratch root a live run may be writing to; they are not proof of a stage.
 //
-// NO CONTENT, NO FOLLOWED SYMLINKS. Section 5 reads directory listings and `lstat` only: never file
+// NO CONTENT, NO FOLLOWED SYMLINKS. Section 4 reads directory listings and `lstat` only: never file
 // bytes, never a symlink target. A symlink in the scratch tree is skipped and named — the scratch root
-// is private, but "private" is not a reason to follow a link somebody else could have planted. The
-// provenance rows (section 4) ARE printed, because they are the dispatch record the reader is for;
-// nothing from the bank/review files themselves is echoed.
+// is private, but "private" is not a reason to follow a link somebody else could have planted.
 //
 // The repository facts are `git`/`gh` invocations with ARGUMENT ARRAYS (no shell, so a path with a
 // space or a quote is data), and worktree paths are read from `git worktree list --porcelain` by taking
 // the rest of the `worktree ` line — whitespace is preserved, never split on. `gh` is optional: a
-// missing binary names section 2 unavailable and leaves sections 1 and 3–6 to print.
+// missing binary names section 2 unavailable and leaves sections 1 and 3–5 to print.
 //
 // INJECTABLE INPUTS: `--root` (default: the current checkout's top level) and `--scratch-root` (default:
 // the private root of #512). The tests point both at throwaway fixtures; the defaults are never
@@ -44,26 +41,23 @@ import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseIndex } from "./lib/handoff-claims.mjs";
-import { parseProvenanceLog, StructuralError } from "./lib/provenance-ledger.mjs";
 import { defaultRoot } from "./lib/scratch-root.mjs";
 
 export const EXIT = Object.freeze({ OK: 0, INCOMPLETE: 2 });
-export const USAGE = `usage: loop-state.mjs [--root <repo>] [--scratch-root <dir>] [--last <n>]
+export const USAGE = `usage: loop-state.mjs [--root <repo>] [--scratch-root <dir>]
 
   Read-only resume-state report: dev tip and dev worktree status, open PRs against dev
-  and their checks/mergeability, every registered worktree and its status, the last <n>
-  provenance rows (default 10), bank/review artifacts newer AND older than the last
-  handoff commit, and the handoff commit plus its declared prose (labelled unverified).
+  and their checks/mergeability, every registered worktree and its status, bank/review
+  artifacts newer AND older than the last handoff commit, and the handoff commit plus
+  its declared prose (labelled unverified).
   exit 0 complete · 2 usage, or incomplete/truncated sources (the report still prints)`;
 
 /** The base every PR in this repository targets; a PR to another base is not this tree's work. */
 export const PR_BASE = "dev";
 /** GitHub CLI's own `pr list` default is 30 — request more and SAY when the request was filled exactly. */
 export const PR_LIMIT = 200;
-/** Per-group cap for section 5; a group over the cap is named as truncated, never silently cut. */
+/** Per-group cap for section 4; a group over the cap is named as truncated, never silently cut. */
 export const ARTIFACT_LIMIT = 100;
-export const DEFAULT_LAST = 10;
-const LAST_MAX = 1000;
 
 /** The two paths whose commits are "the handoff boundary": the index and its pages (`#607`). */
 export const HANDOFF_PATHS = Object.freeze([".development/HANDOFF.md", ".development/handoff"]);
@@ -74,22 +68,16 @@ const CHECK_PASSING = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 
 /** `{ ok: true, options }` or `{ ok: false, message, help? }` — never throws, never exits. */
 export function parseArgs(argv) {
-	const options = { root: null, scratchRoot: defaultRoot(), last: DEFAULT_LAST };
+	const options = { root: null, scratchRoot: defaultRoot() };
 	for (let index = 0; index < argv.length; index += 1) {
 		const argument = argv[index];
 		if (argument === "--help" || argument === "-h") return { ok: false, message: "", help: true };
-		if (argument === "--root" || argument === "--scratch-root" || argument === "--last") {
+		if (argument === "--root" || argument === "--scratch-root") {
 			const value = argv[index + 1];
 			if (value === undefined) return { ok: false, message: `${argument} needs a value` };
 			index += 1;
 			if (argument === "--root") options.root = value;
-			else if (argument === "--scratch-root") options.scratchRoot = value;
-			else {
-				if (!/^\d+$/.test(value)) return { ok: false, message: `--last needs a positive integer, got ${JSON.stringify(value)}` };
-				const last = Number(value);
-				if (last < 1 || last > LAST_MAX) return { ok: false, message: `--last must be between 1 and ${LAST_MAX}, got ${last}` };
-				options.last = last;
-			}
+			else options.scratchRoot = value;
 			continue;
 		}
 		return { ok: false, message: `unknown argument: ${argument}` };
@@ -353,41 +341,7 @@ function sectionWorktrees(worktrees) {
 }
 
 // ---------------------------------------------------------------------------
-// Section 4 — the provenance ledger's tail, in ledger order
-// ---------------------------------------------------------------------------
-
-function sectionLedger(root, last) {
-	const lines = [`== 4. provenance ledger (last ${last}) ==`];
-	const path = join(root, ".pi", "jev-lines.log");
-	lines.push(`ledger: ${path}`);
-	let text;
-	try {
-		text = readFileSync(path, "utf8");
-	} catch (error) {
-		const detail = error?.code === "ENOENT" ? "missing" : describeError(error);
-		lines.push(`unavailable — ${detail}; rows are unknown, not zero`);
-		return { lines, problems: [`provenance ledger unavailable (${detail}) — ${path}`] };
-	}
-	let parsed;
-	try {
-		parsed = parseProvenanceLog(text);
-	} catch (error) {
-		if (!(error instanceof StructuralError)) throw error;
-		lines.push(`unavailable — malformed: ${error.message}`);
-		return { lines, problems: [`provenance ledger malformed — ${path}: ${error.message}`] };
-	}
-	if (parsed.entries.length === 0) {
-		lines.push(`rows: 0 (ledger present${parsed.cutoff === null ? "" : `, cutoff ${parsed.cutoff}`} — genuinely empty, not unavailable)`);
-		return { lines, problems: [] };
-	}
-	const tail = parsed.entries.slice(-last);
-	lines.push(`rows: ${tail.length} of ${parsed.entries.length} (ledger order, oldest first)`);
-	for (const entry of tail) lines.push(`${entry.at} · ${entry.label} · ${entry.line}`);
-	return { lines, problems: [] };
-}
-
-// ---------------------------------------------------------------------------
-// Section 5 — bank/review artifacts on BOTH sides of the handoff boundary
+// Section 4 — bank/review artifacts on BOTH sides of the handoff boundary
 // ---------------------------------------------------------------------------
 
 function safeLstat(path) {
@@ -517,7 +471,7 @@ function renderGroup(lines, label, files, problems) {
 }
 
 function sectionArtifacts(scratchRoot, boundary) {
-	const lines = ["== 5. bank and review artifacts vs the handoff boundary =="];
+	const lines = ["== 4. bank and review artifacts vs the handoff boundary =="];
 	const collected = collectArtifacts(scratchRoot);
 	const problems = [...collected.problems];
 	if (collected.unavailable === true) {
@@ -554,7 +508,7 @@ function sectionArtifacts(scratchRoot, boundary) {
 }
 
 // ---------------------------------------------------------------------------
-// Section 6 — the handoff commit and its declared prose, labelled unverified
+// Section 5 — the handoff commit and its declared prose, labelled unverified
 // ---------------------------------------------------------------------------
 
 export function readHandoff(root, repo) {
@@ -608,7 +562,7 @@ export function readHandoff(root, repo) {
 }
 
 function sectionHandoff(handoff) {
-	const lines = ["== 6. handoff commit and declared prose (unverified) =="];
+	const lines = ["== 5. handoff commit and declared prose (unverified) =="];
 	const problems = [...handoff.problems];
 	if (handoff.commit === null) {
 		lines.push(`handoff commit: none (no commit touches ${HANDOFF_PATHS.join(" or ")})`);
@@ -634,7 +588,7 @@ function dedupe(values) {
 	return [...new Set(values)];
 }
 
-/** The section-5 boundary: the handoff commit and its committer time. `null` when either is unusable. */
+/** The section-4 boundary: the handoff commit and its committer time. `null` when either is unusable. */
 function boundaryOf(handoff) {
 	if (handoff.commit === null) return null;
 	const ms = handoff.commit.ms;
@@ -642,7 +596,7 @@ function boundaryOf(handoff) {
 	return { sha: handoff.commit.sha, iso: handoff.commit.iso, ms };
 }
 
-/** Gather all six sections. Never throws for an unavailable source: a section degrades, it does not vanish. */
+/** Gather all five sections. Never throws for an unavailable source: a section degrades, it does not vanish. */
 export function collectState(options, now = new Date()) {
 	const requestedRoot = options.root ?? process.cwd();
 	const repo = resolveRepo(requestedRoot);
@@ -655,7 +609,6 @@ export function collectState(options, now = new Date()) {
 		sectionDev(root, repo, worktrees),
 		sectionPrs(root, repo),
 		sectionWorktrees(worktrees),
-		sectionLedger(root, options.last),
 		sectionArtifacts(options.scratchRoot, boundary),
 		sectionHandoff(handoff),
 	];

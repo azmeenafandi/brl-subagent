@@ -114,11 +114,7 @@ type _NonResolutionDelegateKey =
 	| "retryOnTimeout"
 	| "model"
 	| "priority"
-	| "background"
-	// Issue #412: `force`/`noJev` are consumed at the validation seam (they
-	// reach `validatePreTask`, not the merge), so `force` stays in the resolver's
-	// key list while `noJev` — never read by resolution — is excluded here.
-	| "noJev";
+	| "background";
 type _ResolveInputCoverage = _ExpectNever<
 	Exclude<_KnownDelegateKey, keyof ResolveInputParams | _NonResolutionDelegateKey>
 >;

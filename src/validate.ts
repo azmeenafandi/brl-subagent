@@ -8,7 +8,6 @@
  */
 
 import { THINKING_LEVELS, type ThinkingLevel, type SubagentToolOptions } from './types';
-import { DISPATCH_LINE_FORM, JEV_UNAVAILABLE, parseDispatchLine } from './dispatch-line';
 import { parseDispatchHeader, type BriefDeclaration } from './dispatch-header';
 import { validateBriefFile } from './brief';
 import { isProcessChecksEnabled } from './project-flags';
@@ -37,21 +36,6 @@ export interface ValidateConfig {
    * (issues #412, #415).
    */
   cwd?: string;
-  /**
-   * delegate_task's `noJev` param — the STATED bypass for the Jev-line check
-   * (issue #412, ADR 0018). It downgrades the rejection to a warning that
-   * carries the reason, so the bypass is visible in the result, never silent.
-   * It bypasses ONLY the line check: every capability conflict still rejects
-   * (unlike `force`, which is capability-only).
-   *
-   * Typed `unknown` on purpose (issue #419, ADR 0020): the schema DECLARES a
-   * non-empty string, but the harness validates with `coerce: true` and
-   * pi-schema's string rule stringifies booleans/numbers before the handler
-   * runs, so the value that arrives is not guaranteed to be the declared type
-   * (a direct caller can pass anything at all). `readNoJevReason` is the
-   * runtime guard, and it is the ONLY place this value may be read.
-   */
-  noJev?: unknown;
 }
 
 export interface ValidateResult {
@@ -333,60 +317,11 @@ export function diagnoseFailure(config: DiagnoseConfig): string[] {
 	return suggestions;
 }
 
-// ── The noJev bypass reason (issue #419, ADR 0020) ───────────────────
-
-/**
- * What the harness's coercion turns a non-string reason INTO: `compile(schema,
- * { coerce: true })` stringifies booleans and numbers, so `noJev: true`
- * reaches the handler as `"true"` — a value that passes `Type.String({
- * minLength: 1 })` and is NOT a stated reason. Matching the coerced text is the
- * only way to tell it apart from a real one at this seam.
- */
-const COERCED_PRIMITIVE_RE = /^(true|false|-?\d+(\.\d+)?)$/i;
-
-/** The three outcomes of reading `noJev`: no bypass, a usable reason, or a refusal. */
-type NoJevVerdict =
-  | { kind: 'absent' }
-  | { kind: 'reason'; reason: string }
-  | { kind: 'invalid'; problem: string };
-
-/**
- * Reads `noJev` defensively. The schema declares a non-empty string, but that
- * is a DECLARATION, not a runtime guarantee: coercion stringifies primitives
- * (above), and a direct caller can pass any value. So: never `.trim()` a
- * non-string, and treat a coerced primitive (or an empty/whitespace reason) as
- * an INVALID bypass rather than a usable one — a boolean must neither bypass
- * the check nor crash it.
- */
-function readNoJevReason(value: unknown): NoJevVerdict {
-  // Omitted, or an optional `null` (pi-schema drops those during coercion):
-  // no bypass was stated, so the caller gets the plain missing-line error.
-  if (value === undefined || value === null) return { kind: 'absent' };
-  if (typeof value !== 'string') {
-    const shape = Array.isArray(value) ? 'array' : typeof value;
-    return { kind: 'invalid', problem: `expected a non-empty reason string, got ${shape}` };
-  }
-  const reason = value.trim();
-  if (reason === '') {
-    return { kind: 'invalid', problem: 'the reason is empty' };
-  }
-  if (COERCED_PRIMITIVE_RE.test(reason)) {
-    const coerced = /^(true|false)$/i.test(reason) ? 'boolean' : 'number';
-    return {
-      kind: 'invalid',
-      problem:
-        `\`${reason}\` is a coerced ${coerced}, not a stated reason — the tool-argument validator ` +
-        `stringifies booleans and numbers before the handler sees them`,
-    };
-  }
-  return { kind: 'reason', reason };
-}
-
 // ── The dispatch header (issue #606, Unit 1) ─────────────────────────
 
 /**
- * The mandatory dispatch header, checked at the same seam as the Jev line and
- * behind the SAME umbrella flag (#415) — no new manifest key. Four rules
+ * The mandatory dispatch header, checked behind the project-local umbrella
+ * `processChecks` flag (#415) — no new manifest key. Four rules
  * (spec §3), each refused with the three accepted forms quoted verbatim:
  *
  *   1. no `dispatch:` in the leading block  → refused;
@@ -396,7 +331,7 @@ function readNoJevReason(value: unknown): NoJevVerdict {
  *   4. `brief: none — <reason>`             → valid, WARNED with the reason.
  *
  * Rule 4 is warning-class on every validating path on purpose: the escape is a
- * recorded gap (like noJev), not a silent one, and the statement "no code from
+ * recorded gap, not a silent one, and the statement "no code from
  * an unagreed plan" stays honest only while an escape is visible (a refusal or
  * a surfaced warning — never a quiet pass).
  */
@@ -448,41 +383,10 @@ export function validatePreTask(config: ValidateConfig): ValidateResult {
     return { valid: true, warnings: [], errors: [] };
   }
 
-  // Issue #412 (absorbs #407): the Jev dispatch line, checked BEFORE anything
-  // spawns. Opt-in per project via the umbrella `processChecks` flag (#415,
-  // ADR 0019): this is our process, not a product requirement, so a user's
-  // dispatch is never rejected for a missing line. The flag read is fail-open
-  // (`src/project-flags.ts`). `noJev` — a stated reason — downgrades the
-  // rejection to a WARNING that names the reason, so the bypass is surfaced
-  // rather than silent (ADR 0007's pattern). The reason itself is read through
-  // a runtime guard, never off the declared type (issue #419, ADR 0020): a
-  // boolean/number arrives here coercion-stringified, and it must be refused
-  // as the missing line, not accepted as a bypass.
+  // Issue #606 (Unit 1): the mandatory dispatch header, behind the opt-in
+  // project-local `processChecks` flag (#415, ADR 0019). The flag read is
+  // fail-open (`src/project-flags.ts`), so a user's dispatch is unaffected.
   if (isProcessChecksEnabled(config.cwd)) {
-    const verdict = parseDispatchLine(taskText);
-    if (!verdict.ok) {
-      const bypass = readNoJevReason(config.noJev);
-      if (bypass.kind === 'reason') {
-        warnings.push(
-          `noJev override: the Jev dispatch line was skipped — ${bypass.reason} (${verdict.reason})`,
-        );
-      } else {
-        if (bypass.kind === 'invalid') {
-          errors.push(
-            `invalid noJev: ${bypass.problem}. Pass the reason the line was skipped as a non-empty string (e.g. noJev: "classifier unreachable; maintainer approved"), or append the line.`,
-          );
-        }
-        errors.push(
-          `missing Jev dispatch line: ${verdict.reason}. ` +
-          `Classify with the Jev classifier, format the answer with \`jev-check --line '<json>'\` (it prints the line verbatim), and append it to the task as: ${DISPATCH_LINE_FORM}. ` +
-          `When the classifier did not run, append \`${JEV_UNAVAILABLE}\` instead, or pass noJev: "<reason>".`,
-        );
-      }
-    }
-
-    // Issue #606 (Unit 1): the dispatch header, behind the SAME flag. It runs
-    // after the Jev check so a task missing both names both — a conductor
-    // should not have to re-dispatch twice to learn two independent rules.
     checkDispatchHeader(taskText, config.cwd, errors, warnings);
   }
 

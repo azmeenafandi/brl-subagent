@@ -35,7 +35,7 @@ import type { BackgroundAgent, DelegateTaskParams } from "../types";
 
 const SPAWN_FAILURE = "session-manager load failed";
 
-/** A cwd with no project manifest, so the dispatch-line process check is off. */
+/** A cwd with no project manifest, so project-local process checks are off. */
 const workdir = mkdtempSync(join(tmpdir(), "brl-s3-pipeline-"));
 afterAll(() => rmSync(workdir, { recursive: true, force: true }));
 

@@ -384,7 +384,6 @@ function rejectedUnitResult(
 			ctx,
 			log,
 			force: params.force as boolean | undefined,
-			noJev: params.noJev,
 			// Issue #443: the DECLARED per-step level (the merged one is resolved).
 			declaredThinkingLevel: (step) => step.thinkingLevel,
 			merge: (step) =>
@@ -787,7 +786,6 @@ function rejectedUnitResult(
 			ctx,
 			log,
 			force: params.force as boolean | undefined,
-			noJev: params.noJev,
 			// Issue #443: the DECLARED per-task level (the merged one is resolved).
 			declaredThinkingLevel: (task) => task.thinkingLevel,
 			merge: (task) =>
@@ -1215,7 +1213,6 @@ function rejectedUnitResult(
 			ctx,
 			log,
 			force: params.force as boolean | undefined,
-			noJev: params.noJev,
 			// Issue #443: the DECLARED per-node level (the merged one is resolved).
 			declaredThinkingLevel: (node) => node.thinkingLevel,
 			merge: (node) =>
