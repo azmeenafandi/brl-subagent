@@ -4,8 +4,8 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: c6dcddc (2026-12-05)
-In flight: #644 — issue + brief landed; spec next, implementation not started
+Verified: d3d8e10 (2026-12-05)
+In flight: #644 — PR #645 open (revise round running); spec + brief landed
 Next action: #644 (open)
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
