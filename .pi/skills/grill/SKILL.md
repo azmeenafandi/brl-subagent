@@ -1,6 +1,6 @@
 ---
 name: grill
-description: "Grill the human relentlessly about a plan, decision, or idea until the design tree's frontier is empty, then persist the result as a signed brief. Use when stress-testing thinking before a code-writing dispatch, or when the human says 'grill me' / 'grill this'."
+description: "Grill the human relentlessly about a plan, decision, or idea — one question at a time, each with lettered options and their pros and cons — until the design tree's frontier is empty, then persist the result as a signed brief. Use when stress-testing thinking before a code-writing dispatch, or when the human says 'grill me' / 'grill this'."
 metadata:
   credits:
     adapted-from: "mattpocock/skills — productivity/grilling (MIT © 2026 Matt Pocock)"
@@ -18,30 +18,55 @@ plainly so the adaptation never pretends to inherit them.
 ## The algorithm
 
 Work the tree in **rounds**. The **frontier** is every decision whose prerequisites are already
-settled: the questions you can ask _now_ without guessing at answers you have not heard yet. Ask the
-whole frontier in one round: number each question and give your recommended answer. Then wait for the
-human's answers before the next round.
+settled: the questions you can ask _now_ without guessing at answers you have not heard yet.
+
+**One round asks exactly one question.** The answer reshapes the tree — a settled decision pushes the
+frontier outward — so **recompute** the frontier before asking the next one. Never pre-bake a question
+list and never ask the whole frontier at once: a batch of questions reads as a form to sign, and the
+human cannot tell which answers actually change the work.
+
+### The question shape — four parts, no exceptions
+
+1. **The decision, in one sentence** — what turns on the answer, and what the answer commits us to.
+2. **Options, 2–4, lettered** — each a concrete choice someone could point at later. Two options is a
+   legitimate fork; one option is a statement, not a question.
+3. **Pros and cons per option** — what it buys and what it costs, in the terms that decide it: money,
+   wall-clock, risk to existing behaviour, blast radius, reversibility, or debt the next reader
+   inherits. State a con even for the option you prefer: an option with no con is either unexamined
+   or not a real option.
+4. **A recommendation with its reasoning** — or `Recommendation: none` and why you decline. Each
+   option must be a possible answer, so "yes" is a letter, never the implied default.
 
 Format a round like so:
 
 ```
-❓ **Q1** - **<question title>**: <question body, might be multiple paragraphs, including multiple choices>
+❓ **Q1 — <title>**
+<One sentence: the decision, and what changes depending on the answer.>
 
-➡️ <your recommended answer>
+**A. <option>** — Pros: <…>. Cons: <…>.
+**B. <option>** — Pros: <…>. Cons: <…>.
 
----
-
-❓ **Q2** - **<question title>**: <question body, might be multiple paragraphs, including multiple choices>
-
-➡️ <your recommended answer>
+➡️ **Recommendation: A** — <reasoning, tied to the pros and cons above.>
 ```
 
-Word each question so "yes" accepts your recommended answer.
+The human answers with a letter. Anything else ("sure", "yes", "go") is not an answer to a lettered
+question: ask them to pick, unless the mapping is unambiguous.
 
-Each round the human's answers reshapes the tree: settled decisions push the frontier outward and
-unblock the questions that depended on them. **Recompute** the frontier and ask the next round — never
-walk a pre-baked question list in order. A question whose answer depends on another question still open
-in this round belongs to a _later_ round, not this one.
+### Ask only what is the human's to decide
+
+Three filters; all three must pass before a question is worth asking:
+
+- **No fact answers it.** If a measurement, a file, `codegraph_explore`, or the environment settles
+  it, the fact is yours to find — it belongs in `## Facts`, not in the question.
+- **It is not yours to decide.** Implementation shape — placement, helper names, diff order, test
+  mechanics — is the interviewer's unless the human owns a constraint on it. Asking it spends their
+  attention on work they delegated.
+- **Two reasonable people could answer differently**, for a reason the human owns: money, risk
+  appetite, product surface, sequencing, what the next reader sees, or how much debt to accept, keep,
+  or defer.
+
+A question that passes all three is a decision, and only decisions are asked. Everything else is
+either a fact to look up or a choice you make and record.
 
 The session is done when the frontier is empty: every branch of the design tree visited, nothing left
 silently assumed. **Do not act on it until the human confirms you have reached a shared
@@ -55,7 +80,7 @@ the human anything you could look up. Never read the repository's code directly 
 the point of the fresh context window is that the decision-maker's view stays clean.
 
 Do not block on a lookup: a running exploration is an unsettled prerequisite, so only the questions
-downstream of it wait for it. Ask the rest of the frontier now.
+downstream of it wait for it. Ask the next question that does not depend on the lookup now.
 
 The **decisions** are the human's: put each to them and wait. No self-answering, no silent assumption.
 
