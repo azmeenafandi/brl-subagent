@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: e0eb500 (2026-12-05)
-In flight: PR #652 (row 244 residual) @ cb80e43 — C1 adversarial review r6; row 252 corrects row 250's cause
-Next action: #652 (open) land the C1 review, then merge-guard at the new head
+Verified: e579e70 (2026-12-05)
+In flight: nothing — row 244 residual merged (PR #652, e579e70); cycle-close dispositions remain
+Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
