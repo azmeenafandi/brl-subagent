@@ -35,10 +35,10 @@
     "docs:decisions": "node scripts/docs-decisions.mjs --write"
   },
   "peerDependencies": {
-    "@earendil-works/pi-agent-core": "*",
-    "@earendil-works/pi-ai": "*",
-    "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-tui": "*",
+    "@earendil-works/pi-agent-core": ">=1.8.0",
+    "@earendil-works/pi-ai": ">=1.8.0",
+    "@earendil-works/pi-coding-agent": ">=1.8.0",
+    "@earendil-works/pi-tui": ">=1.8.0",
     "typebox": "*"
   },
   "devDependencies": {

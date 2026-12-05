@@ -56,6 +56,9 @@ vi.mock("../params", async (importOriginal) => {
 });
 
 vi.mock("../runner", () => ({
+	usageGroupsFrom: vi.fn(() => []),
+	usageGroupsFromSession: vi.fn(() => []),
+	sumUsageGroups: vi.fn(() => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 })),
 	runSubagent: h.runSubagent,
 	cleanupTempDirs: h.cleanupTempDirs,
 	reapActiveChildren: h.reapActiveChildren,

@@ -109,7 +109,10 @@ vi.mock("../tui", () => ({
 	renderDelegateResult: vi.fn(() => "result"),
 }));
 
-vi.mock("../runner", () => ({
+// Issue #648: keep the REAL grouping helpers — the footer pins observe the
+// groups these produce — and stub only the spawn itself.
+vi.mock("../runner", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../runner")>()),
 	runSubagent: runner.runSubagent,
 	getPiInvocation: runner.getPiInvocation,
 	cleanupTempDirs: vi.fn(async () => 0),
@@ -211,6 +214,8 @@ function makeHarness(): Harness {
 			sent.push(msg);
 		},
 		appendEntry: () => {},
+		// Issue #648: the footer append the terminal settle drives.
+		appendUsage: vi.fn(),
 	} as unknown as ExtensionAPI;
 	const log = {
 		debug: () => {},
@@ -229,6 +234,13 @@ function makeHarness(): Harness {
 	state.persistRun = (p, run, kind) => {
 		persistCount++;
 		realPersistRun(p, run, kind);
+	};
+	// Issue #648: terminal subagent writes go through the required-payload
+	// sibling; `persisted()` still means "run records written by this dispatch".
+	const realPersistSettled = state.persistSettledRun.bind(state);
+	state.persistSettledRun = (p, run, usageGroups) => {
+		persistCount++;
+		realPersistSettled(p, run, usageGroups);
 	};
 
 	const deps = {
@@ -1549,3 +1561,96 @@ describe("seam L — crash finalization and the single release", () => {
 // A file the later seam describes use: proving `processChecks` is off keeps the
 // #412 pre-flight deterministic in the temp cwd.
 writeFileSync(join(workdir, "README.md"), "s6 seams harness\n");
+
+// ---------------------------------------------------------------------------
+// Issue #648 — subagent spend in pi's footer: the FOREGROUND settle sites.
+//
+// `pi.appendUsage` has exactly one caller (the terminal choke point), so an
+// entry appearing here IS the choke point having been reached at this site.
+// ---------------------------------------------------------------------------
+describe("issue #648 — the foreground settle appends the run's spend (pin 2)", () => {
+	const hostUsage = (total: number): Record<string, unknown> => ({
+		input: 10,
+		output: 5,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 15,
+		cost: { input: total / 2, output: total / 2, cacheRead: 0, cacheWrite: 0, total },
+	});
+	const turn = (provider: string, model: string, total: number): Record<string, unknown> => ({
+		role: "assistant",
+		provider,
+		model,
+		content: [{ type: "text", text: "ok" }],
+		usage: hostUsage(total),
+	});
+	const appendUsageCalls = (h: Harness): Array<[Record<string, unknown>]> =>
+		(h.pi.appendUsage as unknown as { mock: { calls: Array<[Record<string, unknown>]> } }).mock
+			.calls;
+
+	it("single mode: one entry per model group, after the spawn record", async () => {
+		const h = makeHarness();
+		runner.runSubagent.mockResolvedValueOnce({
+			messages: [
+				turn("anthropic", "claude-sonnet-4-5", 0.01),
+				turn("openai", "gpt-5", 0.02),
+			],
+			usage: { input: 20, output: 10, cacheRead: 0, cacheWrite: 0, cost: 0.03, contextTokens: 0, turns: 2 },
+			exitCode: 0,
+			stderr: "",
+		});
+
+		await h.tool.execute(
+			"call-648",
+			{ task: "spend across two models" } as never,
+			undefined,
+			undefined,
+			makeCtx(),
+		);
+
+		expect(h.persisted()).toBe(2); // the spawn record, then the terminal one
+		const calls = appendUsageCalls(h);
+		expect(calls).toHaveLength(2);
+		expect(calls.map(([record]) => `${record.provider as string}/${record.model as string}`)).toEqual([
+			"anthropic/claude-sonnet-4-5",
+			"openai/gpt-5",
+		]);
+		expect(calls.every(([record]) => record.kind === "subagent")).toBe(true);
+		expect(calls.every(([record]) => typeof record.note === "string")).toBe(true);
+	});
+
+	it("the same-id timeout re-entry settles ONCE and appends the retry's groups", async () => {
+		const h = makeHarness();
+		runner.runSubagent
+			.mockResolvedValueOnce({
+				messages: [turn("anthropic", "first-attempt-model", 0.9)],
+				usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.9, contextTokens: 0, turns: 1 },
+				exitCode: 1,
+				stderr: "",
+				stopReason: "aborted",
+				errorMessage: "Subagent timed out after 1000ms",
+				errorCategory: "timeout",
+			})
+			.mockResolvedValueOnce({
+				messages: [turn("openai", "gpt-5", 0.02)],
+				usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.02, contextTokens: 0, turns: 1 },
+				exitCode: 0,
+				stderr: "",
+			});
+
+		await h.tool.execute(
+			"call-648r",
+			{ task: "retry once after the timeout", retryOnTimeout: true, timeout: 1000 } as never,
+			undefined,
+			undefined,
+			makeCtx(),
+		);
+
+		expect(runner.runSubagent).toHaveBeenCalledTimes(2);
+		// ONE terminal settle under ONE run id: the retry's result is the payload,
+		// so the first attempt's spend is not appended a second time.
+		const calls = appendUsageCalls(h);
+		expect(calls).toHaveLength(1);
+		expect(`${calls[0][0].provider as string}/${calls[0][0].model as string}`).toBe("openai/gpt-5");
+	});
+});

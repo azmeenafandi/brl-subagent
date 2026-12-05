@@ -29,6 +29,7 @@ import {
 	CIRCUIT_DEGRADED_THINKING,
 	type SubagentState,
 	type SubagentRun,
+	type SubagentUsageGroup,
 	type LiveSubagent,
 	type ThinkingLevel,
 	type ApprovalMode,
@@ -39,7 +40,7 @@ import {
 	type ModeContext,
 } from "./types";
 import { cleanupRuns } from "./history";
-import { persistRunRecord, type InflightRunKind } from "./run-registry";
+import { persistRunRecord, persistSettledRunRecord, type InflightRunKind } from "./run-registry";
 
 // ---------------------------------------------------------------------------
 // Live-monitor staleness sweep (issue #52 part 2)
@@ -332,6 +333,20 @@ export class SessionState {
 	 */
 	persistRun(pi: ExtensionAPI, run: SubagentRun, kind?: InflightRunKind): void {
 		persistRunRecord(pi, run, kind);
+	}
+
+	/**
+	 * Issue #648 (Q6): the TERMINAL subagent write. `usageGroups` is REQUIRED —
+	 * the run's spend rides on the same choke point as its record, so a future
+	 * settle site that forgets to pass it is a type error, not a silent
+	 * undercount in the footer. Aggregate/structural writes keep `persistRun`.
+	 */
+	persistSettledRun(
+		pi: ExtensionAPI,
+		run: SubagentRun,
+		usageGroups: readonly SubagentUsageGroup[],
+	): void {
+		persistSettledRunRecord(pi, run, usageGroups);
 	}
 
 	// -------------------------------------------------------------------

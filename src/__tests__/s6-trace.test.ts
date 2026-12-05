@@ -106,6 +106,9 @@ const { record, script } = h;
 // ---------------------------------------------------------------------------
 
 vi.mock("../runner", () => ({
+	usageGroupsFrom: vi.fn(() => []),
+	usageGroupsFromSession: vi.fn(() => []),
+	sumUsageGroups: vi.fn(() => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 })),
 	runSubagent: vi.fn(async (...args: unknown[]) => {
 		record("runner.call", { task: args[4], childDepth: args[11] });
 		const next = script.runner.shift();
@@ -256,6 +259,24 @@ vi.mock("../run-registry", async (importOriginal) => {
 			});
 			actual.persistRunRecord(pi, run, kind as never);
 		}),
+		// Issue #648: terminal subagent writes go through the required-payload
+		// sibling. Trace it under the same effect name so the ordered log still
+		// names the registry write exactly once.
+		persistSettledRunRecord: vi.fn(
+			(
+				pi: ExtensionAPI,
+				run: SubagentRun,
+				usageGroups: readonly unknown[],
+				options?: { deferRetire?: boolean },
+			) => {
+				record("registry.write", {
+					kind: "terminal",
+					status: run.status,
+					errorCategory: run.originalParams?.errorCategory,
+				});
+				actual.persistSettledRunRecord(pi, run, usageGroups as never, options);
+			},
+		),
 	};
 });
 
@@ -344,6 +365,18 @@ function makeHarness(): Harness {
 			outputSummary: run.outputSummary,
 		});
 		origPersistRun(p, run, kind);
+	};
+	// Issue #648: the terminal subagent write is the required-payload sibling;
+	// it records under the same effect name the ordered log already names.
+	const origPersistSettled = state.persistSettledRun.bind(state);
+	state.persistSettledRun = (p, run, usageGroups) => {
+		record("state.persistRun", {
+			kind: run.status === "running" ? "running" : "terminal",
+			status: run.status,
+			errorCategory: run.originalParams?.errorCategory,
+			outputSummary: run.outputSummary,
+		});
+		origPersistSettled(p, run, usageGroups);
 	};
 	const origRegisterLive = state.registerLiveSubagent.bind(state);
 	state.registerLiveSubagent = (id, data) => {

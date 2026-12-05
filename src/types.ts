@@ -9,6 +9,7 @@ import type { DispatchKind } from "./dispatch-header";
 import type { delegateTaskParamsSchema } from "./schema";
 import type { TranscriptMessage } from "./transcript-tail";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import type { Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Static } from "typebox";
 
@@ -549,6 +550,21 @@ export interface UsageStats {
 	cost: number;
 	contextTokens: number;
 	turns: number;
+}
+
+/**
+ * Issue #648: one model-attributed slice of a run's spend, carried in the HOST's
+ * `Usage` shape (`input`/`output`/`cacheRead`/`cacheWrite`/`totalTokens`/`cost`)
+ * rather than our flattened {@link UsageStats}.
+ *
+ * The pair `(provider, model)` is the SAME key pi's footer breakdown groups by
+ * (`${provider}/${responseModel ?? model}`), so appending one entry per group
+ * keeps `/session`'s per-model table truthful when a single run spans models.
+ */
+export interface SubagentUsageGroup {
+	provider: string;
+	model: string;
+	usage: Usage;
 }
 
 export interface SubagentResult {

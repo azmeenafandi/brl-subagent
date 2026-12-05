@@ -40,9 +40,14 @@ import {
 	type RecoveryMode,
 	type RetryCause,
 	type SubagentRun,
+	type SubagentUsageGroup,
 } from "./types";
+import { createLogger } from "./logging";
 import { assertSafeAgentId } from "./sanitize";
 import { ensureOwnerOnlyDir } from "./store-permissions";
+
+/** Module logger — issue #648 needs one place to say the host cannot append usage. */
+const log = createLogger("run-registry");
 
 /** Which execution path owns an in-flight run (drives the boot scan's mark). */
 export type InflightRunKind = "foreground" | "unit" | "background";
@@ -484,6 +489,75 @@ export interface PersistRunRecordOptions {
 	 * passes this flag. Every other writer keeps the historical order.
 	 */
 	deferRetire?: boolean;
+	/**
+	 * Issue #648: the run's spend, one entry per model group, appended AFTER the
+	 * record. ABSENT means "this write claims no usage" — the correct value for a
+	 * dispatch/refresh write, a mode aggregate (it sums its units' records) and
+	 * the boot scan's interrupted mark. A SUBAGENT TERMINAL site does not use this
+	 * field: it calls {@link persistSettledRunRecord}, which requires the groups.
+	 */
+	usageGroups?: readonly SubagentUsageGroup[];
+}
+
+/**
+ * Issue #648: one host warning per process (= one pi process per session). The
+ * settle path must survive a host pi < 1.8.0 that has no `appendUsage`, and it
+ * must not say so on every run.
+ */
+let appendUsageWarningLogged = false;
+
+/** Test-only: restore the one-time warning so a spec can observe both states. */
+export function __resetAppendUsageWarning(): void {
+	appendUsageWarningLogged = false;
+}
+
+/**
+ * Q8: `<label|description|run> (<run id, 8>)` — survives record pruning, and the
+ * 8-character prefix is a DISPLAY POINTER a human can see and type, not a value
+ * `retryRunId` accepts: retry resolution is an exact full-id match
+ * (`findSpawnRunById` → `r.id === id`, no prefix match in the retryRunId path), the
+ * same way the retry surface renders `run.id.slice(0, 8)` beside the full id.
+ */
+function usageNote(run: SubagentRun): string {
+	const name = run.label?.trim() || run.description?.trim() || "run";
+	return `${name} (${run.id.slice(0, 8)})`;
+}
+
+/**
+ * Issue #648: append the run's spend to the CONDUCTOR's session, one entry per
+ * model group, so the footer totals the money the subagent actually burned.
+ *
+ * Contract: NEVER throws (this runs on a settle path, and a footer nicety must
+ * not change a run's outcome), and appends NOTHING for an empty group list or a
+ * host without `appendUsage` — the run record is already written either way.
+ */
+function appendRunUsage(
+	pi: ExtensionAPI,
+	run: SubagentRun,
+	groups: readonly SubagentUsageGroup[] | undefined,
+): void {
+	if (!groups || groups.length === 0) return;
+	if (typeof pi.appendUsage !== "function") {
+		if (!appendUsageWarningLogged) {
+			appendUsageWarningLogged = true;
+			log.warn("footer subagent usage unavailable: host pi lacks appendUsage", {
+				runId: run.id,
+			});
+		}
+		return;
+	}
+	const note = usageNote(run);
+	for (const group of groups) {
+		try {
+			pi.appendUsage({ kind: "subagent", provider: group.provider, model: group.model, usage: group.usage, note });
+		} catch (err) {
+			// A footer entry is best-effort: the run record is the durable claim.
+			log.warn("footer subagent usage append failed", {
+				runId: run.id,
+				error: err instanceof Error ? err.message : String(err),
+			});
+		}
+	}
 }
 
 export function persistRunRecord(
@@ -498,4 +572,25 @@ export function persistRunRecord(
 		registerInflightRun(toRegistryInput(run, kind));
 	}
 	pi.appendEntry(CUSTOM_ENTRY_TYPES.run, run);
+	// Issue #648 (Q6): the usage rides on the SAME write, after it. A record that
+	// failed to append must not leave money attributed to a run nobody can see.
+	appendRunUsage(pi, run, options?.usageGroups);
+}
+
+/**
+ * Issue #648 (Q6): THE terminal subagent write. `usageGroups` is REQUIRED, so a
+ * subagent terminal site cannot silently omit the run's spend — omitting the
+ * argument is a type error, and the honest "measured nothing" is `[]` (a
+ * `turns: 0` run, a crash before the first assistant turn, the deadline
+ * snapshot). Structural writers (dispatch/refresh, mode aggregates, boot
+ * recovery) keep {@link persistRunRecord}: they are not a subagent terminal site
+ * and have no usage to claim.
+ */
+export function persistSettledRunRecord(
+	pi: ExtensionAPI,
+	run: SubagentRun,
+	usageGroups: readonly SubagentUsageGroup[],
+	options?: PersistRunRecordOptions,
+): void {
+	persistRunRecord(pi, run, undefined, { ...options, usageGroups });
 }

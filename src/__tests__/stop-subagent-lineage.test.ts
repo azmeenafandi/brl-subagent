@@ -151,6 +151,9 @@ vi.mock("../git", async (importOriginal) => {
 });
 
 vi.mock("../runner", () => ({
+	usageGroupsFrom: vi.fn(() => []),
+	usageGroupsFromSession: vi.fn(() => []),
+	sumUsageGroups: vi.fn(() => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 })),
 	runSubagent: vi.fn(),
 	cleanupTempDirs: vi.fn().mockResolvedValue(0),
 	getPiInvocation: vi.fn(),
