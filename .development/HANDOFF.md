@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 7851c17 (2026-12-05)
-In flight: #655 Unit 2 (docs, ritual, templates, ADR 0030, CHANGELOG) — Unit 1 merged as PR #656
-Next action: #655 (open) — remove Jev from the dev process
+Verified: e87a2d0 (2026-12-05)
+In flight: nothing — cycle jev-removal closed; #653 and the two new P0s (#658, #659) open for the next cycle
+Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: jev-removal closed 2026-12-05T23:55:21Z
 
