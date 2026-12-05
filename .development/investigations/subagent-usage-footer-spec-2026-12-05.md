@@ -145,10 +145,12 @@ Four findings, all applied; nothing else reopened.
 The Q8 rationale in `briefs/subagent-usage-footer.md` says the 8-character id is "the same key
 `retryRunId` accepts". That is **wrong**. Retry resolution is an exact full-id match
 (`findSpawnRunById` → `r.id === id`; `resolveTerminalRunEntry` likewise) and no prefix match exists
-anywhere in `src/`. The 8-character form is a display pointer — what the retry surface already
+in the retryRunId path. The 8-character form is a display pointer — what the retry surface already
 renders beside the full id (`src/tui-format.ts`) — so the note survives pruning and stays
-human-actionable, but a caller must paste the full id. Q8's decision (the note format) is
-unaffected; only the stated reason was overstated.
+human-actionable, but a caller must paste the full id. (It IS accepted by the `agent_id` tools:
+`resolveAgentId` resolves a unique 8-hex prefix for `stop_subagent`/`get_subagent_result` — a
+different surface, which is why the claim must name the retry path rather than "anywhere in src/".)
+Q8's decision (the note format) is unaffected; only the stated reason was overstated.
 
 ### Found during r2, not named by the review
 

@@ -111,6 +111,7 @@ import { isTransportRetryable } from "../transport-retry";
 import { createTempEnv } from "./fixtures/temp-lifecycle";
 import { setLogCwd, setLogLevel, setConsoleOutput } from "../logging";
 import { __setOutputDir } from "../transcript";
+import * as transcriptModule from "../transcript";
 import { persistRunRecord, registerInflightRun } from "../run-registry";
 // Issue #450 (T4 case 5): the registry-retire STEP is observed through the
 // exported binding — `persistRunRecord`'s own retire is module-local.
@@ -4967,7 +4968,7 @@ describe("issue #648 — the background settle appends the run's spend", () => {
 			task: "deadline, amendment, then a second terminal call",
 			timeout: 5000,
 		});
-		const transcriptFile = transcriptGetTranscriptPath(agent.id);
+		let completeSpy: ReturnType<typeof vi.spyOn> | undefined;
 		try {
 			// 1. The deadline snapshot: a classification record, and NOT a measurement.
 			await vi.advanceTimersByTimeAsync(5001);
@@ -4979,14 +4980,15 @@ describe("issue #648 — the background settle appends the run's spend", () => {
 				turn("anthropic", "claude-sonnet-4-5", 0.02),
 				turn("openai", "gpt-5", 0.03),
 			];
-			// …and a LATER step of the same handler throws, which is exactly the chain
-			// that drives the catch-all into a second terminal call. The reviewer's
-			// trigger was an EACCES on a read-only transcript; a DIRECTORY where the
-			// transcript file belongs is the same failure (`completeTranscript` →
-			// `appendFileSync` → EISDIR) and does not depend on being non-root.
-			// `completeTranscript` only guards on `existsSync`.
-			rmSync(transcriptFile, { force: true });
-			mkdirSync(transcriptFile);
+			// …and a LATER step of the same settle handler throws, which is exactly the
+			// chain that drives the catch-all into a second terminal call. The fault is
+			// one the TEST owns (`completeTranscript`, the step immediately after the
+			// finalize), not the upstream defect the spec leaves out of scope — so this
+			// pin keeps reddening a restored one-way latch even after the transcript
+			// surface is made throw-free.
+			completeSpy = vi.spyOn(transcriptModule, "completeTranscript").mockImplementationOnce(() => {
+				throw new Error("a settle-handler step threw after the amendment");
+			});
 			fail(new Error("the prompt died"));
 			await vi.advanceTimersByTimeAsync(0);
 
@@ -5002,6 +5004,7 @@ describe("issue #648 — the background settle appends the run's spend", () => {
 			]);
 			expect(records.reduce((sum, record) => sum + record.usage.cost.total, 0)).toBeCloseTo(0.05);
 		} finally {
+			completeSpy?.mockRestore();
 			vi.useRealTimers();
 		}
 	});
