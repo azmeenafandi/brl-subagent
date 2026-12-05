@@ -65,7 +65,7 @@ import { createBootRecovery } from "../boot-recovery";
 import { createRuntime } from "../runtime";
 import { setLogCwd } from "../logging";
 import { createTempEnv } from "./fixtures/temp-lifecycle";
-import { fsMockControl, resetFsMock } from "./fixtures/fs-mock";
+import { fsMockControl, resetFsMock, errno } from "./fixtures/fs-mock";
 
 // ---------------------------------------------------------------------------
 // #299 fix A.2 — deterministic `/proc` inspection failure for the tri-state
@@ -890,6 +890,28 @@ function recordingDeps(overrides: Partial<RecoveryDeps> = {}) {
 	return { deps, killCalls, groupCalls };
 }
 
+/**
+ * #644: a single sample of a LIVE `/proc` scan is not proof that the scan
+ * COMPLETED. Since #644 the vanished reads (`ENOENT`/`ESRCH`) no longer make a
+ * scan partial, so the residual ambiguity is an AMBIGUOUS read (`EACCES`/`EIO`/
+ * a parse anomaly) or a `/proc` LISTING failure — rare, but not provably absent,
+ * and exactly the state a kill-path claim must not be built on. Retry until the
+ * scan observes a COMPLETE inspection (`false`), fail loudly on a live member
+ * (`true` — a real observation), and fail after the bound so a broken fixture
+ * cannot hang.
+ */
+async function expectEmptyGroup(pgid: number, timeoutMs = 5000): Promise<void> {
+	const start = Date.now();
+	let last: boolean | undefined;
+	while (Date.now() - start <= timeoutMs) {
+		last = groupHasMembers(pgid);
+		if (last === false) return;
+		if (last === true) throw new Error(`group ${pgid} still has a live member`);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	throw new Error(`group ${pgid} never observed empty within ${timeoutMs}ms (last=${String(last)})`);
+}
+
 /** Launch one wrapper child with a per-run marker (and optional abort signal). */
 function launchForeground(marker: string, timeout?: number, signal?: AbortSignal) {
 	return runSubagent(
@@ -1361,7 +1383,19 @@ describe("#299 review A1: signal-time marker verification", () => {
 		);
 		const foreignPid = await waitForSpawn(foreign);
 		const marker = `reused-${crypto.randomUUID()}`;
-		const { deps, killCalls, groupCalls } = recordingDeps({ graceMs: 200, pollMs: 20 });
+		// The fixture claim, stated honestly: the foreign leader's group IS empty. It is
+		// asserted with a bounded retry (#644) because a live scan of a busy host can be
+		// PARTIAL (`undefined`) for a moment — never asserted from a single sample.
+		await expectEmptyGroup(foreignPid);
+		const { deps, killCalls, groupCalls } = recordingDeps({
+			graceMs: 200,
+			pollMs: 20,
+			// The GUARD is this test's subject, so its input is pinned: the group is
+			// genuinely empty (just observed) and the reader is stubbed to say so. Without
+			// the stub a transiently partial scan would report the refused final group
+			// SIGKILL as a survivor and the fixture would flake (#644).
+			groupHasMembers: () => false,
+		});
 
 		const survivors = await reapPids([foreignPid], deps, () => marker);
 
@@ -1427,65 +1461,150 @@ describe("#299 review A1: signal-time marker verification", () => {
 // ---------------------------------------------------------------------------
 
 describe("#299 re-review A.1: reaped-pid classification + honest reporting", () => {
-	it("T1: positive liveness then stat ENOENT is GONE; the live group member is still killed", async () => {
-		if (!isProcAvailable()) return;
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brl-reap-race-"));
-		try {
-			const memberPidFile = path.join(dir, "member.pid");
-			const readyFile = path.join(dir, "ready");
-			const marker = `race-${crypto.randomUUID()}`;
-			// A DETACHED leader that exits, leaving a TERM-stubborn member alive in its
-			// group — the reaped-leader + live-member fixture (the D5 shape).
-			const leader = track(spawnStubbornGroup(memberPidFile, readyFile));
-			const leaderPid = await waitForSpawn(leader);
-			await once(leader, "exit");
-			await waitUntil(() => !pidAlive(leaderPid), 2000);
-			await waitUntil(() => fs.existsSync(memberPidFile) && fs.existsSync(readyFile), 5000);
-			const memberPid = Number(fs.readFileSync(memberPidFile, "utf-8").trim());
-			strayPids.add(memberPid);
-			await waitUntil(() => pidAlive(memberPid), 5000);
-			expect(pidAlive(leaderPid)).toBe(false);
-			expect(readProcessGroup(memberPid)).toBe(leaderPid);
-
-			// Deterministic interleaving: the liveness sample reports the leader alive
-			// while its `/proc/<leaderPid>/stat` is gone — a leader REAPED between the
-			// two `pidGone` reads. Only the sample is forced; the stat read, the marker
-			// read and every signal are REAL.
-			const originalKill = process.kill;
-			const killSpy = vi.spyOn(process, "kill").mockImplementation(((
-				pid: number,
-				signal?: NodeJS.Signals | number,
-			) => {
-				if (pid === leaderPid && signal === 0) return true;
-				return originalKill(pid, signal as NodeJS.Signals);
-			}) as typeof process.kill);
+	// #644: the same fixture, parametrised over BOTH vanished codes. `ENOENT` is the
+	// REAL reaping answer (the leader is fully gone); `ESRCH` is what a reaped pid's
+	// read answers when the record was opened and the task released before the read,
+	// so that arm installs the fault on the reaped leader's stat path.
+	it.each(["ENOENT", "ESRCH"] as const)(
+		"T1 (%s): positive liveness then a vanished stat read is GONE; the live group member is still killed",
+		async (vanishedCode) => {
+			if (!isProcAvailable()) return;
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brl-reap-race-"));
 			try {
-				// The classification fix (M-a tripwire: reverting it fails here).
-				expect(pidGone(leaderPid)).toBe(true);
+				const memberPidFile = path.join(dir, "member.pid");
+				const readyFile = path.join(dir, "ready");
+				const marker = `race-${crypto.randomUUID()}`;
+				// A DETACHED leader that exits, leaving a TERM-stubborn member alive in its
+				// group — the reaped-leader + live-member fixture (the D5 shape).
+				const leader = track(spawnStubbornGroup(memberPidFile, readyFile));
+				const leaderPid = await waitForSpawn(leader);
+				await once(leader, "exit");
+				await waitUntil(() => !pidAlive(leaderPid), 2000);
+				await waitUntil(() => fs.existsSync(memberPidFile) && fs.existsSync(readyFile), 5000);
+				const memberPid = Number(fs.readFileSync(memberPidFile, "utf-8").trim());
+				strayPids.add(memberPid);
+				await waitUntil(() => pidAlive(memberPid), 5000);
+				expect(pidAlive(leaderPid)).toBe(false);
+				expect(readProcessGroup(memberPid)).toBe(leaderPid);
 
-				const { deps, killCalls, groupCalls } = recordingDeps({ graceMs: 300, pollMs: 20 });
-				const survivors = await reapPids([leaderPid], deps, () => marker);
+				// Deterministic interleaving: the liveness sample reports the leader alive
+				// while its `/proc/<leaderPid>/stat` is gone — a leader REAPED between the
+				// two `pidGone` reads. In the `ENOENT` arm only the sample is forced and the
+				// stat read, the marker read and every signal are REAL; the `ESRCH` arm also
+				// forces the vanilla code on that one path (#644), because a reaped pid's
+				// REAL read answers `ENOENT` and the other vanished code has no honest way
+				// to be provoked. Cleared in `finally` so the fault cannot leak.
+				const originalKill = process.kill;
+				const killSpy = vi.spyOn(process, "kill").mockImplementation(((
+					pid: number,
+					signal?: NodeJS.Signals | number,
+				) => {
+					if (pid === leaderPid && signal === 0) return true;
+					return originalKill(pid, signal as NodeJS.Signals);
+				}) as typeof process.kill);
+				const clearVanishedFault =
+					vanishedCode === "ESRCH"
+						? (() => {
+								fsMockControl.statErrors.set(`/proc/${leaderPid}/stat`, errno("ESRCH"));
+								return () => {
+									fsMockControl.statErrors.delete(`/proc/${leaderPid}/stat`);
+								};
+							})()
+						: () => {};
+				try {
+					// The classification fix (M-a tripwire: reverting it fails here).
+					expect(pidGone(leaderPid)).toBe(true);
 
-				// The guard ALLOWED the group dispatch: a reaped leader does not make its
-				// group foreign, so both the group SIGTERM and the final group SIGKILL were
-				// sent. The DIRECT signals are correctly skipped (the leader itself is gone).
-				expect(groupCalls).toContainEqual([leaderPid, "SIGTERM"]);
-				expect(groupCalls).toContainEqual([leaderPid, "SIGKILL"]);
-				expect(killCalls).toEqual([]);
-				// Only the unconditional final group SIGKILL can end the TERM-stubborn
-				// member; it must actually die.
-				await waitUntil(() => !pidAlive(memberPid), 5000);
-				expect(pidAlive(memberPid)).toBe(false);
-				// Empty because it was KILLED, not because it was skipped.
-				expect(survivors).toEqual([]);
-				console.log(
-					`#299-A1 T1 leader=${leaderPid} member=${memberPid} groupCalls=${JSON.stringify(groupCalls)} survivors=${JSON.stringify(survivors)}`,
-				);
+					const { deps, killCalls, groupCalls } = recordingDeps({ graceMs: 300, pollMs: 20 });
+					const survivors = await reapPids([leaderPid], deps, () => marker);
+
+					// The guard ALLOWED the group dispatch: a reaped leader does not make its
+					// group foreign, so both the group SIGTERM and the final group SIGKILL were
+					// sent. The DIRECT signals are correctly skipped (the leader itself is gone).
+					expect(groupCalls).toContainEqual([leaderPid, "SIGTERM"]);
+					expect(groupCalls).toContainEqual([leaderPid, "SIGKILL"]);
+					expect(killCalls).toEqual([]);
+					// Only the unconditional final group SIGKILL can end the TERM-stubborn
+					// member; it must actually die.
+					await waitUntil(() => !pidAlive(memberPid), 5000);
+					expect(pidAlive(memberPid)).toBe(false);
+					// Empty because it was KILLED, not because it was skipped.
+					expect(survivors).toEqual([]);
+					console.log(
+						`#299-A1 T1 leader=${leaderPid} member=${memberPid} groupCalls=${JSON.stringify(groupCalls)} survivors=${JSON.stringify(survivors)}`,
+					);
+				} finally {
+					clearVanishedFault();
+					killSpy.mockRestore();
+				}
 			} finally {
-				killSpy.mockRestore();
+				fs.rmSync(dir, { recursive: true, force: true });
 			}
+		},
+		20000,
+	);
+
+	// #644 — the CI failure of PR #643, deterministically. A REAPED listed sibling answers
+	// `ESRCH`; reading that as a PARTIAL inspection made `groupHasMembers` answer UNKNOWN
+	// (`undefined`), and the refused final group SIGKILL was then reported as an
+	// unsignalled survivor for the foreign leader. Before the fix: `survivors` is
+	// `[leaderPid]` and the escalation stalls the whole grace window.
+	it("an ESRCH member read does not turn a foreign leader into a survivor", async () => {
+		if (!isProcAvailable()) return;
+		const marker = `esrch-sibling-${crypto.randomUUID()}`;
+		// A genuinely REAPED pid to list: it is started, allowed to exit, and its pid is
+		// then only a stale listing entry — exactly the pid whose read the kernel answers
+		// with a vanished code.
+		const ghost = track(spawn(process.execPath, ["-e", ""], { stdio: "ignore" }));
+		const ghostPid = await waitForSpawn(ghost);
+		await once(ghost, "exit");
+		// A DETACHED, marker-free leader: ALIVE, so the signal guard treats it as a
+		// possible REUSED pid and refuses every signal. Its group is genuinely empty.
+		const leader = track(
+			spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], {
+				stdio: "ignore",
+				detached: true,
+			}),
+		);
+		const leaderPid = await waitForSpawn(leader);
+		try {
+			// The listing and the vanished errno are both forced, so the scan shape is
+			// deterministic: the leader (skipped — it is the pgid), the reaped GHOST with
+			// `ESRCH`, and one non-numeric entry. Every signal and liveness read stays real.
+			fsMockControl.dirEntries = [String(leaderPid), String(ghostPid), "self"];
+			fsMockControl.statErrors.set(`/proc/${ghostPid}/stat`, errno("ESRCH"));
+			// The fix's claim in one line: the ESRCH read is absence-of-process evidence, so
+			// the scan is COMPLETE and the group is positively empty — never `undefined`.
+			expect(groupHasMembers(leaderPid)).toBe(false);
+
+			const { deps, killCalls, groupCalls } = recordingDeps({ graceMs: 60, pollMs: 20 });
+			// F7 (#645 review): `survivors === []` also holds when the final group SIGKILL is
+			// never ATTEMPTED, so record every refusal and assert the `forceKillGroup` phase
+			// was reached and refused. That is the distinguishing signal for this fix: the
+			// scan said positively-empty, so the refusal must be recorded as clean.
+			const skips: Array<[number, NodeJS.Signals, string]> = [];
+			const survivors = await reapPids(
+				[leaderPid],
+				deps,
+				() => marker,
+				(pid, signal, phase) => skips.push([pid, signal, phase]),
+			);
+
+			// Every guard check refused (the leader is not ours), so nothing was signalled —
+			// and a refused group SIGKILL over a PROVABLY empty group is not a survivor.
+			expect(skips.filter(([, , phase]) => phase === "forceKillGroup")).toEqual([
+				[leaderPid, "SIGKILL", "forceKillGroup"],
+			]);
+			expect(groupCalls).toEqual([]);
+			expect(killCalls).toEqual([]);
+			expect(survivors).toEqual([]);
+			expect(pidAlive(leaderPid)).toBe(true);
+			console.log(
+				`#644 esrch-sibling leader=${leaderPid} ghost=${ghostPid} survivors=${JSON.stringify(survivors)}`,
+			);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
+			fsMockControl.statErrors.delete(`/proc/${ghostPid}/stat`);
+			fsMockControl.dirEntries = undefined;
 		}
 	}, 20000);
 

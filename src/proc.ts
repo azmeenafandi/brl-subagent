@@ -57,18 +57,64 @@ export function isProcAvailable(): boolean {
 	return procAvailable;
 }
 
-/** The outcome of a `/proc/<pid>/stat` read: the fields, or why it failed. */
+/**
+ * The outcome of a `/proc/<pid>/stat` read: the fields, or why it failed.
+ *
+ * `code` is the errno of the FAILED READ, in three shapes:
+ *
+ *   - a VANISHED code — `"ENOENT"` when the pid was gone at open, `"ESRCH"` when
+ *     the record was opened and the task was released before the read (both in
+ *     `VANISHED_READ_CODES`) — the task was RELEASED, i.e. absence-of-process
+ *     evidence;
+ *   - any OTHER errno (`"EACCES"`, `"EIO"`) — the read failed and we cannot tell
+ *     whether the process is alive: AMBIGUOUS;
+ *   - `undefined` when /proc is unavailable, the pid is invalid, or the record
+ *     cannot be parsed — there is no errno to classify. Readers resolve the
+ *     no-`/proc` case to their documented PLATFORM answer, never to a partial
+ *     inspection (see `GroupMembership`).
+ */
 type StatFieldsRead =
 	| { ok: true; fields: string[] }
 	| { ok: false; code: string | undefined };
 
 /**
+ * #644 — the errnos that PROVE the task was RELEASED, so a failed read is a
+ * COMPLETED observation of absence rather than a partial one:
+ *
+ *   - `ENOENT`  — gone at `open` (the dentry no longer exists);
+ *   - `ESRCH`   — opened, then the task was released before the read.
+ *
+ * Both were MEASURED, not reasoned: a held-fd control answered `ESRCH` 400/400,
+ * and a real scan under foreign churn saw 48 `ESRCH` against 25,462 `ENOENT` in
+ * 10,291 scans (1,718,042 reads). Treating only `ENOENT` as vanished made a
+ * COMPLETE scan look partial (`groupHasMembers` → `undefined`, so the kill path
+ * reported an unsignalled survivor) and made a reaped leader look like a live
+ * FOREIGN pid (`pidGone` → false, so the surviving members were never signalled).
+ *
+ * ONE set, honoured by BOTH readers (`statFieldsVanished`). Every other READ
+ * outcome stays AMBIGUOUS — another errno (`EACCES`, `EIO`) or a record that
+ * cannot be parsed. A host with NO `/proc` at all is not an ambiguous read: it is
+ * the documented PLATFORM boundary at each reader (`groupHasMembers` answers
+ * `false`, `pidGone` degrades to `!pidAlive`), untouched by this classification.
+ */
+const VANISHED_READ_CODES: ReadonlySet<string> = new Set(["ENOENT", "ESRCH"]);
+
+/**
+ * True when the failed read PROVES the task was released — the single predicate
+ * both readers honour, so the classification cannot drift between them. The
+ * `code !== undefined` narrowing is load-bearing: `Set.has` takes a `string`, and
+ * a parse anomaly / unavailable /proc carries no errno to test.
+ */
+function statFieldsVanished(read: Extract<StatFieldsRead, { ok: false }>): boolean {
+	return read.code !== undefined && VANISHED_READ_CODES.has(read.code);
+}
+
+/**
  * The `readStatFields` primitive WITH the failure cause preserved: `code` is the
- * errno of a failed read (`"ENOENT"` when the pid is absent) or undefined when
- * /proc is unavailable, the pid is invalid, or the read failed for a reason
- * other than a missing file. `pidGone` needs the cause to separate "the pid was
- * REAPED" (ENOENT — absence-of-process evidence) from "the read failed and we
- * cannot tell" (everything else).
+ * errno of the failed read — see `StatFieldsRead` for its three shapes. Callers
+ * that only need the coarse split use `statFieldsVanished`: a vanished code means
+ * the task was RELEASED (absence-of-process evidence), anything else — another
+ * errno, or `undefined` — means "the read failed and we cannot tell".
  */
 function readStatFieldsDetailed(pid: number): StatFieldsRead {
 	if (!isProcAvailable() || !Number.isInteger(pid) || pid <= 0) {
@@ -133,9 +179,11 @@ export function readProcessGroup(pid: number): number | undefined {
  * `undefined`: with no `/proc` at all the caller degrades to leader liveness
  * (this returns `false`). `undefined` is reserved for an inspection that FAILED
  * on a `/proc`-capable host — a `/proc` listing failure, or a member's stat read
- * that failed for a reason other than the process being gone (`EACCES`, `EIO`, a
- * parse anomaly). A member that genuinely vanished during the scan is skipped
- * (ENOENT — it cannot be a live member).
+ * that failed AMBIGUOUSLY (an errno outside `VANISHED_READ_CODES`, such as
+ * `EACCES`/`EIO`, or no errno at all — a parse anomaly). A member that genuinely
+ * vanished during the scan is skipped — `ENOENT`, or `ESRCH` when it was reaped
+ * between the listing and the read (both in `VANISHED_READ_CODES`) — and the
+ * scan stays COMPLETE (a gone task cannot be a live member).
  */
 export type GroupMembership = boolean | undefined;
 
@@ -229,9 +277,10 @@ export function groupHasMembers(pgid: number): GroupMembership {
 		if (pid === pgid) continue; // the leader (possibly a zombie) is not a member
 		const read = readStatFieldsDetailed(pid);
 		if (!read.ok) {
-			// A member gone mid-scan is skippable (it cannot be a live member); any
+			// A member gone mid-scan is skippable (it cannot be a live member) — and
+			// #644: BOTH vanished codes prove that, so the scan stays complete. Any
 			// OTHER failure makes the inspection partial → unknown.
-			if (read.code === "ENOENT") continue;
+			if (statFieldsVanished(read)) continue;
 			return undefined;
 		}
 		// #299 fix A.5: ONE strict prefix validation. A truncated, shifted or
@@ -315,8 +364,15 @@ export function pidAlive(pid: number): boolean {
  * not-yet-reaped zombie included), so ENOENT is absence-of-process evidence;
  * classifying it as "not gone" made the guard treat our own reaped leader as a
  * live FOREIGN pid and refuse BOTH the group SIGTERM and the final group
- * SIGKILL while its group still had live members. Every OTHER read failure
- * (EACCES, a parse anomaly, /proc unavailable) stays conservatively not-gone.
+ * SIGKILL while its group still had live members. #644: `ESRCH` is the SAME
+ * absence-of-process evidence — the record was opened and the task was released
+ * before the read. The held-fd control measures exactly that sub-window: once the
+ * record was opened before the reap, the read answers `ESRCH` 400/400. A real
+ * `readFileSync` has a far narrower open→read window, so a real scan answers
+ * mostly `ENOENT` (measured: 48 `ESRCH` against 25,462 `ENOENT` in 10,291 scans)
+ * and `ESRCH` only when the reap lands inside that window. Every OTHER read
+ * failure (EACCES, a parse anomaly, /proc unavailable) stays conservatively
+ * not-gone.
  *
  * PLATFORM BOUNDARY (hidepid=2): on a `/proc` mounted with `hidepid=2` a foreign
  * LIVE pid we do not own can read `kill -0` EPERM (alive) and then
@@ -324,12 +380,14 @@ export function pidAlive(pid: number): boolean {
  * ATTEMPT a group signal despite the marker mismatch. This is a documented
  * platform boundary, NOT a signal-safety guarantee: the kernel's EPERM on the
  * signal constrains the unprivileged blast radius, and the group signal still
- * targets only the pgid we derived (it does not widen the target set).
+ * targets only the pgid we derived (it does not widen the target set). A hidden
+ * pid is indistinguishable from a reaped one — already documented, unchanged by
+ * the `ESRCH` classification above.
  */
 export function pidGone(pid: number): boolean {
 	if (!pidAlive(pid)) return true;
 	const read = readStatFieldsDetailed(pid);
-	if (!read.ok) return read.code === "ENOENT";
+	if (!read.ok) return statFieldsVanished(read);
 	const state = read.fields[0];
 	return state === "Z" || state === "X";
 }
