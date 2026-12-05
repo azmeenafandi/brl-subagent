@@ -20,13 +20,14 @@ import {
 	type RetryCause,
 	type SubagentResult,
 	type SubagentRun,
+	type SubagentUsageGroup,
 	type ThinkingLevel,
 	type SubagentToolOptions,
 	type UsageStats,
 	type ErrorCategory,
 	type AssistantEvidence,
 } from './types';
-import { accumulateUsage } from './runner';
+import { sumUsageGroups, usageGroupsFromSession } from './runner';
 import * as eventBus from './event-bus';
 import * as transcript from './transcript';
 import { createEvent } from './event-bus';
@@ -52,6 +53,7 @@ import { effectiveBackgroundBudget } from './validate';
 import { currentProcessOwner, classifyOwner, defaultRecoveryDeps, type AgentRecordFailureReason } from './recovery';
 import {
 	persistRunRecord,
+	persistSettledRunRecord,
 	listInflightRuns,
 	clearInflightRun,
 	markRecordFlipPending,
@@ -2111,6 +2113,26 @@ export async function spawnBackgroundSession(
   let snapshot: SubagentRun | undefined;
 
   /**
+   * Issue #648 (Q4/C): the child session's own entries. The child's footer sums
+   * assistant messages PLUS `type: "usage"` entries and compaction/branch-summary
+   * calls, so a run's recorded spend must fold the same three sources to agree
+   * with what the child would have reported. Defensive by contract: a session
+   * fixture without a manager (most tests) is an empty source, never a throw.
+   */
+  const childEntries = (): ReadonlyArray<unknown> => {
+    try {
+      const entries = session.sessionManager?.getEntries?.();
+      return Array.isArray(entries) ? entries : [];
+    } catch {
+      return [];
+    }
+  };
+
+  /** The groups the TERMINAL write (and its amendment) appends. Never the snapshot. */
+  const terminalUsageGroups = (): SubagentUsageGroup[] =>
+    usageGroupsFromSession(session.messages ?? [], childEntries(), run.model);
+
+  /**
    * This call's OWN classification. The retention/prune gate reads THIS — never
    * the snapshot's — because at the deadline a run looks like `timeout` (not
    * transport-retryable) while its true settle category may decide otherwise
@@ -2221,7 +2243,7 @@ export async function spawnBackgroundSession(
         outputSummary: finalOutput.slice(0, 200),
         fullOutput: finalOutput || undefined,
       };
-      persistRunRecord(pi, amended);
+      persistSettledRunRecord(pi, amended, terminalUsageGroups());
       log.info("Background run amended after a late settle", {
         agentId: id,
         status: amended.status,
@@ -2268,7 +2290,9 @@ export async function spawnBackgroundSession(
           ? { ...(run.originalParams ?? {}), errorCategory }
           : run.originalParams,
     };
-    persistRunRecord(pi, entry, undefined, { deferRetire: terminal?.deferRetire });
+    persistSettledRunRecord(pi, entry, terminalUsageGroups(), {
+      deferRetire: terminal?.deferRetire,
+    });
     // Issue #453: set only AFTER the append resolved. A throwing write therefore
     // leaves `entryWritten === false`, so a later settle still classifies the run
     // instead of amending a record that was never written (mutant M3).
@@ -2633,22 +2657,39 @@ export async function spawnBackgroundSession(
 
   // Issue #122: the session's REAL usage lives on the assistant messages in
   // session.messages — each turn carries the same usage shape accumulateUsage
-  // folds (the runner's single source of truth for usage semantics: turns++,
-  // sum input/output/cache, cost.total, contextTokens from totalTokens). Fold
-  // the session's assistant turns into a fresh stats object and MERGE it onto
-  // the agent's result record — never replace: the git-diff branches may have
-  // already set exitCode/messages/stderr/gitBranch/gitDiff, and the aborted/
-  // failed branches previously OVERWROTE usage with the empty fallback. Runs
-  // on every terminal path right before the finalize; must never throw
-  // (best-effort, same discipline as markTerminalBestEffort).
+  // folds (turns++, sum input/output/cache, cost.total, contextTokens from
+  // totalTokens). Fold the session's assistant turns into a fresh stats object
+  // and MERGE it onto the agent's result record — never replace: the git-diff
+  // branches may have already set exitCode/messages/stderr/gitBranch/gitDiff,
+  // and the aborted/failed branches previously OVERWROTE usage with the empty
+  // fallback. Runs on every terminal path right before the finalize; must never
+  // throw (best-effort, same discipline as markTerminalBestEffort).
+  //
+  // Issue #648 (Q4/C): the fold is the SAME three-source fold the footer receives
+  // — assistant messages, `usage` entries, compaction/branch-summary usage — and
+  // the record's cost/tokens are DERIVED from those groups, so the run record and
+  // the appended footer entries agree by construction rather than by two copies
+  // of the arithmetic. `turns` and `contextTokens` stay message semantics: a
+  // usage entry is not a turn, and context size is the LAST turn's total.
   const recordSessionUsage = (): void => {
     try {
+      const messages = session.messages ?? [];
+      const groups = usageGroupsFromSession(messages, childEntries(), run.model);
+      const totals = sumUsageGroups(groups);
       const usage: UsageStats = { ...EMPTY_USAGE };
-      for (const msg of session.messages ?? []) {
-        if (msg.role === 'assistant') {
-          accumulateUsage(usage, msg.usage as Parameters<typeof accumulateUsage>[1]);
-        }
+      for (const msg of messages) {
+        if (msg.role !== 'assistant' || !msg.usage) continue;
+        // Issue #179 (D3): a turn is an assistant message that CARRIES usage —
+        // the same rule `accumulateUsage` applies, so "did nothing" stays 0.
+        usage.turns++;
+        const totalTokens = (msg.usage as { totalTokens?: number } | undefined)?.totalTokens;
+        if (totalTokens) usage.contextTokens = totalTokens;
       }
+      usage.input = totals.input;
+      usage.output = totals.output;
+      usage.cacheRead = totals.cacheRead;
+      usage.cacheWrite = totals.cacheWrite;
+      usage.cost = totals.cost;
       agent.result = {
         // Issue #122: seed the FULL required SubagentResult shape (messages /
         // exitCode / stderr) BEFORE the existing record is spread — the seed
