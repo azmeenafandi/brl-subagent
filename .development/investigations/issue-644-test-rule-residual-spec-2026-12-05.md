@@ -199,3 +199,31 @@ node scripts/check-test-budget.mjs --report vitest-report.json   # if the suite 
 - Report: files changed with line counts, the declaration count, exactly which tests ran with counts,
   the four mutants' measured results, which forcing route each conversion used, and anything this spec
   left ambiguous.
+
+## Spec correction 2026-12-05 (appended — existing text above is unchanged)
+
+**M3 is not a valid killer.** `it("cooperative timeout path: completes early with NO SIGKILL sent")`'s
+`expect(elapsed).toBeLessThan(2000)` settles on the child's exit ~60 ms in, well before `escalateKill`'s
+poll can matter: measured **61 ms** with the M2 mutant applied, **64 ms** without the conversion. A broken
+early exit cannot redden that bound, so the mutant table's **M3 row is withdrawn** — the conversion at
+that site is not proven by an elapsed bound and no longer claims to be. The conversion is retained
+anyway, for a different reason: it removes a live read from a path that does not need one, which M4
+proves (a persistent EIO stat fault on every listed pid leaves the test green — the scan is out of the
+picture). Retained, but **not declared**: the test now reads no live `/proc/<pid>/stat`, so it carries no
+`declareLiveScan(...)`. The general lesson the row mis-stated: an elapsed bound only reddens a mutant when
+the measured interval is dominated by the path under test.
+
+**The enforcement count is 31 tests / 27 declarations** (measured by the conductor at `63b8b04` and
+recorded here), not
+the ~15 the design section anticipated — the raw `readProcessGroup`/`process.pgrp` clones do read through
+the mocked `node:fs`, so their sites are live-scan sites too. Per `kind`, at `63b8b04` the split was
+**23 `kill-path` / 4 `reader-probe`**; the #546 describe-level declaration relabelled in this commit moves
+it to **24 `kill-path` / 3 `reader-probe`**, still 27. And the guard enforces a **weaker** claim than the
+rule the header states: it catches an *undeclared* live `/proc/<pid>/stat` read — it cannot tell whether
+that read decided a kill-path outcome, and it says nothing about a single sample (the bounded retry at
+`expectEmptyGroup` declares exactly because it is bounded, not because it is exempt). "A test that decides
+a kill-path outcome from a live scan must not depend on a single sample" is therefore a **human check**,
+and the place it happens is the `kind` + `reason` at the declaration site: `kill-path` requires the
+reason to justify why forcing would destroy the assertion, and a `reader-probe` reason must say why no
+kill decision rides on the read. The guard keeps the registry from being silently short; it cannot keep
+each `reason` honest, and this spec should not be read as claiming otherwise.

@@ -2273,10 +2273,12 @@ describe("issue #546 — the record-flip marker verdict", () => {
 	// (a leftover registry entry from an earlier describe), which is a LIVE
 	// `/proc/<pid>/stat` read of a pid this suite never created. It is ambient — not
 	// one of the verdicts asserted here — so it is declared ONCE for the describe
-	// rather than per test. FLAGGED, not fixed: the leak itself is a test-isolation
-	// defect outside this unit's scope.
+	// rather than per test. The kind is `kill-path`, not `reader-probe`: the read comes
+	// from a BOOT SCAN, which classifies ownership and can reap, so no value-only probe
+	// describes it. FLAGGED, not fixed: the leak itself is a test-isolation defect
+	// outside this unit's scope (friction log).
 	beforeEach(() => {
-		declareLiveScan("reader-probe", "ambient: a boot scan can sample a leftover owner's stat from an earlier describe");
+		declareLiveScan("kill-path", "ambient: a #546 boot scan samples an owner record left by an earlier describe — FLAGGED, friction row 249");
 	});
 	let id = "";
 
