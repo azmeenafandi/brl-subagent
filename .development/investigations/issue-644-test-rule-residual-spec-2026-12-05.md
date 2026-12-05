@@ -281,6 +281,11 @@ figures are consistent, not contradictory). Both are given where the number is t
   makes is stated in the test: with an empty forced listing the group read is out of the picture
   (that test asserts nothing about a real group), so its live coverage lives in the tests that keep a
   `kill-path` declaration, not here.
+- **The other converted site kept its killer too.** `B4` under the same M2 mutant measures `5024 ms`
+  against `expect(elapsed).toBeLessThan(3000)` and reds (`Tests 1 failed | 85 passed (86)`): with the
+  empty forced listing the group read is out of the picture, but the early exit the bound describes is
+  still `childExited` — without it the poll runs the production 5 s `SIGKILL_GRACE_MS` — so the
+  conversion removed a live dependency without hollowing the assertion.
 
 What shipped, then: a test-only `__awaitEscalationsForTest()` seam in `src/runner.ts` — a module-level
 `Set` of in-flight escalations, both `void escalateKill(...)` sites turned into `trackEscalation(...)`
