@@ -4489,7 +4489,7 @@ describe("issue #546 r2 — the pre-start marker", () => {
 	it("H1: a marker that did NOT land falls back to the pre-#546 retire-then-append order (deferRetire false)", async () => {
 		const dir = runRegistry.registryDir();
 		const markerSpy = vi.spyOn(runRegistry, "markRecordFlipPending");
-		const persistSpy = vi.spyOn(runRegistry, "persistRunRecord");
+		const persistSpy = vi.spyOn(runRegistry, "persistSettledRunRecord");
 		mocks.session.prompt.mockImplementation(() => {
 			// Freeze the registry INSIDE the pre-start window: the marker write and
 			// the unlink now both fail (a read-only registry dir), which is exactly

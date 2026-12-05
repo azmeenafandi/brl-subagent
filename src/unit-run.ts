@@ -34,6 +34,7 @@ import { currentProcessOwner } from "./recovery";
 import { capOutput, stripAnsi, buildCrashResult } from "./sanitize";
 import { prepareRunScratch } from "./scratch-spawn";
 import { finalizeRunRecord, pruneSessionRuns } from "./history";
+import { usageGroupsFrom } from "./runner";
 import { SessionState } from "./state";
 import { attachWorktreeState } from "./worktree-report";
 
@@ -196,7 +197,9 @@ export function finalizeUnitRun(
 	const finalOutput = capOutput(stripAnsi(getFinalOutput(result.messages)));
 	finalizeRunRecord(run, result, finalOutput, new Date(run.startedAt).getTime());
 	run.originalParams = { ...run.originalParams, errorCategory: result.errorCategory };
-	state.persistRun(pi, run);
+	// Issue #648 (Q6): the terminal write carries the run's spend — one footer
+	// entry per model group — through the required-payload choke point.
+	state.persistSettledRun(pi, run, usageGroupsFrom(result.messages));
 	pruneHistoryIfNeeded(state, ctx, log);
 	state.finalizeLiveSubagent(run.id);
 	log.debug("Unit run finalized", { runId: run.id, status: run.status });
@@ -246,7 +249,9 @@ export function finalizeUnitRunCrash(
 		...run.originalParams,
 		errorCategory: classifyError(crash.details),
 	};
-	state.persistRun(pi, run);
+	// Issue #648: a crash before the first assistant turn has nothing to append;
+	// the empty group list is the honest measurement, not a missing call.
+	state.persistSettledRun(pi, run, usageGroupsFrom(crash.details.messages));
 	log.error(`${modeLabel} crashed`, {
 		...logContext,
 		runId: run.id,

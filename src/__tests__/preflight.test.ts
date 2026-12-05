@@ -22,6 +22,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mockGetPiInvocation = vi.fn();
 
 vi.mock("../runner", () => ({
+	usageGroupsFrom: vi.fn(() => []),
+	usageGroupsFromSession: vi.fn(() => []),
+	sumUsageGroups: vi.fn(() => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 })),
 	getPiInvocation: mockGetPiInvocation,
 }));
 

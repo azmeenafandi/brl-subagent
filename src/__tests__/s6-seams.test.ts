@@ -110,6 +110,9 @@ vi.mock("../tui", () => ({
 }));
 
 vi.mock("../runner", () => ({
+	usageGroupsFrom: vi.fn(() => []),
+	usageGroupsFromSession: vi.fn(() => []),
+	sumUsageGroups: vi.fn(() => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 })),
 	runSubagent: runner.runSubagent,
 	getPiInvocation: runner.getPiInvocation,
 	cleanupTempDirs: vi.fn(async () => 0),
@@ -229,6 +232,13 @@ function makeHarness(): Harness {
 	state.persistRun = (p, run, kind) => {
 		persistCount++;
 		realPersistRun(p, run, kind);
+	};
+	// Issue #648: terminal subagent writes go through the required-payload
+	// sibling; `persisted()` still means "run records written by this dispatch".
+	const realPersistSettled = state.persistSettledRun.bind(state);
+	state.persistSettledRun = (p, run, usageGroups) => {
+		persistCount++;
+		realPersistSettled(p, run, usageGroups);
 	};
 
 	const deps = {
