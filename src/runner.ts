@@ -653,6 +653,15 @@ function finalizeGroups(groups: Map<string, GroupSlot>): SubagentUsageGroup[] {
 	return [...groups.values()].filter((group) => !isZeroHostUsage(group.usage));
 }
 
+/** Fold the assistant turns of a message list into the group map (one rule, two callers). */
+function foldMessageUsage(groups: Map<string, GroupSlot>, messages: ReadonlyArray<unknown> | undefined): void {
+	for (const msg of messages ?? []) {
+		if (!isRecord(msg) || msg.role !== "assistant") continue;
+		const { provider, model } = messageModel(msg);
+		foldUsage(groups, provider, model, msg.usage);
+	}
+}
+
 /**
  * Issue #648 (Q3): group assistant messages by `provider` + `responseModel ??
  * model` — exactly the host footer's per-model breakdown key — and sum each
@@ -663,11 +672,7 @@ function finalizeGroups(groups: Map<string, GroupSlot>): SubagentUsageGroup[] {
  */
 export function usageGroupsFrom(messages: ReadonlyArray<unknown> | undefined): SubagentUsageGroup[] {
 	const groups = new Map<string, GroupSlot>();
-	for (const msg of messages ?? []) {
-		if (!isRecord(msg) || msg.role !== "assistant") continue;
-		const { provider, model } = messageModel(msg);
-		foldUsage(groups, provider, model, msg.usage);
-	}
+	foldMessageUsage(groups, messages);
 	return finalizeGroups(groups);
 }
 
@@ -689,11 +694,7 @@ export function usageGroupsFromSession(
 	fallbackModel?: string,
 ): SubagentUsageGroup[] {
 	const groups = new Map<string, GroupSlot>();
-	for (const msg of messages ?? []) {
-		if (!isRecord(msg) || msg.role !== "assistant") continue;
-		const { provider, model } = messageModel(msg);
-		foldUsage(groups, provider, model, msg.usage);
-	}
+	foldMessageUsage(groups, messages);
 	const fallback =
 		lastAssistantModel(messages) ??
 		parseModelString(fallbackModel) ??
