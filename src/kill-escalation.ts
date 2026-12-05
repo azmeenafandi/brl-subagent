@@ -306,6 +306,13 @@ export function groupTarget(
 		// #299 fix A.2: only a POSITIVELY empty group (`false`) may report clean.
 		// `undefined` (unknown inspection) and an ABSENT reader both mean emptiness
 		// could not be established, so the fail-safe is to count a survivor.
+		//
+		// #644 residual (deliberate, decision Q3): this one boolean therefore CONFLATES
+		// "the group has live members we could not signal" with "the group's state could
+		// not be established" (an ambiguous read — `undefined`). Both are reported as one
+		// bare pid. That is deliberate: no consumer branches on the distinction and the
+		// operator's action is the same (inspect the pid), so making it visible is its own
+		// unit rather than a field added here.
 		refusedForceKillGroup: () =>
 			finalGroupRefused && (groupHasMembers ? groupHasMembers(pid) !== false : true),
 	};
