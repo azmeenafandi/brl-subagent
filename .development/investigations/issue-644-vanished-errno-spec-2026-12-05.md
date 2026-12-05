@@ -86,7 +86,7 @@ critique round is skipped. This is the exception, not the habit.
 | Mutant | Change | Must go red |
 |---|---|---|
 | M1 | `VANISHED_READ_CODES` → `{"ENOENT"}` | the two new `groupHasMembers` pins **and** recovery test (b) |
-| M2 | revert `pidGone` to `read.code === "ENOENT"` only | its new unit test — **and (c)'s ESRCH arm must stay GREEN**, which is the recorded proof that `T1` alone is not the tripwire |
+| M2 | revert `pidGone` to `read.code === "ENOENT"` only | its new unit test **and (c)'s ESRCH arm** — any arm that exercises `ESRCH` through `pidGone` is a `pidGone` tripwire. **`T1`'s `ENOENT` arm stays GREEN**: that is the recorded proof the pre-existing `ENOENT`-only fixture was never M2's tripwire, so the new unit test is. (Spec correction 2026-12-05: the first draft said "(c)'s ESRCH arm must stay GREEN", which contradicts (c)'s own requirement that both arms prove the consequence — measured by the implementer, corrected here.) |
 | M3 | make an ambiguous inspection read as empty (`return false` instead of `undefined`) | the four `T-new*` fixtures |
 
 ## Acceptance commands (run all; report the counts)
