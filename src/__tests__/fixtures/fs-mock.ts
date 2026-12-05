@@ -68,10 +68,15 @@
  *   - A DESCRIBE-WIDE declaration converts the guard to a no-op for the WHOLE
  *     describe: the declaration is per-test state set once in a `beforeEach`, so
  *     every test in that describe counts as declared, including a NEW one with
- *     its own undeclared live read. Used exactly once — `recovery.test.ts`'s
- *     `issue #546` describe, whose live read is ambient rather than asserted —
- *     and the leak it papers over is FLAGGED as friction row 250
- *     (`test-isolation`), not fixed.
+ *     its own undeclared live read. Nothing mounts one today. The one that did
+ *     — `recovery.test.ts`'s `issue #546` describe — was not covering an
+ *     ambient read of its own: it was absorbing an UN-AWAITED
+ *     `escalateKill` left behind by the test that ran before it (measured:
+ *     removing the declaration reds ONE test in that describe;
+ *     removing it AND draining the escalation greens the file). #244 fixed the
+ *     cause, not the exemption — the file-level `afterEach` calls
+ *     `__awaitEscalationsForTest()` before the guard, so the guard binds on all
+ *     of that describe's tests.
  *   - Enforcement is PER-SUITE OPT-IN: `buildFsMock` installs the interception
  *     but cannot install a hook, so a mount that never calls
  *     `createLiveScanGuard` inherits only the prose above, not the guard.
@@ -207,8 +212,14 @@ let liveScanDeclaration: { kind: LiveScanKind; reason: string } | undefined;
  */
 export function declareLiveScan(kind: LiveScanKind, reason: string): void {
 	if (liveScanDeclaration) {
+		// IDEMPOTENT for a repeat of the same declaration: a helper that declares on its
+		// caller's behalf (`expectEmptyGroup`, `withMembershipCase`) is called twice by a
+		// legitimate test, and that is one exemption, not a conflict. A DIFFERENT kind or
+		// reason is still a defect — one test, one site, one reason.
+		if (liveScanDeclaration.kind === kind && liveScanDeclaration.reason === reason) return;
 		throw new Error(
-			`declareLiveScan called twice in one test: "${liveScanDeclaration.reason}" then "${reason}"`,
+			`declareLiveScan called twice in one test with conflicting declarations: ` +
+				`${liveScanDeclaration.kind} "${liveScanDeclaration.reason}" then ${kind} "${reason}"`,
 		);
 	}
 	liveScanDeclaration = { kind, reason };
@@ -257,18 +268,27 @@ export interface LiveScanGuard {
 /**
  * The collect-then-throw teardown both `/proc` suites need, in one place.
  *
- * `liveScanViolation` must be read BEFORE `resetFsMock()` (which clears the log
- * it reads) and its message must be thrown AFTER every other reset (a throw in
- * the middle would skip a teardown and leak state into the next test), so the
- * two steps cannot be one call. The guard CAPTURES at creation and defers the
- * throw — the ordering becomes structural instead of remembered:
+ * The two steps cannot be one call — `liveScanViolation` must be read BEFORE
+ * `resetFsMock()` (which clears the log it reads) and its message must be thrown
+ * AFTER every other reset (a throw in the middle would skip a teardown and leak
+ * state into the next test). The guard CAPTURES at creation and defers the
+ * throw, with the reset that erases the log sitting between them. The two call
+ * sites order it like this — `recovery.test.ts` first, because it is the suite
+ * that starts abort/timeout escalations whose reads are resumed by the drain;
+ * `proc.test.ts` has no escalation of its own, so it has no drain line:
  *
- *   const liveScanGuard = createLiveScanGuard("proc.test.ts");   // capture
- *   __setProcAvailableForTest(undefined);                       // other resets
- *   liveScanGuard.throwIfViolation();                           // LAST
+ *   await __awaitEscalationsForTest();                           // recovery.test.ts: THIS test's escalation reads
+ *   const liveScanGuard = createLiveScanGuard("recovery.test.ts"); // capture: BEFORE the reset
+ *   resetFsMock();                                               // clears the log it read
+ *   __setEscalationTimingForTest();                              // other resets
+ *   liveScanGuard.throwIfViolation();                            // LAST
  *
- * Capture happens at creation, not in `throwIfViolation`, so call it before the
- * reset that clears the log.
+ *   const liveScanGuard = createLiveScanGuard("proc.test.ts");   // proc.test.ts: no escalation to drain
+ *   __setProcAvailableForTest(undefined);                        // the reset it needs
+ *   liveScanGuard.throwIfViolation();                            // LAST
+ *
+ * Capture happens at creation, not in `throwIfViolation`, so creating the guard
+ * AFTER `resetFsMock()` would read an empty log and pass vacuously.
  */
 export function createLiveScanGuard(scope: string): LiveScanGuard {
 	const failure = liveScanViolation(scope);
