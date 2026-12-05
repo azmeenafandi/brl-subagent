@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: cc511a2 (2026-12-05)
-In flight: none — cycle `proof-and-resume` open; its 3 friction rows await disposition at close
-Next action: none
+In flight: #648 — brief signed + spec written; impl dispatch handed to the tab-2 conductor (PR pending)
+Next action: #648 (open)
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
