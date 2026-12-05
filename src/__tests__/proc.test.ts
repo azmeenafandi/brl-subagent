@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { fsMockControl, resetFsMock } from "./fixtures/fs-mock";
+import { fsMockControl, resetFsMock, errno } from "./fixtures/fs-mock";
 
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
@@ -28,12 +28,6 @@ import { groupHasMembers, pidGone, __setProcAvailableForTest } from "../proc";
 const PGID = 4321;
 const MEMBER = 5500;
 const OTHER_PGID = 9999;
-
-function errno(code: string): NodeJS.ErrnoException {
-	const err = new Error(code) as NodeJS.ErrnoException;
-	err.code = code;
-	return err;
-}
 
 /** A synthetic `/proc/<pid>/stat` line with a controllable state and pgrp. */
 function statLine(state: string, pgrp: number): string {

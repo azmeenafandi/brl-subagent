@@ -65,7 +65,7 @@ import { createBootRecovery } from "../boot-recovery";
 import { createRuntime } from "../runtime";
 import { setLogCwd } from "../logging";
 import { createTempEnv } from "./fixtures/temp-lifecycle";
-import { fsMockControl, resetFsMock } from "./fixtures/fs-mock";
+import { fsMockControl, resetFsMock, errno } from "./fixtures/fs-mock";
 
 // ---------------------------------------------------------------------------
 // #299 fix A.2 — deterministic `/proc` inspection failure for the tri-state
@@ -890,13 +890,6 @@ function recordingDeps(overrides: Partial<RecoveryDeps> = {}) {
 	return { deps, killCalls, groupCalls };
 }
 
-/** A `/proc` read failure with an errno, for the shared fs mock's `statErrors`. */
-function errno(code: string): NodeJS.ErrnoException {
-	const err = new Error(code) as NodeJS.ErrnoException;
-	err.code = code;
-	return err;
-}
-
 /**
  * #644: a LIVE `/proc` scan cannot be guaranteed to COMPLETE on a busy host — a
  * pid reaped between the listing and its read answers `ESRCH` (measured: 48 in
@@ -1584,10 +1577,23 @@ describe("#299 re-review A.1: reaped-pid classification + honest reporting", () 
 			expect(groupHasMembers(leaderPid)).toBe(false);
 
 			const { deps, killCalls, groupCalls } = recordingDeps({ graceMs: 60, pollMs: 20 });
-			const survivors = await reapPids([leaderPid], deps, () => marker);
+			// F7 (#645 review): `survivors === []` also holds when the final group SIGKILL is
+			// never ATTEMPTED, so record every refusal and assert the `forceKillGroup` phase
+			// was reached and refused. That is the distinguishing signal for this fix: the
+			// scan said positively-empty, so the refusal must be recorded as clean.
+			const skips: Array<[number, NodeJS.Signals, string]> = [];
+			const survivors = await reapPids(
+				[leaderPid],
+				deps,
+				() => marker,
+				(pid, signal, phase) => skips.push([pid, signal, phase]),
+			);
 
 			// Every guard check refused (the leader is not ours), so nothing was signalled —
 			// and a refused group SIGKILL over a PROVABLY empty group is not a survivor.
+			expect(skips.filter(([, , phase]) => phase === "forceKillGroup")).toEqual([
+				[leaderPid, "SIGKILL", "forceKillGroup"],
+			]);
 			expect(groupCalls).toEqual([]);
 			expect(killCalls).toEqual([]);
 			expect(survivors).toEqual([]);
