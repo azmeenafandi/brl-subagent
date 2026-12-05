@@ -158,9 +158,24 @@ export function buildFsMock(actual: typeof fs): typeof fs {
 // The declaration is the registry: it sits at the site the rule binds, and a
 // renamed test cannot silently shrink it (which a title list would allow).
 //
+// Both limits the header names apply here: a describe-wide declaration covers
+// every test in that describe (the guard is a no-op for it), and only a suite
+// that CALLS the guard is covered at all.
+//
 // A declaration that is never used is not an error — a site may be guarded by
 // `if (!isProcAvailable()) return;`.
 // ---------------------------------------------------------------------------
+
+/**
+ * A real `/proc` stat read: a numeric pid, `self`, or `thread-self`. `self` and
+ * `thread-self` are live reads of the CALLING process — the same ambient-leak
+ * class as a numeric pid — and a numeric-only pattern let them through
+ * undeclared (review-652 finding 2: the probe passed green).
+ */
+const LIVE_STAT_PATH = /^\/proc\/(?:\d+|self|thread-self)\/stat$/;
+
+/** How many offending paths a failure message names before summarising the rest. */
+const LIVE_SCAN_PATHS_NAMED = 3;
 
 /** How a test's live `/proc` sample is read: for its VALUE, or for a KILL outcome. */
 export type LiveScanKind = "reader-probe" | "kill-path";
@@ -184,24 +199,32 @@ export function declareLiveScan(kind: LiveScanKind, reason: string): void {
 
 /**
  * The live-scan violation of the test that just ran, or `undefined` when it
- * declared its live sample (or read none). Call from the suite's `afterEach`
- * BEFORE `resetFsMock` (which clears the log), then THROW the returned message
- * only after the rest of the teardown has run: a throw here would skip the
- * remaining resets and leak a shortened escalation timing / a disabled group
- * capability into the next test.
+ * declared its live sample (or read none).
+ *
+ * PURE: it neither truncates `liveReadPaths` nor clears the declaration, so
+ * calling it twice in one test returns the same answer — `resetFsMock()` is the
+ * only reset. (It used to consume both, so a second call failed open silently.)
+ *
+ * Call it from the suite's `afterEach` BEFORE `resetFsMock` (which clears the
+ * log), then THROW the returned message only after the rest of the teardown has
+ * run: a throw at collect time would skip the remaining resets and leak a
+ * shortened escalation timing / a disabled group capability into the next test.
+ * `createLiveScanGuard` packages exactly that ordering.
+ *
+ * The message names the scope, at most `LIVE_SCAN_PATHS_NAMED` offending paths
+ * followed by `and N more (M total)`, and the rule's location — a full-machine
+ * sweep (~250 paths in one line) is unreadable otherwise (review-652 finding 5).
  */
 export function liveScanViolation(scope: string): string | undefined {
-	const declared = liveScanDeclaration;
-	liveScanDeclaration = undefined;
-	const liveStatReads = fsMockControl.liveReadPaths.filter((p) => /^\/proc\/\d+\/stat$/.test(p));
-	// Consume the log so it cannot be re-reported: the caller throws this message,
-	// and a stale log (a hook that never reaches `resetFsMock`) would name the same
-	// paths against every later test in the file.
-	fsMockControl.liveReadPaths.length = 0;
-	if (liveStatReads.length === 0 || declared) return undefined;
+	if (liveScanDeclaration) return undefined;
+	const liveStatReads = fsMockControl.liveReadPaths.filter((p) => LIVE_STAT_PATH.test(p));
+	if (liveStatReads.length === 0) return undefined;
+	const named = liveStatReads.slice(0, LIVE_SCAN_PATHS_NAMED).join(", ");
+	const rest = liveStatReads.length - LIVE_SCAN_PATHS_NAMED;
+	const paths = rest > 0 ? `${named} and ${rest} more (${liveStatReads.length} total)` : named;
 	return (
 		`live /proc/<pid>/stat read without declareLiveScan(...) in ${scope}: ` +
-		`${liveStatReads.join(", ")}\n` +
+		`${paths}\n` +
 		`rule: the TEST RULE at the top of src/__tests__/fixtures/fs-mock.ts — stub the reader, ` +
 		`bound the retry, force the state through the mock, or declare why this sample must stay live`
 	);
