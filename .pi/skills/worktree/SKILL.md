@@ -162,7 +162,7 @@ never re-type their logic by hand. Full design:
       `codegraph explore <area>` for a first pass over an unfamiliar area
       (blast radius + verbatim source in one call — cap the output);
       For a **named** symbol prefer the question form
-      `codegraph explore "who calls <symbol>?"` — 1.6.4 answers with the
+      `codegraph explore "who calls <symbol>?"` — 1.6.4+ answers with the
       definition and every use site in ~40 lines instead of an area query's
       hundreds. When an answer carries `⚠ <file> changed on disk after it was
       last indexed`, run `codegraph sync` before pinning those line numbers.
@@ -688,12 +688,14 @@ mechanics, verdict format: `references/review-dispatch.md`.
   into `dev` (lifecycle step 7): runs `codegraph sync` (or `--full` for a
   rebuild) in the cockpit, then `codegraph-check.py`. CodeGraph is the sole
   structural index (ADR 0016); refreshed by this explicit step, never by a hook
-  (#230). Needs the pinned CLI (`pnpm add -g @colbymchenry/codegraph@1.6.4` —
+  (#230). Needs the pinned CLI (`pnpm add -g @colbymchenry/codegraph@1.6.7` —
   npm's global prefix needs root here; `CODEGRAPH_BIN` overrides the path);
   run `codegraph telemetry off` once (the script also sets `DO_NOT_TRACK=1`).
   Refuses cleanly when the project has no `.codegraph/` yet (init instructions).
-  **Version policy:** pinned at **1.6.4** (bumped 2026-11-21 from 1.6.2 —
-  full rebuild 3.9 s, 7 095 nodes / 26 041 edges, guard green). Awareness: `codegraph upgrade
+  **Version policy:** pinned at **1.6.7** (bumped 2026-12-05; the installed CLI was 1.6.6
+  while this text still said 1.6.4 — that drift is corrected with the bump. Full rebuild 4.1 s,
+  **8 535 nodes / 32 016 edges** — up from 7 095 / 26 041 at 1.6.4 because 1.6.7 indexes
+  settings/object fields; guard green 66/66 modules, 748/748 exports). Awareness: `codegraph upgrade
   --check`. Deliberate bump: `pnpm add -g
   @colbymchenry/codegraph@<v>` → full `codegraph index` → this refresh green →
   update the version here. Never `codegraph upgrade` while pnpm-managed (one
