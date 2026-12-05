@@ -4,7 +4,7 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: bc37333 (2026-12-05)
+Verified: 668ec43 (2026-12-05)
 In flight: PR #652 (row 244 residual) — re-review r3 approved-with-nits; friction row 250 logs the `#546` ambient read
 Next action: #652 (open) fix r3's three minor findings, re-review, merge-guard
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
