@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 8a3d7cb (2026-12-05)
-In flight: #648 — brief signed + spec written; impl dispatch handed to the tab-2 conductor (PR pending)
+In flight: #648 — PR #649 merge-ready (MERGE OK), awaiting the maintainer's merge word; not merged
 Next action: #648 (open)
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
