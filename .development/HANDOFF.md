@@ -4,7 +4,7 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 668ec43 (2026-12-05)
+Verified: e0eb500 (2026-12-05)
 In flight: PR #652 (row 244 residual) @ cb80e43 — C1 adversarial review r6; row 252 corrects row 250's cause
 Next action: #652 (open) land the C1 review, then merge-guard at the new head
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
