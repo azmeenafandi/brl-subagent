@@ -8,7 +8,7 @@ Verified: 7851c17 (2026-12-05)
 In flight: #655 Unit 2 (docs, ritual, templates, ADR 0030, CHANGELOG) — Unit 1 merged as PR #656
 Next action: #655 (open) — remove Jev from the dev process
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
-Cycle: jev-removal open 2026-12-05T22:29:40Z
+Cycle: jev-removal closed 2026-12-05T23:55:21Z
 
 ## Invariants
 - private paths (owner channel, local `.pi/` state) are gitignored — never copy them into the repo; `check-repo.sh` guards leaks
