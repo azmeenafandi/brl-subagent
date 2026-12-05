@@ -121,7 +121,7 @@ import { readHeadState } from "../headstate";
 
 // Issue #98: spawnBackgroundSession persists session run entries via
 // pi.appendEntry (same store the foreground path writes to).
-const fakePi = { appendEntry: vi.fn() };
+const fakePi = { appendEntry: vi.fn(), appendUsage: vi.fn() };
 const fakeCtx = {
 	cwd: "/tmp/brl-test-cwd",
 	modelRegistry: {
@@ -156,6 +156,7 @@ const env = createTempEnv("brl-session-test", { withCwd: false });
 beforeEach(() => {
 	env.setUp();
 	fakePi.appendEntry.mockClear();
+	fakePi.appendUsage.mockClear();
 });
 
 afterAll(async () => {
@@ -1511,6 +1512,66 @@ describe("spawnBackgroundSession deadline record (#453)", () => {
 			expect(amendment.stopReason).toBe(snapshot.stopReason);
 			expect(amendment.id).toBe(agent.id);
 			expect(isSubagentRunShape(amendment)).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	/**
+	 * Issue #648 (Q2, pin 1): the deadline writes a classification SNAPSHOT, not a
+	 * measurement — a still-running agent's usage is zero/partial, so the footer
+	 * must not record it. The payload lands on the AMENDMENT, once per model group.
+	 * This is the falsifier: a snapshot that appends (or an amendment that skips)
+	 * fails here, and no new marker field is introduced to make it pass.
+	 */
+	it("appends NO usage on the deadline snapshot, and one entry per model group on the amendment (#648 pin 1)", async () => {
+		vi.useFakeTimers();
+		const hostUsage = (total: number): Record<string, unknown> => ({
+			input: 10,
+			output: 5,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 15,
+			cost: { input: total / 2, output: total / 2, cacheRead: 0, cacheWrite: 0, total },
+		});
+		const turn = (provider: string, model: string, total: number): Record<string, unknown> => ({
+			role: "assistant",
+			provider,
+			model,
+			content: [{ type: "text", text: "working" }],
+			usage: hostUsage(total),
+		});
+		try {
+			const prompt = heldPrompt();
+			mocks.session.messages = [turn("anthropic", "claude-sonnet-4-5", 0.01)];
+			await spawnBackgroundSession(fakePi as never, fakeCtx as never, {
+				task: "deadline then spend",
+				timeout: 5000,
+			});
+
+			await vi.advanceTimersByTimeAsync(5001);
+			// The snapshot: a run record and NO footer entry (Q2's falsifier).
+			expect(terminalRunEntries()).toHaveLength(1);
+			expect(fakePi.appendUsage).not.toHaveBeenCalled();
+
+			// A second model's turn lands before the late settle; the amendment is
+			// the write that measures it.
+			mocks.session.messages = [
+				turn("anthropic", "claude-sonnet-4-5", 0.01),
+				turn("openai", "gpt-5", 0.02),
+			];
+			prompt.settle();
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(terminalRunEntries()).toHaveLength(2);
+			const records = fakePi.appendUsage.mock.calls.map(([record]) => record as Record<string, unknown>);
+			expect(records).toHaveLength(2);
+			expect(records.map((record) => `${record.provider as string}/${record.model as string}`).sort()).toEqual([
+				"anthropic/claude-sonnet-4-5",
+				"openai/gpt-5",
+			]);
+			expect(records.every((record) => record.kind === "subagent")).toBe(true);
+			expect(records.every((record) => typeof record.note === "string")).toBe(true);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -4762,5 +4823,94 @@ describe("issue #554 — readAgentRecordFromDisk's named failure reason", () => 
 
 	it("a confirmed absence has no reason", () => {
 		expect(readAgentRecordFromDisk(crypto.randomUUID())).toEqual({ record: null, exists: false });
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Issue #648 — subagent spend in pi's footer: the BACKGROUND settle sites.
+//
+// Every assertion below is an effect of the ONE terminal choke point
+// (`persistSettledRunRecord`): `pi.appendUsage` has no other caller in this
+// codebase, so "an entry appeared" is exactly "the choke point was reached".
+// ---------------------------------------------------------------------------
+describe("issue #648 — the background settle appends the run's spend", () => {
+	const hostUsage = (total: number): Record<string, unknown> => ({
+		input: 10,
+		output: 5,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 15,
+		cost: { input: total / 2, output: total / 2, cacheRead: 0, cacheWrite: 0, total },
+	});
+	const turn = (provider: string, model: string, total: number): Record<string, unknown> => ({
+		role: "assistant",
+		provider,
+		model,
+		content: [{ type: "text", text: "ok" }],
+		usage: hostUsage(total),
+	});
+
+	it("a completed background run appends exactly one entry for its one model group (#648 pin 2)", async () => {
+		mocks.session.prompt.mockResolvedValue(undefined);
+		mocks.session.messages = [turn("anthropic", "claude-sonnet-4-5", 0.01)];
+
+		await spawnBackgroundSession(fakePi as never, fakeCtx as never, { task: "background spend" });
+		await new Promise((r) => setTimeout(r, 0));
+
+		expect(fakePi.appendUsage).toHaveBeenCalledTimes(1);
+		const [record] = fakePi.appendUsage.mock.calls[0] as [Record<string, unknown>];
+		expect(record).toMatchObject({
+			kind: "subagent",
+			provider: "anthropic",
+			model: "claude-sonnet-4-5",
+		});
+		// The record's cost and the appended entry are the SAME money.
+		expect(lastRunEntry().cost).toBeCloseTo(0.01);
+		expect((record.usage as { cost: { total: number } }).cost.total).toBeCloseTo(0.01);
+	});
+
+	it("a `turns: 0` run writes NO usage entry (#648 pin 3)", async () => {
+		mocks.session.prompt.mockResolvedValue(undefined);
+		mocks.session.messages = [];
+
+		await spawnBackgroundSession(fakePi as never, fakeCtx as never, { task: "did nothing" });
+		await new Promise((r) => setTimeout(r, 0));
+
+		expect(lastRunEntry().turns).toBe(0);
+		expect(fakePi.appendUsage).not.toHaveBeenCalled();
+	});
+
+	it("folds a `usage` entry AND a `compaction` entry into the recorded cost, and appends that same money (#648 pin 4)", async () => {
+		mocks.session.prompt.mockResolvedValue(undefined);
+		mocks.session.messages = [turn("anthropic", "claude-sonnet-4-5", 0.01)];
+		// The child's own footer sums these two as well; before #648 the run
+		// record saw neither, so it could not equal what the child reported.
+		(mocks.session as unknown as Record<string, unknown>).sessionManager = {
+			getEntries: () => [
+				{
+					type: "usage",
+					kind: "cache_warm",
+					provider: "anthropic",
+					model: "claude-sonnet-4-5",
+					usage: hostUsage(0.02),
+				},
+				{ type: "compaction", usage: hostUsage(0.005) },
+			],
+		};
+		try {
+			await spawnBackgroundSession(fakePi as never, fakeCtx as never, { task: "nested spend" });
+			await new Promise((r) => setTimeout(r, 0));
+
+			const run = lastRunEntry();
+			// 0.01 (assistant turn) + 0.02 (usage entry) + 0.005 (compaction).
+			expect(run.cost).toBeCloseTo(0.035);
+			const records = fakePi.appendUsage.mock.calls.map(
+				([record]) => record as { usage: { cost: { total: number } } },
+			);
+			expect(records).toHaveLength(1);
+			expect(records.reduce((sum, record) => sum + record.usage.cost.total, 0)).toBeCloseTo(0.035);
+		} finally {
+			delete (mocks.session as unknown as Record<string, unknown>).sessionManager;
+		}
 	});
 });

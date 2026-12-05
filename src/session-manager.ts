@@ -2170,6 +2170,14 @@ export async function spawnBackgroundSession(
       errorCategory?: ErrorCategory;
       prune?: boolean;
       /**
+       * Issue #648 (Q2): this write is the DEADLINE's classification snapshot, not
+       * a measurement. A still-running agent's usage is zero/partial, so the
+       * snapshot appends NO footer entry — the payload lands on the amendment the
+       * late settle writes. Set by the one call site that IS the deadline; every
+       * other terminal write leaves it unset and appends its groups.
+       */
+      snapshot?: boolean;
+      /**
        * Issue #546: do NOT retire the registry entry here — the caller owns the
        * retirement and performs it only once the record flip is durable. Only the
        * pre-start terminal path passes this; every other writer keeps
@@ -2290,7 +2298,7 @@ export async function spawnBackgroundSession(
           ? { ...(run.originalParams ?? {}), errorCategory }
           : run.originalParams,
     };
-    persistSettledRunRecord(pi, entry, terminalUsageGroups(), {
+    persistSettledRunRecord(pi, entry, terminal?.snapshot ? [] : terminalUsageGroups(), {
       deferRetire: terminal?.deferRetire,
     });
     // Issue #453: set only AFTER the append resolved. A throwing write therefore
@@ -3105,6 +3113,7 @@ export async function spawnBackgroundSession(
           stopReason: 'aborted',
           errorCategory: 'timeout',
           prune: false,
+          snapshot: true,
         });
       } catch (err) {
         log.warn(`spawnBackgroundSession: deadline record write failed for ${id}`, {
