@@ -258,7 +258,14 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-const STARTED = Date.parse("2026-11-28T10:00:00.000Z");
+/**
+ * A RECENT start, never a frozen date: the stop tool skips retry lineage older
+ * than `RETRY_SCAN_WINDOW_MS` (7 days), so a hard-coded date makes this file's
+ * default fixtures expire silently once the clock crosses the window (observed
+ * 2026-12-05: the 2026-11-28 fixture turned 7 days old and seven tests went red).
+ * Tests that NEED an old record pass their own `startedAt`.
+ */
+const STARTED = Date.now() - 60_000;
 
 /** A fresh uuid — see the file header for why no test may share one. */
 function freshId(): string {
