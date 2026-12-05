@@ -56,6 +56,14 @@ export interface FsMockControl {
 	statContents: Map<string, string>;
 	/** Every `readFileSync` path, in call order. Append-only until reset. */
 	readPaths: string[];
+	/**
+	 * The subset of `readPaths` that reached the REAL module — no `statErrors`
+	 * entry, no `statContents` entry. A path here was answered by the kernel (or
+	 * the real filesystem), not by this mock; the live-scan guard below reads this
+	 * log, never `readPaths`, so a mock-forced read is never mistaken for a live
+	 * one.
+	 */
+	liveReadPaths: string[];
 }
 
 /**
@@ -68,6 +76,7 @@ export const fsMockControl: FsMockControl = {
 	statErrors: new Map(),
 	statContents: new Map(),
 	readPaths: [],
+	liveReadPaths: [],
 };
 
 /** Reset every control so the mock delegates to the real `node:fs` again. */
@@ -77,6 +86,9 @@ export function resetFsMock(): void {
 	fsMockControl.statErrors.clear();
 	fsMockControl.statContents.clear();
 	fsMockControl.readPaths.length = 0;
+	fsMockControl.liveReadPaths.length = 0;
+	// The declaration belongs to the test that made it, so it resets with the mock.
+	liveScanDeclaration = undefined;
 }
 
 /**
@@ -115,7 +127,66 @@ export function buildFsMock(actual: typeof fs): typeof fs {
 			if (err) throw err;
 			const contents = fsMockControl.statContents.get(file);
 			if (contents !== undefined) return contents;
+			fsMockControl.liveReadPaths.push(file);
 			return (actual.readFileSync as (...a: unknown[]) => unknown)(...args);
 		}) as typeof actual.readFileSync,
 	};
+}
+
+// ---------------------------------------------------------------------------
+// The live-scan guard — the TEST RULE above, ENFORCED.
+//
+// The mock logs which `readFileSync` paths reached the REAL module; a suite's
+// `afterEach` hands that log to `liveScanViolation`. Any real
+// `/proc/<pid>/stat` read in a test that declared nothing is a failure, so a new
+// live-scan test trips the teardown instead of aging a list nobody re-reads.
+// The declaration is the registry: it sits at the site the rule binds, and a
+// renamed test cannot silently shrink it (which a title list would allow).
+//
+// A declaration that is never used is not an error — a site may be guarded by
+// `if (!isProcAvailable()) return;`.
+// ---------------------------------------------------------------------------
+
+/** How a test's live `/proc` sample is read: for its VALUE, or for a KILL outcome. */
+export type LiveScanKind = "reader-probe" | "kill-path";
+
+let liveScanDeclaration: { kind: LiveScanKind; reason: string } | undefined;
+
+/**
+ * Declare that the CURRENT test reads a real (un-mocked) `/proc/<pid>/stat`.
+ * `reason` says why the sample must stay live; for a `kill-path` declaration it
+ * must also say why forcing the state through this mock would destroy what the
+ * test proves (a forced kill path is a tautology, so the reason is the review).
+ */
+export function declareLiveScan(kind: LiveScanKind, reason: string): void {
+	if (liveScanDeclaration) {
+		throw new Error(
+			`declareLiveScan called twice in one test: "${liveScanDeclaration.reason}" then "${reason}"`,
+		);
+	}
+	liveScanDeclaration = { kind, reason };
+}
+
+/**
+ * The live-scan violation of the test that just ran, or `undefined` when it
+ * declared its live sample (or read none). Call from the suite's `afterEach`
+ * BEFORE `resetFsMock` (which clears the log), then THROW the returned message
+ * only after the rest of the teardown has run: a throw here would skip the
+ * remaining resets and leak a shortened escalation timing / a disabled group
+ * capability into the next test.
+ */
+export function liveScanViolation(scope: string): string | undefined {
+	const declared = liveScanDeclaration;
+	liveScanDeclaration = undefined;
+	const liveStatReads = fsMockControl.liveReadPaths.filter((p) => /^\/proc\/\d+\/stat$/.test(p));
+	// Consume the log: a throw below skips the suite's `resetFsMock`, and a stale
+	// log would report this failure against every later test in the file.
+	fsMockControl.liveReadPaths.length = 0;
+	if (liveStatReads.length === 0 || declared) return undefined;
+	return (
+		`live /proc/<pid>/stat read without declareLiveScan(...) in ${scope}: ` +
+		`${liveStatReads.join(", ")}\n` +
+		`rule: the TEST RULE at the top of src/__tests__/fixtures/fs-mock.ts — stub the reader, ` +
+		`bound the retry, force the state through the mock, or declare why this sample must stay live`
+	);
 }
