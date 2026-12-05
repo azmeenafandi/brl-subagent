@@ -56,6 +56,15 @@ production consumer — it was not independently verified; it is out of scope he
 | Spec reconciliation (F5) | An **amendment note** appended to the #644 spec, not a rewrite. | It is a merged historical artifact, and #644 set the precedent (`Spec correction 2026-12-05`). |
 | F10 (stale `kill-escalation.ts:54`) | **In scope, comment-only.** | Same false claim, one file over, zero behaviour. |
 | Cycle | Join the open `proof-and-resume` cycle; row 244's disposition is assigned at close. | The label is wayfinding, not a contract (the #644 precedent, Q5 there). |
+| The drain mechanism (Q7, decided after review) | **A guarded test-only seam** — track in-flight
+`void escalateKill` promises in `src/runner.ts` and expose `__awaitEscalationsForTest()`, following the existing
+`isTestEnvironment()` pattern (`__setEscalationTimingForTest`, `__registerActiveChildForTest`). The whole-file
+`afterEach` awaits it before `throwIfViolation()` and `resetFsMock()`, and `cooperative timeout path` awaits it
+before computing `elapsed`. | Root cause (maintainer's review, conductor-reproduced): the `#546` live sweep is
+not a leftover owner record — it is the `void escalateKill` of `cooperative timeout path` (and `timeout path`)
+waking after `resetFsMock()`. A sleep-based drain (option A) is the same class of timing guess this unit removes;
+fixing one test (option C) relocates the leak. Measured: declaration removed alone → `225 executed / 1 failed`;
+declaration removed + an 80 ms drain → `225 executed / 225 passed`, 2/2. |
 
 ## Acceptance (what the implementation must satisfy)
 
@@ -69,7 +78,11 @@ production consumer — it was not independently verified; it is out of scope he
   states is the rule the guard enforces. It states the **mechanism**, not a count that ages.
 - **Docs agree:** the #644 spec carries an amendment note naming the narrower rule; `kill-escalation.ts:54`
   names both vanished codes.
-- **Diff shape:** test files + `fs-mock.ts` header + one comment line in `src/kill-escalation.ts` + the
-  spec amendment. No production behaviour change, no new export, no new script.
+- **Diff shape:** test files + `fs-mock.ts` header + comments in `src/kill-escalation.ts` + one **test-only,
+  `isTestEnvironment()`-guarded export** in `src/runner.ts` (decision Q7) + the spec amendment. No production
+  behaviour change, no new production surface, no new script.
+- **The `#546` blind spot is gone**, not justified: no describe-wide declaration remains, and the guard binds on all
+  of that describe's tests. The whole-file `afterEach` drains in-flight escalations before the guard runs, so a
+  cross-test leak is structurally impossible rather than masked.
 
 confirmed: 2026-12-05 by Azmeen

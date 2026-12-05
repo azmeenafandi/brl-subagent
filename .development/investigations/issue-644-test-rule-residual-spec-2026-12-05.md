@@ -229,3 +229,96 @@ and the place it happens is the `kind` + `reason` at the declaration site: `kill
 reason to justify why forcing would destroy the assertion, and a `reader-probe` reason must say why no
 kill decision rides on the read. The guard keeps the registry from being silently short; it cannot keep
 each `reason` honest, and this spec should not be read as claiming otherwise.
+
+## Spec correction 2026-12-05 (second append — what the `#546` declaration was really covering; the text above is unchanged)
+
+**The `#546` describe-wide exemption was masking an UN-AWAITED `escalateKill`, not a leftover owner
+record.** `src/runner.ts` starts the abort-path escalation (abort handler) and the timeout-path
+escalation (timeout handler) with no joiner. `launchForeground`/`runSubagent` settles on the child's
+`close`, which the escalation does **not** gate, so a test can finish while its own escalation is still
+polling. The escalation then wakes after the file-level `afterEach` has run `resetFsMock()`, and its
+`verifyDeath()` samples (`src/kill-escalation.ts:471` poll, `:485` phase A, `:505` phase C — the line
+numbers the review quoted, `:469`/`:483`/`:503`, are two lines low in this tree) perform a full-machine
+`groupHasMembers` walk **inside whichever test runs next**. That is the "ambient read" the row
+described; there is no owner record involved.
+
+Measured in this worktree on `fix/244-test-rule`. Two counters are quoted below and they are NOT the same
+unit: vitest's `Tests` line counts test cases (86 in `recovery.test.ts`), while
+`node scripts/require-executed.mjs` reads the JSON report, whose `numPassedTests` counts per-case results
+(226 for the same file — the conductor's earlier `225` is that counter with one test fewer, so the two
+figures are consistent, not contradictory). Both are given where the number is the claim.
+
+- **Green with no describe-wide declaration** (the shipped state):
+  `require-executed: 226 executed / 226 passed — run src/__tests__/recovery.test.ts`, vitest
+  `Tests 86 passed (86)`; for both `/proc` suites in one run,
+  `260 executed / 260 passed — run src/__tests__/proc.test.ts src/__tests__/recovery.test.ts`.
+- **The seam is load-bearing — mutant A, tracking disabled** (`trackEscalation` returns without
+  adding): vitest `Tests 1 failed | 85 passed (86)`; the test that reds is `C6: a marker whose record
+  ALREADY landed is retired without a re-write`, with
+  `live /proc/<pid>/stat read without declareLiveScan(...) in recovery.test.ts: /proc/1/stat,
+  /proc/1347/stat, /proc/1348/stat and 273 more (276 total)`.
+- **Mutant B — only the file-level `await __awaitEscalationsForTest()` removed** (tracking intact): also
+  red, `Tests 1 failed | 85 passed (86)`, this time `C4: an applier whose durable write failed keeps the
+  entry and counts a failure`, same `276 total`. So the drain is load-bearing twice over: it attributes
+  a live read to the test that started the escalation, **and** it is the structural stop for an
+  escalation that outlives its test. (An earlier draft of this note reported mutant B as green because
+  `cooperative timeout path` awaits in-test; re-measured, it reds — `timeout path`, `abort path` and the
+  two `#299 Option A` tests also start escalations, and a mock-forced group LISTING does not stop the
+  signal guard's live `pidGone(leaderPid)` `/proc/<pid>/stat` read.)
+- **Which test it reds moves between runs** — `C6` under mutant A, `C4` under mutant B, and a still
+  earlier run red `S2/P1: STEP 0 + STEP A of the real writers, then the real boot` — which is exactly
+  the "which test it reds varies" property row 250 recorded. It is one transient actor (a previous
+  test's escalation) landing in whichever test happens to be running; there is no owner record and no
+  state that belongs to the next test.
+- **`cooperative timeout path` is now coupled to its escalation, and that is what makes its elapsed
+  bound honest.** With the in-test `await __awaitEscalationsForTest()` before the sample it measures
+  `70 ms` and `71 ms` (2 runs; the pre-await tree measured 61–62 ms), so the sample now covers poll
+  exit + phases A/B/C instead of stopping at the run's settle. Under the old M2 mutant (the poll's
+  `targets.every(verifyDeath)` early exit removed) the SAME test measures `3061 ms` and
+  `expect(elapsed).toBeLessThan(2000)` reds. The M3 row that was withdrawn as "no mutant can redden
+  this bound" is therefore valid again — not because the bound changed, but because the measurement
+  now includes the escalation the bound was always meant to describe. The trade-off the conversion
+  makes is stated in the test: with an empty forced listing the group read is out of the picture
+  (that test asserts nothing about a real group), so its live coverage lives in the tests that keep a
+  `kill-path` declaration, not here.
+
+What shipped, then: a test-only `__awaitEscalationsForTest()` seam in `src/runner.ts` — a module-level
+`Set` of in-flight escalations, both `void escalateKill(...)` sites turned into `trackEscalation(...)`
+(the entry removes itself on either settle outcome), and a drain that LOOPS `Promise.allSettled` over
+the set until it is empty. It is awaited at the top of the file-level `afterEach`, before
+`createLiveScanGuard(...)`/`resetFsMock()`, and in `cooperative timeout path` before its `elapsed`
+sample. Outside the test environment it throws, and a new test next to the two existing seam tests pins
+that (`1 executed / 1 passed`; the same test fails when the guard is deleted).
+
+**Provenance for the `225` numbers.** The conductor's probe on this branch was: `#546` declaration
+removed alone → `225 executed / 1 failed` (require-executed's counter, i.e. 224 passed + 1 failed); the
+same removal plus an **80 ms** sleep-based drain inside `cooperative timeout path` → `225 executed / 225
+passed`, 2/2 runs. That probe is what ruled out "sleep a bit" as the fix and settled Q7 on a real join
+rather than a longer timing guess; the seam above is that 80 ms drain made deterministic.
+
+**Friction row 250's stated cause is wrong and will be superseded by a new row.** It says "a boot scan
+classifies … from an owner record left behind by an earlier describe" and files the shape as "state
+bleeding between describes". The record is not the mechanism and no state bleeds between describes: the
+read is a previous test's escalation sampling `/proc` after its fixtures were reset. The disposition of
+row 250 therefore moves from "FLAGGED debt, own unit" to fixed by the drain above, and the new row
+records the corrected cause; this note is the evidence trail for that supersession, not a rewrite of the
+old row.
+
+**The scope line at §Out of scope — "Do not add a production seam (no `deps` parameter on
+`reapActiveChildren` / `attachAbortHandler`)" — is corrected by decision Q7.** It was written before the
+cause was measured. What shipped is one **test-only, `isTestEnvironment()`-guarded** export,
+`__awaitEscalationsForTest()` in `src/runner.ts`, following the existing `__setEscalationTimingForTest`
+/ `__registerActiveChildForTest` pattern (it throws outside the test environment, and a test pins that).
+No `deps` parameter was added to `reapActiveChildren` or `attachAbortHandler`, and no production caller
+changed behaviour: the tracking is a `Set` entry that removes itself on settle, and only a test can
+await it. "No production seam" still holds; "no new export at all" does not.
+
+**The declaration count moves again: 25 call sites, 22 `kill-path` / 3 `reader-probe`** (all in
+`recovery.test.ts`; `proc.test.ts` declares no exemption for a real read — its one `declareLiveScan`
+case drives the fixture's rules directly and resets in a `finally`), down from the 27 recorded above: the `#546`
+describe-wide declaration is deleted (`−1`) and the `abort path` site was converted to a mock-forced
+listing (`−1`, its old reason was wrong — `withIgnoreTermWrapper` spawns no grandchild, so nothing but
+the escalation itself read live), while the `#299`/`#644` principled sites keep theirs unchanged. Two
+more sites were made deterministic rather than declared: `timeout path` and `B4` now install an empty
+`dirEntries` **before** the spawn (pid-agnostic, so the escalation cannot read the kernel in the window
+before the fixture is installed).
