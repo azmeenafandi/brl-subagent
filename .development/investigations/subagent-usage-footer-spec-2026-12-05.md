@@ -122,8 +122,10 @@ start from the first run after the bump, which the spec states rather than prete
 Four findings, all applied; nothing else reopened.
 
 1. **MAJOR — the amendment latch was one-way.** `snapshot` was never cleared, so a terminal call
-   arriving AFTER the amendment (the catch-all, after a settle-handler step threw — a read-only
-   transcript is the reproduction) amended the same snapshot again. Pre-#648 that duplicated a
+   arriving AFTER the amendment (the catch-all, after a settle-handler step threw — an unwritable
+   transcript path is the reproduction: the reviewer used EACCES on a read-only file, the pin uses a
+   directory in the file's place, EISDIR, so it holds for a root user too) amended the same snapshot
+   again. Pre-#648 that duplicated a
    record; with the spend riding on the write it duplicated **money** — the run's cost counted twice
    in the footer. Fix: the latch is consumed by the write that uses it (`snapshot = undefined` after
    the append resolves, so a throwing write stays retryable). Pin 7.
@@ -154,7 +156,8 @@ unaffected; only the stated reason was overstated.
   `accumulateUsage` folds assistant turns only, while the footer groups now include toolResult
   spend. Left as-is and stated, because the record's cost drives the cost gate and every
   retry/threshold decision.
-- **`completeTranscript` is not actually throw-free** despite its comment: it forwards to
-  `appendEntry`, whose `appendFileSync` raises EACCES on an unwritable transcript. That is what made
+- **`completeTranscript` is not actually throw-free** despite its comment: it only guards on
+  `existsSync`, then forwards to `appendEntry`, whose `appendFileSync` raises (EACCES on a read-only
+  transcript, EISDIR on a directory in its place). That is what made
   the r2 reproduction reachable through the catch-all. Out of scope here (it belongs with the
   transcript surface, not the usage footer) and flagged, not fixed.
