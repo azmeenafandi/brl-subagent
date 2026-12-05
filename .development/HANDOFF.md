@@ -5,16 +5,16 @@
 
 ## STATE
 Verified: 3e029d2 (2026-12-05)
-In flight: nothing — cycle proof-and-resume closed; #653 (P0) and #654 open for the next cycle
-Next action: none
+In flight: #655 (cycle jev-removal) — plan being written by the agy agent in herdr tab 2
+Next action: #655 (open) — remove Jev from the dev process
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
-Cycle: proof-and-resume closed 2026-12-05T14:37:41Z
+Cycle: jev-removal open 2026-12-05T22:29:40Z
 
 ## Invariants
 - (f) reads the provenance ledger; the recheck line is *resolved*, never typed
 - `.pi/jev-lines.log` is gitignored — never copy it into the repo
 - code changes go through a worktree; merge commits, never squash
-- bank every dispatch to `bank/<label>.md`; push the handoff commit in the same turn
+- bank every dispatch to `.pi/bank/<cycle>/<label>.md`; push the handoff commit in the same turn
 - a count lives in a page, never in this index — the suite total is the claim that ages
 - `handoff-verify` is the authority, not the extension banner: reconcile on drift, capture on exit 2
 - the gate reads the PR body, so a merged claim names an artifact (sha · record · report), never a promise
