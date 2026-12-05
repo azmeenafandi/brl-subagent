@@ -4,6 +4,19 @@ Release history for brl-subagent. Newest first. The full narrative for each rele
 
 ## Unreleased
 
+- **A vanished `/proc` read is `ESRCH` as well as `ENOENT` (issue #644):** a process reaped between the `/proc` listing and its `stat` read is answered with `ESRCH`, which the scan classified as a *partial* inspection — so a complete scan read as UNKNOWN, the kill path refused every signal, and the refused final group `SIGKILL` was then reported as a **survivor it never signalled**: a phantom orphan in the boot scan and a red recovery test people re-ran. The same one-code rule in `pidGone` made a reaped leader read as "alive but foreign", refusing the group `SIGTERM` **and** the final `SIGKILL` while its members still ran. One private `VANISHED_READ_CODES` set now serves both readers, and every ambiguous failure (`EACCES`, `EIO`, a parse anomaly) stays UNKNOWN, so the tri-state fail-safe is untouched. Measured, not assumed: 400/400 with a held file descriptor, and 48 `ESRCH` against 25,462 `ENOENT` in 10,291 real scans under foreign churn.
+
+- **Subagent spend lands in the footer (issue #648):** every terminal settle now records its usage through `pi.appendUsage`, one entry per `(provider, model)` group, covering all four footer sources; the run record's cost and token totals derive from the same groups the footer receives, so the two agree by construction. The live probe moved the footer from `$0.0022431` to `$0.0066725`.
+
+- **The test-fixture rule is true and enforced (issue #244, the residual of #644):** the `/proc` suites' shared `node:fs` double states when a test may depend on a live scan; its registry named three exempt tests when five existed, and two unnamed ones could redden when a live `stat` scan stayed partial. A per-test `declareLiveScan(kind, reason)` plus a teardown check over the log of reads that reached the real kernel now **fails the test that made the read**, so a new live-scan test trips the guard instead of ageing a list nobody re-reads. The investigation also produced a correction: the describe-wide exemption that had been justified as "a leftover owner record" was masking a `void escalateKill` that outlived its test, woke after the fixture reset and swept the machine inside the next test. It is fixed with a guarded, test-only drain (`__awaitEscalationsForTest`, unreachable in production and pinned by a throw test) awaited before the guard and the reset, and the exemption is **deleted** rather than justified.
+
+- **Compatibility — pi 1.8.0 SDK parity (issue #646):** the `@earendil-works/*` dependencies track pi 1.8.0 with no breaking impact, and `check-repo` now reports the runtime/lockfile match.
+
+- **Internal — the stop-lineage fixture cannot expire (issue #650):** the 7-day scan window in the `stop_lineage` test is anchored to now rather than a fixed date, so the fixture stops failing when the calendar moves. Test-only.
+
+- **Internal — vitest 5.1.1 → 5.1.2 (dependabot, lockfile only)** and the CodeGraph CLI pinned at 1.6.7 with a fresh index.
+
+
 ## [2.9.2] - 2026-12-02
 
 - **Internal — background worktree protection (issue #620):** projects can explicitly name a background guard with `brl-subagent.backgroundGuard`. The named extension is loaded from the conductor's project and checked for its required handlers before the background session starts; a missing or broken guard is refused rather than silently omitted. Extension discovery remains disabled for background sessions.

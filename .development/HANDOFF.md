@@ -8,7 +8,7 @@ Verified: e579e70 (2026-12-05)
 In flight: nothing — row 244 residual merged (PR #652, e579e70); cycle-close dispositions remain
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
-Cycle: proof-and-resume open 2026-11-30T13:37:23Z
+Cycle: proof-and-resume closed 2026-12-05T14:37:41Z
 
 ## Invariants
 - (f) reads the provenance ledger; the recheck line is *resolved*, never typed
