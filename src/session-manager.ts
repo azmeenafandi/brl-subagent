@@ -2116,12 +2116,11 @@ export async function spawnBackgroundSession(
 
   /**
    * Issue #648 (Q4/C): the child session's own entries. The child's footer sums
-   * assistant messages AND `toolResult` usage plus `type: "usage"` entries and
-   * compaction/branch-summary calls, so a run's recorded spend must fold the same
-   * sources to agree with what the child would have reported (the messages half
-   * is folded from `session.messages`, which is why that argument is here too).
-   * Defensive by contract: a session fixture without a manager (most tests) is an
-   * empty source, never a throw.
+   * assistant messages AND `toolResult` usage (the messages half, taken from
+   * `session.messages`) plus `type: "usage"` entries and compaction/branch-summary
+   * calls, so a run's recorded spend must fold the same sources to agree with what
+   * the child would have reported. Defensive by contract: a session fixture without
+   * a manager (most tests) is an empty source, never a throw.
    */
   const childEntries = (): ReadonlyArray<unknown> => {
     try {
