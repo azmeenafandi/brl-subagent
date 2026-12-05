@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 618edac (2026-12-05)
-In flight: nothing — conductor duties handed to the tab-2 session: friction row 244 (test-flake-diagnosis) recon → grill → fix plan
-Next action: none
+Verified: 56bdb7a (2026-12-05)
+In flight: row 244 residual — `fix/244-test-rule` in `../brl-subagent-wt-244` (3 commits: plan, mechanism+conversions, corrections); friction row 249 logged for the `#546` ambient read
+Next action: dispatch the focused review of `fix/244-test-rule` (C2), then push + PR
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
