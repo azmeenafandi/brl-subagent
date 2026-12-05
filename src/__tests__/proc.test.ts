@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { fsMockControl, resetFsMock, errno, createLiveScanGuard } from "./fixtures/fs-mock";
+import { fsMockControl, resetFsMock, errno, createLiveScanGuard, liveScanViolation } from "./fixtures/fs-mock";
 
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
@@ -266,5 +266,46 @@ describe("pidGone (#299 A.1 reaped-pid classification, #644 vanished codes)", ()
 		__setProcAvailableForTest(false);
 		expect(pidGone(LIVE)).toBe(false);
 		expect(pidGone(DEAD)).toBe(true);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// The violation MESSAGE (review-652 finding 5).
+//
+// `liveScanViolation` names at most three paths, then `and N more (M total)`, so
+// a full-machine sweep does not produce an unreadable line. Nothing used to pin
+// that: a dropped cap or a dropped count would still pass (commit 2553bc6 claimed
+// "see the message test" and there was none), so the renderer is driven directly
+// here with synthetic paths — no real `/proc` read is involved.
+// ---------------------------------------------------------------------------
+
+describe("liveScanViolation message (review-652 finding 5)", () => {
+	it("names three paths, then `and 2 more (5 total)`, keeping the scope and the rule", () => {
+		// No declaration: a declared test is exactly what returns `undefined`. The
+		// five paths are pushed straight into the log and never reach the real
+		// module, so the log is cleared again before the suite's guard reads it.
+		fsMockControl.liveReadPaths.push(
+			"/proc/11/stat",
+			"/proc/12/stat",
+			"/proc/13/stat",
+			"/proc/14/stat",
+			"/proc/15/stat",
+		);
+
+		const message = liveScanViolation("proc.test.ts") ?? "";
+
+		// The total count, across all five paths.
+		expect(message).toContain("(5 total)");
+		// At most three paths are named, and the overflow is summarised as `and 2 more`.
+		expect(message).toContain("/proc/11/stat, /proc/12/stat, /proc/13/stat and 2 more");
+		expect(message).not.toContain("/proc/14/stat");
+		expect(message.match(/\/proc\/\d+\/stat/g)).toHaveLength(3);
+		// The scope and the rule's location survive, so the reader can find the rule.
+		expect(message).toContain("in proc.test.ts:");
+		expect(message).toContain("rule: the TEST RULE at the top of src/__tests__/fixtures/fs-mock.ts");
+
+		// Drop the synthetic entries: this test read nothing live, and the suite's
+		// afterEach guard must not see paths no read produced.
+		resetFsMock();
 	});
 });

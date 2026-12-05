@@ -230,7 +230,8 @@ export function declareLiveScan(kind: LiveScanKind, reason: string): void {
  *
  * The message names the scope, at most `LIVE_SCAN_PATHS_NAMED` offending paths
  * followed by `and N more (M total)`, and the rule's location — a full-machine
- * sweep (~250 paths in one line) is unreadable otherwise (review-652 finding 5).
+ * sweep (~84 paths in one line) is unreadable otherwise (review-652 finding 5).
+ * Pinned by `proc.test.ts`'s `liveScanViolation message` case.
  */
 export function liveScanViolation(scope: string): string | undefined {
 	if (liveScanDeclaration) return undefined;
