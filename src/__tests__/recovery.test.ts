@@ -58,6 +58,7 @@ import {
 	runSubagent,
 	__setEscalationTimingForTest,
 	__registerActiveChildForTest,
+	__awaitEscalationsForTest,
 } from "../runner";
 import { listPersistedAgents, markAgentInterrupted, getAgent, updateAgentStatus, flipAgentRecord, readAgentRecordFromDisk } from "../session-manager";
 import { on, off } from "../event-bus";
@@ -65,7 +66,7 @@ import { createBootRecovery } from "../boot-recovery";
 import { createRuntime } from "../runtime";
 import { setLogCwd } from "../logging";
 import { createTempEnv } from "./fixtures/temp-lifecycle";
-import { fsMockControl, resetFsMock, errno } from "./fixtures/fs-mock";
+import { fsMockControl, resetFsMock, errno, declareLiveScan, createLiveScanGuard } from "./fixtures/fs-mock";
 
 // ---------------------------------------------------------------------------
 // #299 fix A.2 — deterministic `/proc` inspection failure for the tri-state
@@ -151,6 +152,24 @@ function track(child: ChildProcess): ChildProcess {
 const strayPids = new Set<number>();
 
 afterEach(async () => {
+	// #244 — ORDER: drain FIRST, before the live-scan guard and before
+	// `resetFsMock()`. The drain itself is DEFENSIVE, not load-bearing for the
+	// guard: measured, removing ONLY this `await` leaves the file green — 4/4 runs
+	// in this worktree (`226 executed / 226 passed` each), 8/8 in the reviewer's,
+	// 4/4 by the conductor. The leak is masked by fixture coverage, not prevented
+	// by this ordering: `timeout path` and `abort path` set an empty forced
+	// `dirEntries` listing BEFORE their spawn, and `cooperative timeout path` drains
+	// its own escalation in-test, so a leaked escalation reads only the mock.
+	// What it still buys: an abort/timeout escalation is started with
+	// `void`-semantics (`trackEscalation` in runner.ts) and `launchForeground`
+	// settles on the child's `close`, NOT on the escalation, so a test can return
+	// while its escalation is still polling. Draining here bounds that crash window
+	// and guarantees the escalation settles against the state its own test installed
+	// — before `resetFsMock()` below erases those controls — instead of racing
+	// whichever test runs next. `resetFsMock` is what clears the controls, and
+	// `vi.restoreAllMocks` (the inner afterEach in the #303 describe) does not touch
+	// `vi.mock("node:fs")`, so they are intact here.
+	await __awaitEscalationsForTest();
 	for (const child of spawned.splice(0)) {
 		try {
 			child.kill("SIGKILL");
@@ -166,6 +185,12 @@ afterEach(async () => {
 		}
 	}
 	strayPids.clear();
+	// The TEST RULE, enforced (fixtures/fs-mock): a test that read a REAL
+	// `/proc/<pid>/stat` must have declared it. The guard CAPTURES the violation
+	// here (the reset below clears the log) and throws only when called last, after
+	// every other reset has run — a throw in the middle would leak a shortened
+	// escalation timing into the next test.
+	const liveScanGuard = createLiveScanGuard("recovery.test.ts");
 	// #299 fix A.2: never leak a forced `/proc` inspection failure into the next
 	// test (the node:fs mock is transparent when these are clear).
 	resetFsMock();
@@ -174,6 +199,8 @@ afterEach(async () => {
 	__setEscalationTimingForTest();
 	// Likewise restore real process-group capability detection after T5.
 	__setProcessGroupKillSupportedForTest(undefined);
+	// Last, so a live-scan failure cannot skip the resets above.
+	liveScanGuard.throwIfViolation();
 });
 
 // ---------------------------------------------------------------------------
@@ -438,6 +465,8 @@ describe("isSubagentRunShape tolerance", () => {
 describe("real /proc reads (Linux)", () => {
 	it("reads a numeric start token for the current process", () => {
 		if (!isProcAvailable()) return;
+		// READER PROBE: the live read's VALUE is the whole assertion.
+		declareLiveScan("reader-probe", "asserts this process's start token value; no kill-path outcome rides on it");
 		expect(readStartToken(process.pid)).toMatch(/^\d+$/);
 		expect(currentProcessOwner()).toEqual({ pid: process.pid, start: readStartToken(process.pid) });
 	});
@@ -457,6 +486,9 @@ describe("real /proc reads (Linux)", () => {
 describe("two conductors in one cwd", () => {
 	it("a live owner's record is untouched (this test process's own identity)", async () => {
 		if (!isProcAvailable()) return;
+		// READER PROBE: the live sample builds this process's owner identity; the
+		// boot-scan verdict itself comes from injected deps.
+		declareLiveScan("reader-probe", "samples this process's own start token to build the record's owner");
 		const owner = currentProcessOwner();
 		const records = [
 			record({ id: "live-1", owner, childMarker: `foreign-${crypto.randomUUID()}` }),
@@ -488,6 +520,9 @@ describe("real /proc integration", () => {
 
 	it("B2: a marked record with a live marker child is revisited and reaped on boot (never re-marked)", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH: the boot scan reaps a LIVE marker child through the real deps, and
+		// an early group exit is what lets the escalation finish.
+		declareLiveScan("kill-path", "runBootScan reaps a live marker child; the group-empty poll reads the real scan");
 
 		const marker = `revisit-${crypto.randomUUID()}`;
 		const orphan = track(spawnSleeper({ ...process.env, [CHILD_MARKER_ENV_KEY]: marker }));
@@ -514,6 +549,9 @@ describe("real /proc integration", () => {
 
 	it("reaps a marker-verified orphan and marks both records", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH: the owner identity comes from a live start-token sample and the
+		// orphan is then reaped for real.
+		declareLiveScan("kill-path", "readStartToken for the owner identity, then a real reap of the live orphan");
 
 		// The "conductor" fixture — recorded as owner, then killed.
 		const parent = track(spawnSleeper());
@@ -603,6 +641,9 @@ describe("real /proc integration", () => {
 
 	it("never reaps a foreign process that does not carry the marker", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH (negative): the foreign owner's liveness is sampled live, and the
+		// assertion is that no kill path ever reaches it.
+		declareLiveScan("kill-path", "samples the live foreign owner's liveness; the assertion is that no signal reaches it");
 		const foreign = track(spawnSleeper());
 		const foreignPid = await waitForSpawn(foreign);
 
@@ -901,6 +942,11 @@ function recordingDeps(overrides: Partial<RecoveryDeps> = {}) {
  * cannot hang.
  */
 async function expectEmptyGroup(pgid: number, timeoutMs = 5000): Promise<void> {
+	// THE SANCTIONED BOUNDED RETRY (#244): this helper is the one place a live scan may
+	// be sampled, and it DECLARES the live read for its caller. The claim is honest
+	// because it retries until a COMPLETE inspection (`false`) and throws on a live
+	// member (`true`), so no single sample decides anything.
+	declareLiveScan("kill-path", "bounded retry: polls groupHasMembers until a COMPLETE inspection; no single sample decides");
 	const start = Date.now();
 	let last: boolean | undefined;
 	while (Date.now() - start <= timeoutMs) {
@@ -1011,6 +1057,8 @@ function escalationElapsedMs(calls: KillCall[]): number {
 
 describe("shutdown reap", () => {
 	it("kills a registered in-flight child", async () => {
+		// KILL PATH: the escalation's early exit is a live group observation.
+		declareLiveScan("kill-path", "escalateKill polls the real groupHasMembers; the early exit is a live observation");
 		await withSleepWrapper(async () => {
 			const marker = `reap-${crypto.randomUUID()}`;
 			const promise = launchForeground(marker);
@@ -1027,6 +1075,21 @@ describe("shutdown reap", () => {
 		await withSleepWrapper(async () => {
 			const started = Date.now();
 			const marker = `reap-b4-${crypto.randomUUID()}`;
+			// #244: the group-empty observation is FORCED through the mock instead of
+			// waiting for a live `/proc` scan to complete, and it is installed BEFORE the
+			// spawn. `groupHasMembers` answers `false` from an empty listing without reading
+			// any pid's stat, for ANY pgid — so the forcing needs no pid, and the 300 ms
+			// timeout escalation (started inside `launchForeground`, settled on the child's
+			// `close`) can never read the kernel: a pid-dependent install is inherently
+			// ordered AFTER the spawn, so any fixture set-up delay inside that window would
+			// re-open the race — the margin was narrow, but a margin is not an ordering.
+			// (This used to pin the tracked pid into the listing so the marker sweep stayed a
+			// real `environ` read, and that is exactly what made it pid-dependent.)
+			// TRADE-OFF, stated: with an empty listing this test no longer observes a real
+			// `environ` in the marker sweep — the sweep's live coverage is the shutdown-reap
+			// test above and B5. What B4 proves is unchanged: the reap returns as soon as the
+			// child is dead instead of waiting the full 5 s `SIGKILL_GRACE_MS`.
+			fsMockControl.dirEntries = [];
 			const promise = launchForeground(marker, 300);
 			await waitUntil(() => activeChildCount() === 1, 5000);
 			const pids = await reapActiveChildren();
@@ -1041,6 +1104,8 @@ describe("shutdown reap", () => {
 	}, 20000);
 
 	it("B5: two concurrent children sharing a marker stay independently tracked", async () => {
+		// KILL PATH: same live group poll as B4, on two tracked children.
+		declareLiveScan("kill-path", "escalateKill polls the real groupHasMembers for both tracked children");
 		await withSleepWrapper(async () => {
 			const marker = `collide-${crypto.randomUUID()}`;
 			const first = launchForeground(marker);
@@ -1065,6 +1130,9 @@ describe("shutdown reap", () => {
 
 	it("#299 Option A: reaps a marker-carrying GRANDCHILD alongside the tracked child", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH: the tracked child and its marker grandchild are reaped through the
+		// real escalation, whose early exit polls the live group scan.
+		declareLiveScan("kill-path", "reapActiveChildren reaps two live pids; the group-empty poll reads the real scan");
 		await withGrandchildWrapper(async (pidFile) => {
 			const marker = `grandchild-reap-${crypto.randomUUID()}`;
 			const promise = launchForeground(marker);
@@ -1106,6 +1174,8 @@ describe("shutdown reap", () => {
 
 	it("#322 isolation: reapActiveChildren ALONE reaps the child AND its marker grandchild", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH: the seam-isolated reap's early exit is a live group observation.
+		declareLiveScan("kill-path", "the isolated reap's group-empty poll reads the real scan");
 		await withGrandchildWrapper(async (pidFile, script) => {
 			const marker = `isolated-reap-${crypto.randomUUID()}`;
 			// Launch the wrapper DIRECTLY — no `runSubagent`, so the run's exit sweep
@@ -1152,6 +1222,9 @@ describe("shutdown reap", () => {
 
 	it("#299 Option B: reapActiveChildren group-kills a marker-STRIPPED grandchild", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH: the group SIGKILL only reaches the scrubbed grandchild because the
+		// live scan still reports a member in the leader's group.
+		declareLiveScan("kill-path", "the group stays non-empty only per a real scan of the scrubbed grandchild");
 		await withGrandchildWrapper(async (pidFile) => {
 			const marker = `boundary-${crypto.randomUUID()}`;
 			const promise = launchForeground(marker);
@@ -1178,6 +1251,9 @@ describe("shutdown reap", () => {
 
 	it("#299 T1: a runSubagent child is its own process-group leader (detached)", async () => {
 		if (!isProcAvailable()) return;
+		// The child's live pgrp IS the assertion, and the run's settle kills it through
+		// the real group path (whose emptiness the escalation polls live).
+		declareLiveScan("kill-path", "the subject is the child's live pgrp value; the run settle then kills it via the real group path");
 		await withSleepWrapper(async () => {
 			const marker = `pgrp-${crypto.randomUUID()}`;
 			const promise = launchForeground(marker);
@@ -1204,6 +1280,9 @@ describe("shutdown reap", () => {
 
 	it("#299 T1-false: the spawn gate leaves the child in the parent's group when the capability is off", async () => {
 		if (!isProcAvailable()) return;
+		// READER PROBE: two live pgrp VALUES are compared; nothing here decides a kill
+		// path from them.
+		declareLiveScan("reader-probe", "compares the child's live pgrp value with this process's; no kill decision rides on it");
 		// The capability gate is consulted at the SPAWN SITE, not only at the kill
 		// sites. Forcing it FALSE must make `runSubagent` spawn a NON-detached child,
 		// so the child inherits the conductor's process group instead of leading its
@@ -1240,6 +1319,9 @@ describe("shutdown reap", () => {
 
 	it("#299 T2: reapActiveChildren group-kills an env-SCRUBBED grandchild (seam-isolated)", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH: the scrubbed grandchild dies only through the real group SIGKILL,
+		// and the escalation polls the live scan until its grace expires.
+		declareLiveScan("kill-path", "the scrubbed grandchild dies only via the real group kill; the escalation polls the live scan");
 		await withGrandchildWrapper(async (pidFile, script) => {
 			const marker = `scrub-reap-${crypto.randomUUID()}`;
 			// Spawn the wrapper DETACHED — models a real runSubagent child (D1) so its
@@ -1275,6 +1357,9 @@ describe("shutdown reap", () => {
 
 	it("#299 T4: a TERM-stubborn group member is SIGKILLed after its leader exits (D5)", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH: only the unconditional final group SIGKILL can end the stubborn
+		// member, and whether the group still has a member is a live scan answer.
+		declareLiveScan("kill-path", "the surviving member is only reachable through a live group scan; the final group SIGKILL ends it");
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brl-stubborn-"));
 		try {
 			const memberPidFile = path.join(dir, "member.pid");
@@ -1411,6 +1496,9 @@ describe("#299 review A1: signal-time marker verification", () => {
 
 	it("still signals a live marker pid — group AND direct (positive path)", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH: the guard must ALLOW the signals to a live marker pid, and the
+		// group refusals are classified from the live scan.
+		declareLiveScan("kill-path", "the guard must allow group+direct signals to a live marker pid; the group refusals come from the live scan");
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brl-guard-"));
 		try {
 			const marker = `guarded-${crypto.randomUUID()}`;
@@ -1469,6 +1557,9 @@ describe("#299 re-review A.1: reaped-pid classification + honest reporting", () 
 		"T1 (%s): positive liveness then a vanished stat read is GONE; the live group member is still killed",
 		async (vanishedCode) => {
 			if (!isProcAvailable()) return;
+			// KILL PATH: the reaped leader's group SIGKILL is a kill-path outcome read off
+			// the live scan (the reaped pid's stat is forced; the rest is real).
+			declareLiveScan("kill-path", "the reaped-leader group SIGKILL is decided from the live scan; only the vanished code is forced");
 			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brl-reap-race-"));
 			try {
 				const memberPidFile = path.join(dir, "member.pid");
@@ -1551,6 +1642,15 @@ describe("#299 re-review A.1: reaped-pid classification + honest reporting", () 
 	// `[leaderPid]` and the escalation stalls the whole grace window.
 	it("an ESRCH member read does not turn a foreign leader into a survivor", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH: NOT the scan — the listing and the ghost's errno are both forced, so
+		// `groupHasMembers` never reads a stat. Measured by dumping this fixture's live-read
+		// log: EVERY live `/proc/<pid>/stat` path this test records belongs to the foreign
+		// LEADER, repeated — never the ghost's, never a scanned member — so the only live
+		// reader is `pidGone(leaderPid)` in the signal guard. Those samples ARE the
+		// kill-path claim: the leader reading as ALIVE-but-not-ours is what refuses every
+		// signal, and the ghost's `ESRCH` is what decides the group is provably empty under
+		// it.
+		declareLiveScan("kill-path", "the scan is mock-forced (listing + the ghost's errno); the live read is pidGone(leaderPid) in the signal guard — a live marker-less leader is what refuses the signals, and that refusal is the subject");
 		const marker = `esrch-sibling-${crypto.randomUUID()}`;
 		// A genuinely REAPED pid to list: it is started, allowed to exit, and its pid is
 		// then only a stale listing entry — exactly the pid whose read the kernel answers
@@ -1670,6 +1770,9 @@ async function withMembershipCase(
 	assert: (observation: MembershipObservation) => void | Promise<void>,
 ): Promise<void> {
 	if (!isProcAvailable()) return;
+	// KILL PATH (the principled exemption, #244 decision Q2): the live same-pgid member
+	// IS the fixture — forcing the scan would make PARTIAL-vs-EMPTY a tautology.
+	declareLiveScan("kill-path", "the live same-pgid member IS the fixture: a forced scan would make the PARTIAL-vs-EMPTY distinction a tautology");
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), `brl-${tag}-`));
 	try {
 		const memberPidFile = path.join(dir, "member.pid");
@@ -1847,6 +1950,9 @@ describe("#299 fix A.2: three-state group membership (unknown is never empty)", 
 describe("#299 review A2: group-empty grace window", () => {
 	it("a same-group member completes its SIGTERM cleanup inside the grace window", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH (the principled exemption, #244 decision Q2): the subject IS a real
+		// group emptying — a forced scan would decide the assertion instead of observing it.
+		declareLiveScan("kill-path", "the subject is a REAL group emptying as the member cleans up; forcing the scan would decide the assertion");
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brl-grace-"));
 		try {
 			const memberPidFile = path.join(dir, "member.pid");
@@ -1889,6 +1995,9 @@ describe("#299 review A2: group-empty grace window", () => {
 
 	it("group-empty fast path exits early when the group is truly empty", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH (the principled exemption, #244 decision Q2): the fast path exists
+		// only because a live scan positively says the group is empty.
+		declareLiveScan("kill-path", "the fast path exits on a live positively-empty group; forcing it would test the mock, not the path");
 		const marker = `empty-${crypto.randomUUID()}`;
 		const leader = track(
 			spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], {
@@ -1915,6 +2024,9 @@ describe("#299 review A2: group-empty grace window", () => {
 describe("#299 Option B boot group reap (recoverProduction)", () => {
 	it("T3: boot scan group-kills an env-scrubbed grandchild", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH: the boot reap's group target reaches the scrubbed grandchild only
+		// because the live scan reports the group non-empty.
+		declareLiveScan("kill-path", "the boot reap's group target needs a live non-empty group scan to reach the scrubbed grandchild");
 		await withGrandchildWrapper(async (pidFile, script) => {
 			const marker = `boot-scrub-${crypto.randomUUID()}`;
 			// A live, DETACHED wrapper (group leader) + a marker-STRIPPED grandchild in
@@ -1967,6 +2079,9 @@ describe("#299 Option B boot group reap (recoverProduction)", () => {
 describe("#299 Option A item 4: reapPids early exit (no full-grace stall)", () => {
 	it("returns as soon as instant-dying targets are dead, well under the grace window", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH: the early exit IS the subject — poison the poll and this elapsed
+		// bound reddens (measured as M2/M3 in the #244 dispatch).
+		declareLiveScan("kill-path", "the early exit is the subject: the elapsed bound reddens if the live group poll cannot exit early");
 		const a = track(spawnSleeper());
 		const b = track(spawnSleeper());
 		const pidA = await waitForSpawn(a);
@@ -2032,6 +2147,27 @@ describe("active-child registration seam is test-only (#322)", () => {
 	});
 });
 
+describe("escalation drain seam is test-only (#244)", () => {
+	it("throws instead of joining the escalation queue outside the test environment", async () => {
+		// Mirror the two seams above: simulate production by clearing both vitest
+		// markers, then the drain must refuse. Without this gate a production import
+		// could await a queue nothing ever completes — a kill turned into a join. The
+		// seam is async, so the refusal arrives as a rejection.
+		const nodeEnv = process.env.NODE_ENV;
+		const vitestEnv = process.env.VITEST;
+		delete process.env.NODE_ENV;
+		delete process.env.VITEST;
+		try {
+			await expect(__awaitEscalationsForTest()).rejects.toThrow(/test-only/);
+		} finally {
+			if (nodeEnv === undefined) delete process.env.NODE_ENV;
+			else process.env.NODE_ENV = nodeEnv;
+			if (vitestEnv === undefined) delete process.env.VITEST;
+			else process.env.VITEST = vitestEnv;
+		}
+	});
+});
+
 describe("abort/timeout escalation force-kill (issue #303)", () => {
 	afterEach(() => {
 		__setEscalationTimingForTest(); // restore production timing
@@ -2043,6 +2179,15 @@ describe("abort/timeout escalation force-kill (issue #303)", () => {
 		// (readiness-gated below) before the timer fires; grace/poll are short.
 		__setEscalationTimingForTest({ graceMs: 100, pollMs: 10 });
 		const spy = spyOnChildKill();
+		// #244: FORCE the escalation's group-empty observation through the mock instead
+		// of letting it poll the real `/proc`. `withIgnoreTermWrapper` is ONE process
+		// with no grandchild, so this test asserts nothing about a real group — the
+		// group read only gates `verifyDeath` (`childExited && groupHasMembers`), and an
+		// EMPTY listing makes it answer `false` for ANY pgid without reading a stat.
+		// Installed BEFORE the spawn (the pid is not known until `launchForeground` has
+		// spawned) so there is no window in which the un-awaited escalation can read the
+		// kernel: an empty array is pid-agnostic, so nothing has to be pinned.
+		fsMockControl.dirEntries = [];
 		await withIgnoreTermWrapper(async (readyFile) => {
 			const marker = `timeout-ignore-${crypto.randomUUID()}`;
 			const promise = launchForeground(marker, 2500);
@@ -2064,6 +2209,14 @@ describe("abort/timeout escalation force-kill (issue #303)", () => {
 	}, 20000);
 
 	it("abort path: SIGKILLs a child that ignores SIGTERM", async () => {
+		// #244: FORCED, same as the timeout path above and for the same reason —
+		// `withIgnoreTermWrapper` spawns no grandchild, so there is no marker tree for the
+		// settle sweep to find and no real group to assert anything about. The live reads
+		// this test used to declare were the escalation's own Phase B drain + Phase C
+		// `verifyDeath` samples after its SIGKILL, which is an incidental dependency, not
+		// the subject (the subject is "was a SIGKILL sent at the short grace?").
+		// Installed before the spawn, so the un-awaited escalation can never read live.
+		fsMockControl.dirEntries = [];
 		__setEscalationTimingForTest({ graceMs: 100, pollMs: 10 });
 		const spy = spyOnChildKill();
 		await withIgnoreTermWrapper(async (readyFile) => {
@@ -2088,6 +2241,8 @@ describe("abort/timeout escalation force-kill (issue #303)", () => {
 
 	it("#299 Option A timeout: sweeps a marker-carrying grandchild before the run settles", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH: the marker sweep and the escalation poll the real group scan.
+		declareLiveScan("kill-path", "the timeout sweep polls the real group scan for the marker grandchild");
 		__setEscalationTimingForTest({ graceMs: 1000, pollMs: 10 });
 		await withGrandchildWrapper(async (pidFile) => {
 			const marker = `timeout-grandchild-${crypto.randomUUID()}`;
@@ -2109,6 +2264,8 @@ describe("abort/timeout escalation force-kill (issue #303)", () => {
 
 	it("#299 Option A abort: sweeps a marker-carrying grandchild before the run settles", async () => {
 		if (!isProcAvailable()) return;
+		// KILL PATH: same live group poll on the abort path.
+		declareLiveScan("kill-path", "the abort sweep polls the real group scan for the marker grandchild");
 		__setEscalationTimingForTest({ graceMs: 1000, pollMs: 10 });
 		await withGrandchildWrapper(async (pidFile) => {
 			const marker = `abort-grandchild-${crypto.randomUUID()}`;
@@ -2136,9 +2293,25 @@ describe("abort/timeout escalation force-kill (issue #303)", () => {
 		await withSleepWrapper(async () => {
 			const started = Date.now();
 			const marker = `timeout-coop-${crypto.randomUUID()}`;
+			// #244: force the group-empty observation through the mock instead of waiting
+			// for a live `/proc` scan to complete. An EMPTY listing is the right route for
+			// THIS test: its child is spawned inside `launchForeground` (the pid is not
+			// known before the escalation starts, so it cannot be pinned), and the test
+			// asserts nothing about the marker sweep — only that the poll exits early and
+			// sends no SIGKILL. `groupHasMembers` answers `false` from the empty listing
+			// without reading any pid's stat, so a live scan can no longer stall the poll
+			// to the 3s grace and redden the bound below.
+			fsMockControl.dirEntries = [];
 			const promise = launchForeground(marker, 50);
 			const result = await promise;
+			// #244: the run settling does NOT settle its 50 ms timeout escalation. Wait for
+			// it here — still under the forced empty listing — so the elapsed sample below
+			// covers the whole escalation (poll exit + Phase A/B/C), not just the run, and so
+			// the NO-SIGKILL assertion is made against a SETTLED escalation rather than a
+			// snapshot that a later SIGKILL could contradict.
+			await __awaitEscalationsForTest();
 			const elapsed = Date.now() - started;
+			console.log(`#244 cooperative-timeout elapsedMs=${elapsed} (with the settled escalation)`);
 			const pid = spy.calls.find((c) => c.signal === "SIGTERM")?.pid;
 
 			expect(spy.calls.some((c) => c.signal === "SIGKILL")).toBe(false);
@@ -2167,6 +2340,7 @@ describe("abort/timeout escalation force-kill (issue #303)", () => {
 describe("issue #546 — the record-flip marker verdict", () => {
 	const env = createTempEnv("brl-recovery-546");
 	const FLIP = { status: "failed" as const, error: "spawn preflight failure", at: "2026-11-21T00:00:02.000Z" };
+
 	let id = "";
 
 	beforeEach(() => {

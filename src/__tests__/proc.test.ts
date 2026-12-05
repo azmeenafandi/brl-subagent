@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { fsMockControl, resetFsMock, errno } from "./fixtures/fs-mock";
+import { fsMockControl, resetFsMock, errno, createLiveScanGuard, declareLiveScan, liveScanViolation } from "./fixtures/fs-mock";
 
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
@@ -42,7 +42,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	// The TEST RULE, enforced (fixtures/fs-mock). This suite forces every
+	// `/proc/<pid>/stat` it reads, so it declares nothing — an undeclared REAL
+	// read here is a defect, not an exemption. The guard captures now and throws
+	// last, so the capability reset cannot be skipped by a violation.
+	const liveScanGuard = createLiveScanGuard("proc.test.ts");
 	__setProcAvailableForTest(undefined);
+	liveScanGuard.throwIfViolation();
 });
 
 describe("groupHasMembers tri-state (#299 fix A.2)", () => {
@@ -260,5 +266,73 @@ describe("pidGone (#299 A.1 reaped-pid classification, #644 vanished codes)", ()
 		__setProcAvailableForTest(false);
 		expect(pidGone(LIVE)).toBe(false);
 		expect(pidGone(DEAD)).toBe(true);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// The violation MESSAGE (review-652 finding 5).
+//
+// `liveScanViolation` names at most three paths, then `and N more (M total)`, so
+// a full-machine sweep does not produce an unreadable line. Nothing used to pin
+// that: a dropped cap or a dropped count would still pass (commit 2553bc6 claimed
+// "see the message test" and there was none), so the renderer is driven directly
+// here with synthetic paths — no real `/proc` read is involved.
+// ---------------------------------------------------------------------------
+
+describe("liveScanViolation message (review-652 finding 5)", () => {
+	it("names three paths, then `and 2 more (5 total)`, keeping the scope and the rule", () => {
+		// No declaration: a declared test is exactly what returns `undefined`. The
+		// five paths are pushed straight into the log and never reach the real
+		// module, so the log is cleared again before the suite's guard reads it.
+		fsMockControl.liveReadPaths.push(
+			"/proc/11/stat",
+			"/proc/12/stat",
+			"/proc/13/stat",
+			"/proc/14/stat",
+			"/proc/15/stat",
+		);
+
+		const message = liveScanViolation("proc.test.ts") ?? "";
+		// Drop the synthetic entries NOW, not after the assertions: this test read
+		// nothing live, and a failing assertion below must not leave five fake paths in
+		// the log for the suite's `afterEach` guard to trip on — that produced a SECOND
+		// "leftover" failure alongside the real one, which reads as two defects.
+		resetFsMock();
+
+		// The total count, across all five paths.
+		expect(message).toContain("(5 total)");
+		// At most three paths are named, and the overflow is summarised as `and 2 more`.
+		expect(message).toContain("/proc/11/stat, /proc/12/stat, /proc/13/stat and 2 more");
+		expect(message).not.toContain("/proc/14/stat");
+		expect(message.match(/\/proc\/\d+\/stat/g)).toHaveLength(3);
+		// The scope and the rule's location survive, so the reader can find the rule.
+		expect(message).toContain("in proc.test.ts:");
+		expect(message).toContain("rule: the TEST RULE at the top of src/__tests__/fixtures/fs-mock.ts");
+	});
+});
+
+// ---------------------------------------------------------------------------
+// The DECLARATION rules (#244).
+//
+// A helper that declares on its caller's behalf (`expectEmptyGroup`,
+// `withMembershipCase`) is legitimately called twice by one test; that is ONE
+// exemption, not a conflict. Two DIFFERENT declarations in one test stay a
+// defect — one test, one site, one reason — and the message names both.
+// ---------------------------------------------------------------------------
+
+describe("declareLiveScan declaration rules (#244)", () => {
+	it("absorbs a repeat of the same kind and reason, and still refuses a conflicting one", () => {
+		const reason = "the live same-pgid member IS the fixture: a forced scan would make PARTIAL-vs-EMPTY a tautology";
+		try {
+			declareLiveScan("kill-path", reason);
+			expect(() => declareLiveScan("kill-path", reason)).not.toThrow();
+			expect(() => declareLiveScan("reader-probe", reason)).toThrow(/conflicting declarations/);
+			expect(() => declareLiveScan("kill-path", "another reason")).toThrow(/then kill-path "another reason"/);
+		} finally {
+			// In a `finally`, same reason as the message test above: the declaration
+			// belongs to THIS test, and one left behind would exempt the next test's
+			// live reads from the suite's guard.
+			resetFsMock();
+		}
 	});
 });

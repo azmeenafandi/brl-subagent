@@ -51,8 +51,10 @@
  *
  * #299 RE-REVIEW FIX A.1 closes one more major on `0fa2fc2`:
  *   - A reaped pid must classify as GONE in `pidGone` (positive `kill(pid,0)`
- *     sample + `/proc/<pid>/stat` ENOENT — see src/proc.ts), so our own reaped
- *     leader is not mistaken for a live FOREIGN pid and refused its group kill.
+ *     sample + `/proc/<pid>/stat` ENOENT **or** ESRCH — see src/proc.ts), so our
+ *     own reaped leader is not mistaken for a live FOREIGN pid and refused its
+ *     group kill. Both vanished codes are absence-of-process evidence; any other
+ *     read failure stays ambiguous.
  *   - Honest reporting: a REFUSED final group SIGKILL over a group that still
  *     has live members is counted as a survivor (`refusedForceKillGroup`), so a
  *     guard decision can never yield a clean `survivors=[]` over a live group we

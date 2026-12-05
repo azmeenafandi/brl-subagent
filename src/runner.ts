@@ -164,6 +164,59 @@ export function __registerActiveChildForTest(proc: ChildProcess, marker?: string
 }
 
 /**
+ * #244: the escalations this module started and nobody awaited. The abort handler
+ * and the timeout handler both `trackEscalation(...)` their `escalateKill(...)`
+ * — `launchForeground` settles on the child's `close`, which the escalation does
+ * NOT gate, so "the run returned" does not imply "the escalation finished". A
+ * test that resets its `/proc` fixtures on return would then be reading the
+ * kernel mid-escalation; `__awaitEscalationsForTest` is how it waits instead.
+ *
+ * Inert in production (an entry per escalation that removes itself on settle),
+ * and the AWAIT is gated, so no production caller can wait here.
+ */
+const inFlightEscalations = new Set<Promise<unknown>>();
+
+/**
+ * Register an escalation for test draining. Settles the entry on BOTH outcomes
+ * via `then` (not `.finally`, whose chained promise would carry a rejection
+ * nobody handles): `escalateKill` is documented as never rejecting over a target
+ * that vanished, but a throwing `sleep` still must not leave a stale entry that
+ * would hang `__awaitEscalationsForTest` forever.
+ */
+function trackEscalation(escalation: Promise<unknown>): void {
+	inFlightEscalations.add(escalation);
+	const settle = () => {
+		inFlightEscalations.delete(escalation);
+	};
+	void escalation.then(settle, settle);
+}
+
+/**
+ * #244: TEST-ONLY drain of the in-flight abort/timeout escalations. Throws
+ * outside the test environment (same runtime gate as
+ * `__setEscalationTimingForTest`): production has no caller that should wait on
+ * a queue it never observes, and a stray import must not turn a kill into a
+ * join.
+ *
+ * Loops: `await`ing the CURRENT set can settle an escalation that spun off no
+ * new one, but a settled promise is removed by its own `then` BEFORE the await
+ * resumes only if it settled first — re-checking `size` after every await is
+ * what makes "empty" mean empty rather than "empty at the last sample". Never
+ * rejects on a failed escalation (`allSettled`): a test drains, it does not
+ * assert a kill's success.
+ */
+export async function __awaitEscalationsForTest(): Promise<void> {
+	if (!isTestEnvironment()) {
+		throw new Error(
+			"__awaitEscalationsForTest() is test-only and cannot run in production.",
+		);
+	}
+	while (inFlightEscalations.size > 0) {
+		await Promise.allSettled([...inFlightEscalations]);
+	}
+}
+
+/**
  * Escalation target for one spawned child. `verifyDeath` defaults to the
  * REAL-exit check (`childExited`) AND — on a group target — group emptiness, and
  * may be overridden per site. The abort and timeout paths must use the real
@@ -794,11 +847,15 @@ function attachAbortHandler(
 		// a SIGTERM-ignoring child dead and skipped the force-kill. The same
 		// poll/early-exit wait `reapActiveChildren` uses means a cooperative child
 		// completes in ms while a stubborn one gets SIGKILL at the grace boundary.
-		void escalateKill([childTarget(proc)], {
-			graceMs: escalationTiming.graceMs,
-			pollMs: escalationTiming.pollMs,
-			sleep: realSleep,
-		});
+		// #244: tracked (not bare `void`), so a test can drain the escalation
+		// before its `/proc` fixtures go away.
+		trackEscalation(
+			escalateKill([childTarget(proc)], {
+				graceMs: escalationTiming.graceMs,
+				pollMs: escalationTiming.pollMs,
+				sleep: realSleep,
+			}),
+		);
 	};
 	if (signal.aborted) killProc();
 	else signal.addEventListener("abort", killProc, { once: true });
@@ -1531,11 +1588,14 @@ ${msgBlock}`;
 						// Same REAL-exit check as the abort path (issue #303 — see there):
 						// `child.killed` flips on signal-sent, not process-death, so it would
 						// skip the SIGKILL for a SIGTERM-ignoring child.
-						void escalateKill([childTarget(proc)], {
-							graceMs: escalationTiming.graceMs,
-							pollMs: escalationTiming.pollMs,
-							sleep: realSleep,
-						});
+						// #244: tracked, same as the abort handler above.
+						trackEscalation(
+							escalateKill([childTarget(proc)], {
+								graceMs: escalationTiming.graceMs,
+								pollMs: escalationTiming.pollMs,
+								sleep: realSleep,
+							}),
+						);
 					}, timeout);
 					proc.on("close", () => clearTimeout(timer));
 				}
