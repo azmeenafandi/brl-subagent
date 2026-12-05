@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: bc37333 (2026-12-05)
-In flight: PR #652 (row 244 residual) — focused review running; friction row 249 logged for the `#546` ambient read
-Next action: #652 (open) land the review verdict, then merge-guard and merge
+In flight: PR #652 (row 244 residual) — re-review r3 approved-with-nits; friction row 250 logs the `#546` ambient read
+Next action: #652 (open) fix r3's three minor findings, re-review, merge-guard
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
