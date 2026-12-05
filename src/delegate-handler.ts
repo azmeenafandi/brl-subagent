@@ -972,7 +972,7 @@ interface ForegroundPrepared {
  *
  * `force` degrades a capability error to a warning (B2's override) — the flag
  * is read off `params` here because it is a CALL-level decision, not a resolved
- * value; `cwd`/`noJev` likewise reach H1 straight from the dispatch.
+ * value; `cwd` likewise reaches H1 straight from the dispatch.
  */
 function prepareForeground(
 	params: DelegateTaskParams,
@@ -1078,7 +1078,6 @@ function prepareForeground(
 		outputFile: resolvedOutputFile,
 		force: params.force,
 		cwd: resolvedCwd,
-		noJev: params.noJev,
 	});
 	if (validation.warnings.length > 0) {
 		log.warn("Pre-task validation warnings", { warnings: validation.warnings });

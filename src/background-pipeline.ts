@@ -170,7 +170,7 @@ interface BackgroundPipeline {
 	spawnBackgroundRun: (
 		pi: ExtensionAPI,
 		ctx: ExtensionContext,
-		params: (DelegateTaskParams & { noJev?: string }) | ReturnType<typeof resolveRetryParams>,
+		params: DelegateTaskParams | ReturnType<typeof resolveRetryParams>,
 		singleTask: string,
 		retrySourceRun?: SubagentRun,
 		attemptContext?: string,
@@ -334,7 +334,6 @@ export function createBackgroundPipeline(
 					outputFile: merged.outputFile,
 					force: params.force as boolean | undefined,
 					cwd: targets.cwd,
-					noJev: params.noJev,
 				},
 			});
 			if (preTask.error) return preTask.error;
@@ -833,7 +832,7 @@ export function createBackgroundPipeline(
 		 *    the two shapes disagree on, and claiming the recorded value was
 		 *    schema-validated would be a lie: records are read back from disk.
 		 */
-		params: (DelegateTaskParams & { noJev?: string }) | ReturnType<typeof resolveRetryParams>,
+		params: DelegateTaskParams | ReturnType<typeof resolveRetryParams>,
 		singleTask: string,
 		// Option B U1: the spawn entry a retryRunId resolved to, so a retried
 		// background run inherits dispatchId/resumeOf/attempt (record identity,
@@ -939,7 +938,6 @@ export function createBackgroundPipeline(
 					outputFile: bgResolvedOutputFile,
 					force: params.force,
 					cwd: targets.cwd,
-					noJev: params.noJev,
 				},
 			});
 			if (bgPreTask.error) return bgPreTask.error;

@@ -19,15 +19,11 @@
  *
  * BOUNDARY, stated once so CRLF/BOM/blank-separator cases have one answer:
  * the block starts at the first non-blank line and consumes consecutive lines
- * matching `^(dispatch|brief|jev):`, ending at the first line that does not
+ * matching `^(dispatch|brief):`, ending at the first line that does not
  * match (a blank line ends it too). The task is `\r?\n`-split and a leading BOM
  * is stripped before the first line is read. A title (`# Task`) before the block
  * ends it — that is a refusal, not a tolerance, because a silent tolerance would
  * let a quoted example at the top of a task become the declaration.
- *
- * The Jev line may still appear ANYWHERE (src/dispatch-line.ts scans every line
- * and takes the first valid one), which is why `jev:` is a block-continuation
- * line here but does not have to be inside the block.
  */
 
 /** The four dispatch kinds. `impl` is the gated class: it needs a brief. */
@@ -59,7 +55,7 @@ export const BRIEF_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const BRIEF_ESCAPE_TOKEN = "none";
 
 /** A line that belongs to the leading block. Anchored: an indented copy does not. */
-const BLOCK_LINE_RE = /^(dispatch|brief|jev):/;
+const BLOCK_LINE_RE = /^(dispatch|brief):/;
 
 const DISPATCH_PREFIX = "dispatch:";
 const BRIEF_PREFIX = "brief:";
@@ -167,7 +163,7 @@ export function parseDispatchHeader(task: string): DispatchHeaderVerdict {
 		return refuse(
 			strayDeclaration
 				? "missing dispatch header: the block must be the first content — the task's first non-blank line " +
-						"is not one of `dispatch:`/`brief:`/`jev:`, so a later declaration is outside the block. " +
+						"is not one of `dispatch:`/`brief:`, so a later declaration is outside the block. " +
 						"Move the block to the top of the task."
 				: "missing dispatch header: the task's first non-blank line must declare the kind.",
 		);

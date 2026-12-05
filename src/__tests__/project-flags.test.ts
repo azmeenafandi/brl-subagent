@@ -1,16 +1,8 @@
 /**
  * Issue #415 — the umbrella project-local `processChecks` flag.
  *
- * #412 shipped TWO process mechanisms: the opt-in Jev-line gate and rule 2's
- * durable-shape auto-switch. The first was opt-in; the second was global, so
- * any user dispatching `high`/`xhigh` + `background:false` + an explicit
- * timeout had their instruction overridden (the switch drops the timeout and
- * applies the 30-minute background default). An explicit foreground timeout is
- * usually a budget cap, so that could triple time and cost against a user's
- * explicit parameter.
- *
- * #415 replaces both per-rule fields with ONE umbrella flag, read in exactly
- * one place:
+ * #415 scopes project-local process mechanisms behind ONE umbrella flag, read
+ * in exactly one place:
  *
  *     { "brl-subagent": { "processChecks": true } }
  *
@@ -112,10 +104,10 @@ describe("readProcessChecks — fail-open", () => {
 		expect(validatePreTask({ task: "Implement the thing.", cwd: OPTED_OUT }).valid).toBe(true);
 	});
 
-	it("validatePreTask enforces the line only when the flag is ON", () => {
+	it("validatePreTask enforces the dispatch header only when the flag is ON", () => {
 		const result = validatePreTask({ task: "Implement the thing.", cwd: OPTED_IN });
 		expect(result.valid).toBe(false);
-		expect(result.errors.join(" ")).toMatch(/missing Jev dispatch line/);
+		expect(result.errors.join(" ")).toMatch(/missing dispatch header/);
 	});
 });
 

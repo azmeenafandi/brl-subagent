@@ -477,7 +477,7 @@ describe("an unknown top-level thinkingLevel launches nothing (issue #443)", () 
 
 			expect(result.isError).toBe(true);
 			expect(result.content[0].text).toContain('Invalid thinkingLevel "bogus"');
-			expect(result.content[0].text).not.toContain("missing Jev dispatch line");
+			expect(result.content[0].text).not.toContain("missing dispatch header");
 			expect(foregroundLaunches()).toEqual([]);
 			expect(h.spawnBackgroundSession).not.toHaveBeenCalled();
 			expect(notices()).toEqual([]);

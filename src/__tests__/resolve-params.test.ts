@@ -271,7 +271,7 @@ describe("T10 — adding a valid dispatch header does not change the selected pr
 	 * re-routing every dispatch the moment the header became mandatory.
 	 */
 	const BODY = "write tests for the dispatch header";
-	const HEADERED = `dispatch: review\njev: medium (0.58) · C2 · worktree y\n\n${BODY}`;
+	const HEADERED = `dispatch: review\n\n${BODY}`;
 
 	function routingState(): SessionState {
 		return makeState({
