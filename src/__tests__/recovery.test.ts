@@ -2276,9 +2276,9 @@ describe("issue #546 — the record-flip marker verdict", () => {
 	// rather than per test. The kind is `kill-path`, not `reader-probe`: the read comes
 	// from a BOOT SCAN, which classifies ownership and can reap, so no value-only probe
 	// describes it. FLAGGED, not fixed: the leak itself is a test-isolation defect
-	// outside this unit's scope (friction log).
+	// outside this unit's scope (friction log row 250, `test-isolation`).
 	beforeEach(() => {
-		declareLiveScan("kill-path", "ambient: a #546 boot scan samples an owner record left by an earlier describe — FLAGGED, friction row 249");
+		declareLiveScan("kill-path", "ambient: a #546 boot scan runs a full-machine groupHasMembers sweep (~250 live /proc/<pid>/stat reads, ~5 KB per failure line, and WHICH test it reds moves between runs) on an owner record left by an earlier describe — FLAGGED, friction row 250 (test-isolation)");
 	});
 	let id = "";
 
