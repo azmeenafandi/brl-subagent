@@ -4979,10 +4979,14 @@ describe("issue #648 — the background settle appends the run's spend", () => {
 				turn("anthropic", "claude-sonnet-4-5", 0.02),
 				turn("openai", "gpt-5", 0.03),
 			];
-			// …and a LATER step of the same handler throws (a read-only transcript
-			// file makes `appendFileSync` fail EACCES), which is exactly the chain
-			// that drives the catch-all into a second terminal call.
-			chmodSync(transcriptFile, 0o400);
+			// …and a LATER step of the same handler throws, which is exactly the chain
+			// that drives the catch-all into a second terminal call. The reviewer's
+			// trigger was an EACCES on a read-only transcript; a DIRECTORY where the
+			// transcript file belongs is the same failure (`completeTranscript` →
+			// `appendFileSync` → EISDIR) and does not depend on being non-root.
+			// `completeTranscript` only guards on `existsSync`.
+			rmSync(transcriptFile, { force: true });
+			mkdirSync(transcriptFile);
 			fail(new Error("the prompt died"));
 			await vi.advanceTimersByTimeAsync(0);
 
@@ -4998,7 +5002,6 @@ describe("issue #648 — the background settle appends the run's spend", () => {
 			]);
 			expect(records.reduce((sum, record) => sum + record.usage.cost.total, 0)).toBeCloseTo(0.05);
 		} finally {
-			if (existsSync(transcriptFile)) chmodSync(transcriptFile, 0o600);
 			vi.useRealTimers();
 		}
 	});
