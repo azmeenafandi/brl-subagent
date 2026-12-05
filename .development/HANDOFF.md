@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 618edac (2026-12-05)
-In flight: nothing
+In flight: nothing — conductor duties handed to the tab-2 session: friction row 244 (test-flake-diagnosis) recon → grill → fix plan
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
