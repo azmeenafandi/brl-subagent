@@ -37,8 +37,9 @@ _Generated from each `.development/decisions/NNNN-*.md` record by `npm run docs:
 | 0027 | [One runtime context per extension invocation, plus injected capabilities, as the seam that lets `index.ts` give up its sections](./0027-runtime-context-for-index-extraction.md) | Accepted | 2026-11-08 |
 | 0028 | [The test budget is a per-PR flow rule, not a stock ratio ceiling](./0028-test-budget-flow-rule.md) | Accepted | 2026-11-13 |
 | 0029 | [A background delegation can carry a required guard](./0029-background-guard.md) | Accepted | 2026-11-29 |
+| 0030 | [Remove Jev from the development process](./0030-remove-jev-from-dev-process.md) | Accepted | 2026-12-06 |
 
-**29 decisions** — every one is listed because a record without a heading/Status/Date fails CI.
+**30 decisions** — every one is listed because a record without a heading/Status/Date fails CI.
 
 <!-- END GENERATED: adr-index -->
 

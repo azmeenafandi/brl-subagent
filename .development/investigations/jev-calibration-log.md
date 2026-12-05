@@ -1,5 +1,8 @@
 # Jev calibration log — continuous outcome tracking
 
+> **Archived:** Jev was removed from the dev process in #655 (ADR 0030).
+> This file records dispatches from 2026-10 to 2026-12 and is read by nothing.
+
 **Purpose.** Pair every dispatch's `jev:` prediction with its observed outcome, so blanket
 overrides (e.g. a "C1 ⇒ high" convention) are kept, deleted, or justified on **evidence** instead
 of intuition. Format + definitions: `.pi/skills/worktree/references/jev-advisory.md` §Outcome

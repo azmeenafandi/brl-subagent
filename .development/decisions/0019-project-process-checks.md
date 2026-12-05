@@ -7,6 +7,9 @@
   Accepted for the Jev-line check, its transitions, and the provenance rule.
 - **Addendum:** 2026-11-03 — the engineering-bar injection (issue #421) extends this umbrella; see the
   addendum at the end.
+- **Amended by:** ADR 0030 — the Jev dispatch-line check is removed from `processChecks` (#655); the
+  umbrella flag stands for the durable-shape auto-switch, engineering-bar injection, and the
+  dispatch-header / signed-brief gate.
 
 ## Context
 

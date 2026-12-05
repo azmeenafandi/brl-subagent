@@ -147,8 +147,8 @@ exception is USED (Δ above the allowance) the run proceeds, prints one line
 one-line HTML comment ABOVE the table header, so the table stays contiguous (`--out` writes it
 there, never between rows: a line that is not a row ends a markdown table). `--reason` is
 mandatory and non-empty (either flag alone is a usage refusal, exit 2, before any log is read),
-because an exception is acknowledged and named, never silent — the shape of
-`.pi/jev-dispatch-exceptions.txt` plus `jev-check --exceptions`. SCOPE: the under-count branch
+because an exception is acknowledged and named, never silent — the shape of a recorded exception
+list whose reason travels with the artifact. SCOPE: the under-count branch
 only. A negative Δ is a counted dispatch that produced no spawn, which no reason can excuse, and
 a Δ above allowance + exception still fails, naming all of the numbers. `--reconcile-exception 0`
 is a no-op: it prints and appends exactly what a run without the flag does.

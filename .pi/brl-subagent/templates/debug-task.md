@@ -6,8 +6,6 @@ preset: dev-agent
 thinkingLevel: medium
 ---
 
-${jev}
-
 # Debug Task
 
 ## The contract (fixed — never varies)

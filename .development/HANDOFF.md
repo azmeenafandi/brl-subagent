@@ -11,8 +11,7 @@ Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §In
 Cycle: jev-removal open 2026-12-05T22:29:40Z
 
 ## Invariants
-- (f) reads the provenance ledger; the recheck line is *resolved*, never typed
-- `.pi/jev-lines.log` is gitignored — never copy it into the repo
+- private paths (owner channel, local `.pi/` state) are gitignored — never copy them into the repo; `check-repo.sh` guards leaks
 - code changes go through a worktree; merge commits, never squash
 - bank every dispatch to `.pi/bank/<cycle>/<label>.md`; push the handoff commit in the same turn
 - a count lives in a page, never in this index — the suite total is the claim that ages
