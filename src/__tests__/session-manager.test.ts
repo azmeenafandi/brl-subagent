@@ -4913,4 +4913,67 @@ describe("issue #648 — the background settle appends the run's spend", () => {
 			delete (mocks.session as unknown as Record<string, unknown>).sessionManager;
 		}
 	});
+
+	/**
+	 * Issue #648 review r2 (MAJOR): the amendment latch is CONSUMED by the write
+	 * that used it.
+	 *
+	 * The reproduction is the reviewer's: deadline snapshot → the settle amends it
+	 * → a LATER step of the same settle handler throws (here `completeTranscript`
+	 * hits EACCES on a read-only transcript file) → the catch-all
+	 * `markTerminalBestEffort` calls the terminal choke point a second time. With
+	 * the snapshot still set, that second call amends AGAIN and appends the same
+	 * money: the run's spend is counted twice in the footer. Before #648 the same
+	 * defect duplicated only a record; now it duplicates money.
+	 */
+	it("a SECOND terminal call after the amendment writes nothing: the run's spend lands once (#648 r2 latch)", async () => {
+		vi.useFakeTimers();
+		let settle!: () => void;
+		let fail!: (err: Error) => void;
+		const prompt = new Promise<void>((resolve, reject) => {
+			settle = resolve;
+			fail = reject;
+		});
+		void settle;
+		mocks.session.prompt.mockReturnValue(prompt);
+		mocks.session.messages = [turn("anthropic", "claude-sonnet-4-5", 0.01)];
+		const agent = await spawnBackgroundSession(fakePi as never, fakeCtx as never, {
+			task: "deadline, amendment, then a second terminal call",
+			timeout: 5000,
+		});
+		const transcriptFile = transcriptGetTranscriptPath(agent.id);
+		try {
+			// 1. The deadline snapshot: a classification record, and NOT a measurement.
+			await vi.advanceTimersByTimeAsync(5001);
+			expect(terminalRunEntries()).toHaveLength(1);
+			expect(fakePi.appendUsage).not.toHaveBeenCalled();
+
+			// 2. The late settle amends the snapshot and appends the measured spend…
+			mocks.session.messages = [
+				turn("anthropic", "claude-sonnet-4-5", 0.02),
+				turn("openai", "gpt-5", 0.03),
+			];
+			// …and a LATER step of the same handler throws (a read-only transcript
+			// file makes `appendFileSync` fail EACCES), which is exactly the chain
+			// that drives the catch-all into a second terminal call.
+			chmodSync(transcriptFile, 0o400);
+			fail(new Error("the prompt died"));
+			await vi.advanceTimersByTimeAsync(0);
+
+			// TWO records — the snapshot and the ONE amendment — and one usage entry
+			// per model group. A third record means the latch was not consumed.
+			expect(terminalRunEntries()).toHaveLength(2);
+			const records = fakePi.appendUsage.mock.calls.map(
+				([record]) => record as { provider: string; model: string; usage: { cost: { total: number } } },
+			);
+			expect(records.map((record) => `${record.provider}/${record.model}`)).toEqual([
+				"anthropic/claude-sonnet-4-5",
+				"openai/gpt-5",
+			]);
+			expect(records.reduce((sum, record) => sum + record.usage.cost.total, 0)).toBeCloseTo(0.05);
+		} finally {
+			if (existsSync(transcriptFile)) chmodSync(transcriptFile, 0o600);
+			vi.useRealTimers();
+		}
+	});
 });

@@ -2109,6 +2109,8 @@ export async function spawnBackgroundSession(
    * deadline ever sets it (see the arm site). A settle→settle re-entry (the
    * catch-all after a throwing handler) therefore still writes nothing, which is
    * the single-terminal-entry contract the old `runFinalized` guard enforced.
+   * CONSUMED by the amendment (issue #648 review r2): one snapshot, one amendment,
+   * so a second terminal call cannot append the run's spend twice.
    */
   let snapshot: SubagentRun | undefined;
 
@@ -2238,7 +2240,8 @@ export async function spawnBackgroundSession(
     // second classification claim — mutant M7).
     if (entryWritten) {
       // No snapshot => this is a settle RE-ENTRY (the settle already wrote the
-      // record); nothing new to say. Only a deadline snapshot is amendable.
+      // record, and any deadline snapshot has already been amended); nothing new
+      // to say. Only an UNCONSUMED deadline snapshot is amendable.
       if (!snapshot) return undefined;
       const amended: SubagentRun = {
         ...snapshot,
@@ -2252,6 +2255,14 @@ export async function spawnBackgroundSession(
         fullOutput: finalOutput || undefined,
       };
       persistSettledRunRecord(pi, amended, terminalUsageGroups());
+      // Issue #648 review r2: the latch is CONSUMED by the write that used it.
+      // Leaving the snapshot set let a LATER terminal call (the catch-all after a
+      // settle-handler step threw — a read-only transcript, a throwing emit) amend
+      // the same snapshot a SECOND time. Before #648 that duplicated a record;
+      // with the run's spend riding on the write it duplicated MONEY — the footer
+      // over-counted that run by its whole cost. Cleared only AFTER the append
+      // resolved, so a throwing write still leaves the amendment retryable.
+      snapshot = undefined;
       log.info("Background run amended after a late settle", {
         agentId: id,
         status: amended.status,
