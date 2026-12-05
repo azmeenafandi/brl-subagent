@@ -2,7 +2,10 @@
 
 Issue: #646 · jev: low (0.41) · C2 · worktree n · conductor: worktree **y** (Rule 2 — dependency-bump
 worktrees are ALWAYS isolated: the `npm install` must not touch the running host's tree) · risk **C2**
-(classifier agrees, 0.73)
+(classifier agrees, 0.73). The ledger row for this unit is re-minted with `--worktree y`, so the
+artifact states the override (`stated:worktree`) instead of leaving it only in this prose (review F8).
+The review dispatch's own `recheck-647` row keeps the model's `n` — that dispatch really did run
+`gitMode: none` inside the existing worktree.
 Worktree: `../brl-subagent-wt-pi180` · branch `chore/pi-1.8.0-parity` (from `dev` @ `3ec848b`; own
 `npm install` inside the worktree, no symlink into the cockpit — isolation by construction, not by
 `worktree-prep --force-isolated`, whose symlink mode is what Rule 2 forbids for dependency work)
@@ -13,7 +16,7 @@ Review: focused C2 (`focused-review`) — or a conductor diff read if the diff i
 Pi **aliases** the SDK specifiers to its own module instances when it loads an extension:
 
 ```
-pi-coding-agent/dist/core/extensions/loader.js:65–73
+pi-coding-agent/dist/core/extensions/loader.js:66–73   (line 65 is the `_aliases = {` opening)
   "@earendil-works/pi-coding-agent" → piCodingAgentEntry
   "@earendil-works/pi-agent-core"   → piAgentCoreEntry
   "@earendil-works/pi-tui"          → piTuiEntry
@@ -52,14 +55,19 @@ This spec is that bump. The suite passing under 1.8.0 *before* the bump is what 
   test.ts:366` (T3 torn-tail): it reopens a file and calls `getEntries()`, never creating a session,
   so the changed default has nothing to act on. `usesDefaultSessionDir()` → 0 references.
   Signatures unchanged in 1.8.0 (`create(cwd, sessionDir?, options?)`, `open(path, sessionDir?,
-  cwdOverride?)`, `inMemory(cwd?, options?, entries?)`); the only `session-manager.d.ts` delta is
-  additive: `getCustomSessionDir(): string | undefined` + a private field. The "opening a session no
-  longer creates its session directory" fix is inert here — T3 opens a file in an existing dir.
+  cwdOverride?)`, `inMemory(cwd?, options?, entries?)`). The file's **type surface** is additive
+  (`getCustomSessionDir(): string | undefined` + a private `customSessionDir`); the one non-additive
+  hunk is a doc comment, and it records exactly the contract that changed — `@param sessionDir …
+  If omitted, derives from file's parent` → `… uses the default of the session's cwd
+  (~/.pi/agent/sessions/<encoded-cwd>/), wherever the file itself is`. The reachability argument is
+  what makes it inert: the "opening a session no longer creates its session directory" fix passes
+  through T3 untouched — T3 opens a file in an existing dir and never creates a session.
 - **OpenRouter chat-completions image API renamed `openrouter-images` → `openrouter-chat-images`**
   (`openrouter-images` now means `POST /images`). No fixture `models.json` carries an `"api"` key —
   `tool-canary.ts:252`, the `empty-tools-*442` fixtures and `sdk-contract.test.ts` name a provider
-  (`deepseek`) and take its default. `src/` never names an image API. Type level: one union member
-  moves (`KnownImageApi`), and our only `Api` use (`src/tui.ts`) is the open
+  (`deepseek`) and take its default. `src/` never names an image API. Type level: the `KnownImageApi`
+  union only **widens** (`+openrouter-chat-images`, `openrouter-images` retained) — nothing is
+  removed — and our only `Api` use (`src/tui.ts`) is the open
   `KnownApi | (string & {})` form, which absorbs it by construction.
 
 ### Public API surface: 0 removals reachable from our code
@@ -71,10 +79,17 @@ Union of every declaration in every `.d.ts` of each package, installed 1.7.0 tre
 | `pi-coding-agent` | 1357 → 1370 | **0** | 13 | none |
 | `pi-ai` | 809 → 816 | 1 (`isOpenAIReasoningDetail`, internal helper) | 8 | none |
 | `pi-tui` | 285 → 285 | 0 | 0 | none |
+| `pi-mcp` | 181 → 213 | 0 | 32 | none — `src/` imports `pi-mcp` **0** times, `Mcp*` **0** hits |
 | `pi-agent-core` | — | — | — | `dist/index.d.ts` **byte-identical** (md5 `f198f1ac…c8d98`) |
 | `pi-schema` | — | — | — | `dist/` **byte-identical** (0 changed files) |
 
-Changed d.ts files: `pi-coding-agent` 16, `pi-ai` 7, `pi-tui` 4. The interesting ones are all
+Absolute counts depend on the extraction regex; the DELTAS are the claim under test, and they were
+reproduced independently in review (0/13, 1/8, 0/0, pi-mcp 0/32, everything else 0/0).
+
+Changed d.ts files: `pi-coding-agent` 16, `pi-ai` 7, `pi-tui` 4, `pi-mcp` 6; `pi-agent-core`,
+`pi-schema`, `pi-codemode`, `pi-telemetry` 0. No `.d.ts` file was removed anywhere (`pi-coding-agent`
+409 → 410 files: `+core/mcp-config-schema.d.ts` only; the MCP type names still export from
+`index.d.ts`). The interesting ones are all
 additive or doc-only: `utils/shell.d.ts` (+`"env"`, +`SHELL_COMMAND_ENV_VAR`), `utils/wsl.d.ts`
 (`isWSL(env?)` → `isWSL(platform?, env?)` — not imported), `core/agent-session.d.ts` (no removed
 member), `core/extensions/types.d.ts` (no removed member), `core/keybindings.d.ts` + pi-tui
@@ -127,11 +142,17 @@ PROBE PASS — every value import resolves in 1.8.0   (exit 0)
 2. **Nothing else moves**: `peerDependencies` stay `"*"`, `typebox` stays exactly `1.3.27`, the
    `overrides` block (`nanoid`) is untouched, `pi.extensions` is untouched.
 3. `npm install` **inside the isolated worktree only** → `package-lock.json` refreshed. Measured
-   churn: 2 files, +57/−55 lines; 11 `integrity` lines. The `pi-*` family moves 1.7.0 → 1.8.0
-   (`pi-coding-agent`, `pi-agent-core`, `pi-ai`, `pi-tui`, and transitively `pi-mcp`, `pi-codemode`,
-   `pi-schema`, `pi-telemetry`); transitive `cross-spawn` 7.0.6 → **7.1.2** and `minimatch`
-   11.0.3 → **11.0.9** (both named in 1.8.0's Changed section as security bumps). **No packages added
-   or removed** — no `node_modules/<name>` key appears or disappears in the lock diff.
+   churn: 2 files, +57/−55 lines; 22 `integrity` lines change (+11/−11, one per rewritten package
+   block). **Eleven entries move version** and all eleven are named here: `pi-coding-agent`,
+   `pi-agent-core`, `pi-ai`, `pi-tui`, and transitively `pi-mcp`, `pi-codemode`, `pi-schema`,
+   `pi-telemetry` (1.7.0 → 1.8.0); `cross-spawn` 7.0.6 → **7.1.2** and `minimatch` 11.0.3 →
+   **11.0.9** (both named in 1.8.0's Changed section as security bumps); and
+   `@isaacs/nonrecursive-glob-match` 1.0.3 → **1.1.0** (transitive via minimatch — **missed by the
+   first version of this spec, added in review round 1, F1**). **No packages added or removed** —
+   the `packages` map is 206 keys on both sides, `node_modules/<name>` appears or disappears nowhere.
+   Also disclosed in review (F2): `minimatch` 11.0.9 narrows its `engines.node` from
+   `18 || 20 || >=22` to `20 || >=22`, dropping Node 18 — inert here (devDependency-only, transitive,
+   this repo declares no `engines` field, and the host runs Node 24).
 4. **No source changes.** If `tsc` or the suite fails in a way indicating a real 1.8.0 incompatibility
    in our code, STOP and report — do not patch source.
 
