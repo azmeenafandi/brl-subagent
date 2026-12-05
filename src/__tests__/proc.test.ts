@@ -23,7 +23,7 @@ vi.mock("node:fs", async (importOriginal) => {
 	return buildFsMock(actual);
 });
 
-import { groupHasMembers, __setProcAvailableForTest } from "../proc";
+import { groupHasMembers, pidGone, __setProcAvailableForTest } from "../proc";
 
 const PGID = 4321;
 const MEMBER = 5500;
@@ -84,6 +84,26 @@ describe("groupHasMembers tri-state (#299 fix A.2)", () => {
 	it("skips a member that vanished mid-scan (ENOENT) and keeps scanning", () => {
 		fsMockControl.dirEntries = [String(MEMBER), "self"];
 		fsMockControl.statErrors.set(`/proc/${MEMBER}/stat`, errno("ENOENT"));
+		expect(groupHasMembers(PGID)).toBe(false);
+	});
+
+	it("#644: skips a member REAPED between the listing and the read (ESRCH) and keeps scanning", () => {
+		const THREAD = 5600;
+		fsMockControl.dirEntries = [String(MEMBER), String(THREAD), "self"];
+		// The measured reaping answer: the record was opened and the task was released
+		// before the read, which the kernel reports as ESRCH (400/400 on a held fd).
+		// It is a COMPLETED observation of absence, so the scan continues and the real
+		// same-pgid member after it is still observed.
+		fsMockControl.statErrors.set(`/proc/${MEMBER}/stat`, errno("ESRCH"));
+		fsMockControl.statContents.set(`/proc/${THREAD}/stat`, statLine("S", PGID));
+		expect(groupHasMembers(PGID)).toBe(true);
+	});
+
+	it("#644: a lone ESRCH member read leaves the group positively empty (false)", () => {
+		fsMockControl.dirEntries = [String(MEMBER), "self"];
+		fsMockControl.statErrors.set(`/proc/${MEMBER}/stat`, errno("ESRCH"));
+		// The point of the fix: a reaped member makes the scan COMPLETE, not partial, so
+		// the group is provably empty — never `undefined`.
 		expect(groupHasMembers(PGID)).toBe(false);
 	});
 
@@ -203,5 +223,38 @@ describe("groupHasMembers tri-state (#299 fix A.2)", () => {
 	it("degrades to false (documented platform boundary) when /proc is unavailable", () => {
 		__setProcAvailableForTest(false);
 		expect(groupHasMembers(PGID)).toBe(false);
+	});
+});
+
+describe("pidGone (#299 A.1 reaped-pid classification, #644 vanished codes)", () => {
+	// The subject is the CURRENT process: `pidAlive` (kill -0) answers true, so every
+	// case below exercises the `/proc/<pid>/stat` half of `pidGone` — the half that
+	// separates a REAPED pid from a reused foreign one.
+	const LIVE = process.pid;
+	const statPath = `/proc/${LIVE}/stat`;
+
+	it("#644: an ESRCH stat read after a positive liveness sample is GONE (reaped)", () => {
+		fsMockControl.statErrors.set(statPath, errno("ESRCH"));
+		expect(pidGone(LIVE)).toBe(true);
+	});
+
+	it("an ENOENT stat read after a positive liveness sample is GONE (#299 A.1)", () => {
+		fsMockControl.statErrors.set(statPath, errno("ENOENT"));
+		expect(pidGone(LIVE)).toBe(true);
+	});
+
+	it("an EACCES stat read is conservatively NOT gone (ambiguous)", () => {
+		fsMockControl.statErrors.set(statPath, errno("EACCES"));
+		expect(pidGone(LIVE)).toBe(false);
+	});
+
+	it("a zombie (`Z`) record is GONE (kill -0 still reports it alive)", () => {
+		fsMockControl.statContents.set(statPath, statLine("Z", PGID));
+		expect(pidGone(LIVE)).toBe(true);
+	});
+
+	it("a parse anomaly is NOT absence-of-process evidence", () => {
+		fsMockControl.statContents.set(statPath, "garbage without a paren");
+		expect(pidGone(LIVE)).toBe(false);
 	});
 });

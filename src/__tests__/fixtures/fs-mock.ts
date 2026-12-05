@@ -19,6 +19,16 @@
  * never populates it is unaffected. Vitest isolates the module registry per test
  * file, so `fsMockControl` is a per-file singleton: each suite imports it to
  * drive and reset the mock it installed with `buildFsMock`.
+ *
+ * TEST RULE — a test may NOT assert that a LIVE `/proc` inspection COMPLETED
+ * (issue #644). A host under foreign churn answers a reaped pid's read with
+ * `ESRCH` as well as `ENOENT` (measured: 48 `ESRCH` in 10,291 scans), so "the
+ * scan found the group empty" is a claim about the whole machine, not about the
+ * fixture. Two honest shapes: STUB the reader (`deps.groupHasMembers`) so the
+ * test's subject is deterministic, or BOUND A RETRY until the scan completes
+ * (`expectEmptyGroup` in `recovery.test.ts`). Forcing the state THROUGH this
+ * mock (`dirEntries` / `statErrors` / `statContents`) is the intended
+ * alternative — that is why the mock exists.
  */
 
 import type * as fs from "node:fs";
