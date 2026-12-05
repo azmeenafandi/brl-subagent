@@ -21,6 +21,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { SessionState } from "../state";
 import { pruneSessionRuns } from "../history";
 import { setLogCwd } from "../logging";
@@ -93,6 +94,35 @@ function group(provider: string, model: string, total: number): SubagentUsageGro
 	return { provider, model, usage: hostUsage(total) };
 }
 
+/**
+ * The INSTALLED host's own cost breakdown — `getUsageCostBreakdown` from
+ * `dist/core/usage-totals.js`, the function the host footer's per-model panel and
+ * `getSessionStats` share (F10). Imported by file URL: the package's `exports`
+ * map publishes only its root, and the point of the parity pin is to compare
+ * against the SHIPPED implementation, not against a copy of its rules.
+ */
+async function hostCostBreakdown(
+	entries: Array<Record<string, unknown>>,
+): Promise<Array<{ key: string; cost: number }>> {
+	const hostFile = path.join(
+		fileURLToPath(new URL("../../", import.meta.url)),
+		"node_modules",
+		"@earendil-works",
+		"pi-coding-agent",
+		"dist",
+		"core",
+		"usage-totals.js",
+	);
+	const host = (await import(pathToFileURL(hostFile).href)) as {
+		getUsageCostBreakdown: (list: Array<Record<string, unknown>>) => Array<{ key: string; cost: number }>;
+	};
+	return host.getUsageCostBreakdown(entries);
+}
+
+function totalOf(breakdown: Array<{ cost: number }>): number {
+	return breakdown.reduce((sum, row) => sum + row.cost, 0);
+}
+
 /** A `pi` that records the two writes in order — the write-order witness. */
 function recordingPi(): {
 	pi: ExtensionAPI;
@@ -147,7 +177,7 @@ describe("issue #648 — the terminal write carries the run's spend", () => {
 		expect(records.map((record) => (record.usage as Usage).cost.total)).toEqual([0.01, 0.02]);
 	});
 
-	it("notes every entry with <label> (<run id, 8>) — the retry key, not a record pointer (Q8)", () => {
+	it("notes every entry with <label> (<run id, 8>) — a display pointer to the run, not a retry value (Q8)", () => {
 		const { pi, records } = recordingPi();
 		persistSettledRunRecord(pi, makeRun({ id: "0123456789abcdef", label: "scout" }), [group("p", "m", 0.5)]);
 		expect(records[0].note).toBe("scout (01234567)");
@@ -305,7 +335,6 @@ describe("issue #648 — usageGroupsFrom groups by provider + (responseModel ?? 
 			assistant("openai", "gpt-5", hostUsage(0.02)),
 			assistant("anthropic", "claude-sonnet-4-5", hostUsage(0.03)),
 			{ role: "user", content: "ignored" },
-			{ role: "toolResult", usage: hostUsage(9) },
 		]);
 		expect(groups.map((g) => `${g.provider}/${g.model}`)).toEqual([
 			"anthropic/claude-sonnet-4-5",
@@ -314,6 +343,28 @@ describe("issue #648 — usageGroupsFrom groups by provider + (responseModel ?? 
 		expect(groups[0].usage.cost.total).toBeCloseTo(0.04);
 		expect(groups[0].usage.input).toBe(20);
 		expect(groups[1].usage.cost.total).toBeCloseTo(0.02);
+	});
+
+	it("folds a toolResult's own usage into the last assistant message's group (#648 r2)", () => {
+		// The host's `getSessionStats` sums `toolResult.usage`; a run that ignored
+		// it could not equal what the child's own footer reported. A toolResult
+		// message names no model, so it joins the run's last assistant model — the
+		// same attribution the spec accepts for compaction.
+		const groups = usageGroupsFrom([
+			assistant("anthropic", "claude-sonnet-4-5", hostUsage(0.01)),
+			{ role: "user", content: "run this" },
+			{ role: "toolResult", toolName: "bash", usage: hostUsage(0.03) },
+		]);
+		expect(groups).toHaveLength(1);
+		expect(`${groups[0].provider}/${groups[0].model}`).toBe("anthropic/claude-sonnet-4-5");
+		expect(groups[0].usage.cost.total).toBeCloseTo(0.04);
+	});
+
+	it("folds a toolResult with no assistant message at all under `unknown` rather than dropping the money", () => {
+		const groups = usageGroupsFrom([{ role: "toolResult", toolName: "bash", usage: hostUsage(0.03) }]);
+		expect(groups).toHaveLength(1);
+		expect(`${groups[0].provider}/${groups[0].model}`).toBe("unknown/unknown");
+		expect(groups[0].usage.cost.total).toBeCloseTo(0.03);
 	});
 
 	it("uses responseModel as the model half of the key (the host's own rule)", () => {
@@ -343,7 +394,7 @@ describe("issue #648 — usageGroupsFrom groups by provider + (responseModel ?? 
 	});
 });
 
-describe("issue #648 — usageGroupsFromSession folds all three footer sources (pin 4, Q4/C)", () => {
+describe("issue #648 — usageGroupsFromSession folds all four footer sources (pins 1/4, Q4/C)", () => {
 	const compaction = { type: "compaction", usage: hostUsage(0.005) };
 	const branchSummary = { type: "branch_summary", usage: hostUsage(0.002) };
 	const usageEntry = {
@@ -396,5 +447,94 @@ describe("issue #648 — usageGroupsFromSession folds all three footer sources (
 	it("an empty child session produces no group at all", () => {
 		expect(usageGroupsFromSession([], [], "p/m")).toEqual([]);
 		expect(usageGroupsFromSession(undefined, undefined)).toEqual([]);
+	});
+
+	describe("the four-source corpus matches the installed host's own totals", () => {
+		// ONE corpus, grown one source at a time, exactly as the host's
+		// `getSessionStats` sees it: `type: "message"` entries carry the messages,
+		// everything else is a session entry. Numbers are the review's parity table.
+		const compactionUsage = hostUsage(0.005);
+		const toolResultUsage = hostUsage(0.035);
+		const toolResult = {
+			role: "toolResult",
+			toolCallId: "call-1",
+			toolName: "bash",
+			content: [],
+			isError: false,
+			timestamp: 0,
+			usage: toolResultUsage,
+		};
+		const assistantMessages = [
+			assistant("anthropic", "claude-sonnet-4-5", hostUsage(0.02)),
+			assistant("anthropic", "claude-sonnet-4-5", hostUsage(0.01)),
+		];
+		const usageEntry = {
+			type: "usage",
+			kind: "cache_warm",
+			provider: "openai",
+			model: "gpt-5",
+			usage: hostUsage(0.01),
+		};
+		const compaction = { type: "compaction", usage: compactionUsage };
+
+		it("accumulates the same total as the host at every step: 0.03 → 0.04 → 0.045 → 0.08", async () => {
+			const steps: Array<{
+				label: string;
+				messages: Array<Record<string, unknown>>;
+				entries: Array<Record<string, unknown>>;
+				expected: number;
+			}> = [
+				{
+					label: "assistant messages",
+					messages: assistantMessages,
+					entries: [],
+					expected: 0.03,
+				},
+				{
+					label: "+ a usage entry",
+					messages: assistantMessages,
+					entries: [usageEntry],
+					expected: 0.04,
+				},
+				{
+					label: "+ a compaction entry",
+					messages: assistantMessages,
+					entries: [usageEntry, compaction],
+					expected: 0.045,
+				},
+				{
+					label: "+ toolResult usage",
+					messages: [...assistantMessages, toolResult],
+					entries: [usageEntry, compaction],
+					expected: 0.08,
+				},
+			];
+
+			for (const step of steps) {
+				const hostMessages = step.messages.map((message) => ({ type: "message", message }));
+				const hostTotal = totalOf(await hostCostBreakdown([...hostMessages, ...step.entries]));
+				const ours = sumUsageGroups(
+					usageGroupsFromSession(step.messages, step.entries, "anthropic/claude-sonnet-4-5"),
+				).cost;
+				expect(hostTotal).toBeCloseTo(step.expected, 10);
+				expect(ours).toBeCloseTo(hostTotal, 10);
+			}
+		});
+
+		it("puts toolResult spend where the host does: the `Tools/summaries` bucket", async () => {
+			const breakdown = await hostCostBreakdown([
+				{ type: "message", message: toolResult },
+				compaction,
+			]);
+			const summaries = breakdown.find((row) => row.key === "Tools/summaries");
+			expect(summaries?.cost).toBeCloseTo(0.04);
+			// Ours files it under the run's model instead (a group must name a model),
+			// but the MONEY is identical — which is what the footer reports.
+			const ours = usageGroupsFromSession([toolResult], [compaction], "anthropic/claude-sonnet-4-5");
+			expect(sumUsageGroups(ours).cost).toBeCloseTo(totalOf(breakdown));
+			expect(ours.map((entry) => `${entry.provider}/${entry.model}`)).toEqual([
+				"anthropic/claude-sonnet-4-5",
+			]);
+		});
 	});
 });

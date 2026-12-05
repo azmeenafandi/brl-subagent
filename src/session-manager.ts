@@ -2116,10 +2116,12 @@ export async function spawnBackgroundSession(
 
   /**
    * Issue #648 (Q4/C): the child session's own entries. The child's footer sums
-   * assistant messages PLUS `type: "usage"` entries and compaction/branch-summary
-   * calls, so a run's recorded spend must fold the same three sources to agree
-   * with what the child would have reported. Defensive by contract: a session
-   * fixture without a manager (most tests) is an empty source, never a throw.
+   * assistant messages AND `toolResult` usage plus `type: "usage"` entries and
+   * compaction/branch-summary calls, so a run's recorded spend must fold the same
+   * sources to agree with what the child would have reported (the messages half
+   * is folded from `session.messages`, which is why that argument is here too).
+   * Defensive by contract: a session fixture without a manager (most tests) is an
+   * empty source, never a throw.
    */
   const childEntries = (): ReadonlyArray<unknown> => {
     try {
@@ -2684,12 +2686,14 @@ export async function spawnBackgroundSession(
   // fallback. Runs on every terminal path right before the finalize; must never
   // throw (best-effort, same discipline as markTerminalBestEffort).
   //
-  // Issue #648 (Q4/C): the fold is the SAME three-source fold the footer receives
-  // — assistant messages, `usage` entries, compaction/branch-summary usage — and
-  // the record's cost/tokens are DERIVED from those groups, so the run record and
-  // the appended footer entries agree by construction rather than by two copies
-  // of the arithmetic. `turns` and `contextTokens` stay message semantics: a
-  // usage entry is not a turn, and context size is the LAST turn's total.
+  // Issue #648 (Q4/C): the fold is the SAME four-source fold the footer receives
+  // — assistant messages, `toolResult` usage, `usage` entries, compaction/branch-
+  // summary usage — and the record's cost/tokens are DERIVED from those groups, so
+  // the run record and the appended footer entries agree by construction rather
+  // than by two copies of the arithmetic. `turns` and `contextTokens` stay MESSAGE
+  // semantics and stay assistant-only: a usage entry is not a turn, a toolResult's
+  // tool-side spend is not a turn either, and context size is the LAST turn's
+  // total. Money is per-source; work volume is per-turn.
   const recordSessionUsage = (): void => {
     try {
       const messages = session.messages ?? [];

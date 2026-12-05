@@ -653,39 +653,71 @@ function finalizeGroups(groups: Map<string, GroupSlot>): SubagentUsageGroup[] {
 	return [...groups.values()].filter((group) => !isZeroHostUsage(group.usage));
 }
 
-/** Fold the assistant turns of a message list into the group map (one rule, two callers). */
-function foldMessageUsage(groups: Map<string, GroupSlot>, messages: ReadonlyArray<unknown> | undefined): void {
+/** The model a usage record that names no model is attributed to (it carries none). */
+function provenanceAttribution(
+	messages: ReadonlyArray<unknown> | undefined,
+	fallbackModel?: string,
+): { provider: string; model: string } {
+	return (
+		lastAssistantModel(messages) ??
+		parseModelString(fallbackModel) ??
+		{ provider: "unknown", model: "unknown" }
+	);
+}
+
+/**
+ * Fold one message list into the group map (one rule, two callers).
+ *
+ * Assistant turns key their OWN `provider` + `responseModel ?? model`. A
+ * `toolResult` message carries `Usage` (the tool's side spend) but NO model, so
+ * it joins the group of the run's last assistant message — the attribution rule
+ * the spec already accepts for compaction, and the same `Tools/summaries` bucket
+ * the host's own breakdown files it under (issue #648 review r2). Dropping it
+ * under-counts the money the footer exists to report.
+ */
+function foldMessageUsage(
+	groups: Map<string, GroupSlot>,
+	messages: ReadonlyArray<unknown> | undefined,
+	attribution: { provider: string; model: string },
+): void {
 	for (const msg of messages ?? []) {
-		if (!isRecord(msg) || msg.role !== "assistant") continue;
-		const { provider, model } = messageModel(msg);
-		foldUsage(groups, provider, model, msg.usage);
+		if (!isRecord(msg)) continue;
+		if (msg.role === "assistant") {
+			const { provider, model } = messageModel(msg);
+			foldUsage(groups, provider, model, msg.usage);
+		} else if (msg.role === "toolResult" && msg.usage) {
+			foldUsage(groups, attribution.provider, attribution.model, msg.usage);
+		}
 	}
 }
 
 /**
- * Issue #648 (Q3): group assistant messages by `provider` + `responseModel ??
- * model` — exactly the host footer's per-model breakdown key — and sum each
- * group's usage in the host's `Usage` shape. Groups whose usage is entirely zero
- * are DROPPED: a run that measured nothing contributes no footer entry.
+ * Issue #648 (Q3): group a run's messages into the host footer's per-model key
+ * — `provider` + `responseModel ?? model` — and sum each group's usage in the
+ * host's `Usage` shape. Groups whose usage is entirely zero are DROPPED: a run
+ * that measured nothing contributes no footer entry.
  *
+ * Two sources come from `messages`: assistant turns, and `toolResult` usage (a
+ * tool's own spend, attributed like compaction — see {@link foldMessageUsage}).
  * Pure: no I/O, no clock. The foreground path passes `result.messages`.
  */
 export function usageGroupsFrom(messages: ReadonlyArray<unknown> | undefined): SubagentUsageGroup[] {
 	const groups = new Map<string, GroupSlot>();
-	foldMessageUsage(groups, messages);
+	foldMessageUsage(groups, messages, provenanceAttribution(messages));
 	return finalizeGroups(groups);
 }
 
 /**
  * Issue #648 (Q4/C): the BACKGROUND path's grouping. The child's own footer sums
- * THREE sources — assistant messages, `type: "usage"` entries and
- * `compaction`/`branch_summary` usage — so a run's recorded spend must include
- * all three or it cannot equal what the child would have reported.
+ * FOUR sources — assistant messages, `toolResult` usage, `type: "usage"` entries
+ * and `compaction`/`branch_summary` usage — so a run's recorded spend must
+ * include all four or it cannot equal what the child would have reported.
  *
  * A `usage` entry names its own provider/model. A compaction/branch-summary
  * entry does NOT, so it is attributed to the model of the run's last assistant
  * message (falling back to `fallbackModel`, the run record's folded
  * `provider/model-id`); the spec states this so the number stays explainable.
+ * `toolResult` messages take the same attribution — {@link foldMessageUsage}.
  * Pure, like {@link usageGroupsFrom}.
  */
 export function usageGroupsFromSession(
@@ -694,22 +726,19 @@ export function usageGroupsFromSession(
 	fallbackModel?: string,
 ): SubagentUsageGroup[] {
 	const groups = new Map<string, GroupSlot>();
-	foldMessageUsage(groups, messages);
-	const fallback =
-		lastAssistantModel(messages) ??
-		parseModelString(fallbackModel) ??
-		{ provider: "unknown", model: "unknown" };
+	const attribution = provenanceAttribution(messages, fallbackModel);
+	foldMessageUsage(groups, messages, attribution);
 	for (const entry of entries ?? []) {
 		if (!isRecord(entry)) continue;
 		if (entry.type === "usage") {
 			foldUsage(
 				groups,
-				nonEmptyString(entry.provider) ?? fallback.provider,
-				nonEmptyString(entry.model) ?? fallback.model,
+				nonEmptyString(entry.provider) ?? attribution.provider,
+				nonEmptyString(entry.model) ?? attribution.model,
 				entry.usage,
 			);
 		} else if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) {
-			foldUsage(groups, fallback.provider, fallback.model, entry.usage);
+			foldUsage(groups, attribution.provider, attribution.model, entry.usage);
 		}
 	}
 	return finalizeGroups(groups);

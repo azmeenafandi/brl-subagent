@@ -4915,6 +4915,32 @@ describe("issue #648 — the background settle appends the run's spend", () => {
 	});
 
 	/**
+	 * Issue #648 review r2: the host also sums `toolResult` usage, so the run's
+	 * money must include a tool's side spend — while `turns` stays assistant-only
+	 * (a toolResult is not a turn, and it owns no context window).
+	 */
+	it("counts a toolResult's usage in the recorded cost but not as a turn (#648 r2)", async () => {
+		mocks.session.prompt.mockResolvedValue(undefined);
+		mocks.session.messages = [
+			turn("anthropic", "claude-sonnet-4-5", 0.01),
+			{ role: "toolResult", toolName: "bash", usage: hostUsage(0.03) },
+		];
+
+		await spawnBackgroundSession(fakePi as never, fakeCtx as never, { task: "tool side spend" });
+		await new Promise((r) => setTimeout(r, 0));
+
+		const run = lastRunEntry();
+		expect(run.cost).toBeCloseTo(0.04);
+		expect(run.turns).toBe(1);
+		const records = fakePi.appendUsage.mock.calls.map(
+			([record]) => record as { provider: string; model: string; usage: { cost: { total: number } } },
+		);
+		expect(records).toHaveLength(1);
+		expect(`${records[0].provider}/${records[0].model}`).toBe("anthropic/claude-sonnet-4-5");
+		expect(records[0].usage.cost.total).toBeCloseTo(0.04);
+	});
+
+	/**
 	 * Issue #648 review r2 (MAJOR): the amendment latch is CONSUMED by the write
 	 * that used it.
 	 *
