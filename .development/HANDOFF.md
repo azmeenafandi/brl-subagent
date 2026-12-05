@@ -4,8 +4,8 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 52a9403 (2026-12-02)
-In flight: npm v2.9.2 configured; current session reload pending
+Verified: efce916 (2026-12-05)
+In flight: #643 recovery-flake fix — scope undecided (grill open); diagnosis in `ccd2033`
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
