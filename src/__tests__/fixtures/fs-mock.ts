@@ -229,3 +229,34 @@ export function liveScanViolation(scope: string): string | undefined {
 		`bound the retry, force the state through the mock, or declare why this sample must stay live`
 	);
 }
+
+/** What `createLiveScanGuard` hands back: one deferred throw, called last. */
+export interface LiveScanGuard {
+	/** Throw the violation captured when the guard was created, if there was one. */
+	throwIfViolation(): void;
+}
+
+/**
+ * The collect-then-throw teardown both `/proc` suites need, in one place.
+ *
+ * `liveScanViolation` must be read BEFORE `resetFsMock()` (which clears the log
+ * it reads) and its message must be thrown AFTER every other reset (a throw in
+ * the middle would skip a teardown and leak state into the next test), so the
+ * two steps cannot be one call. The guard CAPTURES at creation and defers the
+ * throw — the ordering becomes structural instead of remembered:
+ *
+ *   const liveScanGuard = createLiveScanGuard("proc.test.ts");   // capture
+ *   __setProcAvailableForTest(undefined);                       // other resets
+ *   liveScanGuard.throwIfViolation();                           // LAST
+ *
+ * Capture happens at creation, not in `throwIfViolation`, so call it before the
+ * reset that clears the log.
+ */
+export function createLiveScanGuard(scope: string): LiveScanGuard {
+	const failure = liveScanViolation(scope);
+	return {
+		throwIfViolation(): void {
+			if (failure) throw new Error(failure);
+		},
+	};
+}

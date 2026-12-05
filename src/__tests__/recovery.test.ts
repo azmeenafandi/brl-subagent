@@ -65,7 +65,7 @@ import { createBootRecovery } from "../boot-recovery";
 import { createRuntime } from "../runtime";
 import { setLogCwd } from "../logging";
 import { createTempEnv } from "./fixtures/temp-lifecycle";
-import { fsMockControl, resetFsMock, errno, declareLiveScan, liveScanViolation } from "./fixtures/fs-mock";
+import { fsMockControl, resetFsMock, errno, declareLiveScan, createLiveScanGuard } from "./fixtures/fs-mock";
 
 // ---------------------------------------------------------------------------
 // #299 fix A.2 — deterministic `/proc` inspection failure for the tri-state
@@ -167,11 +167,11 @@ afterEach(async () => {
 	}
 	strayPids.clear();
 	// The TEST RULE, enforced (fixtures/fs-mock): a test that read a REAL
-	// `/proc/<pid>/stat` must have declared it. The violation is COLLECTED here
-	// (the reset below clears the log) and thrown only after every other reset has
-	// run — a throw in the middle would leak a shortened escalation timing into
-	// the next test.
-	const liveScanFailure = liveScanViolation("recovery.test.ts");
+	// `/proc/<pid>/stat` must have declared it. The guard CAPTURES the violation
+	// here (the reset below clears the log) and throws only when called last, after
+	// every other reset has run — a throw in the middle would leak a shortened
+	// escalation timing into the next test.
+	const liveScanGuard = createLiveScanGuard("recovery.test.ts");
 	// #299 fix A.2: never leak a forced `/proc` inspection failure into the next
 	// test (the node:fs mock is transparent when these are clear).
 	resetFsMock();
@@ -181,7 +181,7 @@ afterEach(async () => {
 	// Likewise restore real process-group capability detection after T5.
 	__setProcessGroupKillSupportedForTest(undefined);
 	// Last, so a live-scan failure cannot skip the resets above.
-	if (liveScanFailure) throw new Error(liveScanFailure);
+	liveScanGuard.throwIfViolation();
 });
 
 // ---------------------------------------------------------------------------

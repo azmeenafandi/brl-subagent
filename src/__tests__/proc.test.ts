@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { fsMockControl, resetFsMock, errno, liveScanViolation } from "./fixtures/fs-mock";
+import { fsMockControl, resetFsMock, errno, createLiveScanGuard } from "./fixtures/fs-mock";
 
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
@@ -44,10 +44,11 @@ beforeEach(() => {
 afterEach(() => {
 	// The TEST RULE, enforced (fixtures/fs-mock). This suite forces every
 	// `/proc/<pid>/stat` it reads, so it declares nothing — an undeclared REAL
-	// read here is a defect, not an exemption.
-	const liveScanFailure = liveScanViolation("proc.test.ts");
+	// read here is a defect, not an exemption. The guard captures now and throws
+	// last, so the capability reset cannot be skipped by a violation.
+	const liveScanGuard = createLiveScanGuard("proc.test.ts");
 	__setProcAvailableForTest(undefined);
-	if (liveScanFailure) throw new Error(liveScanFailure);
+	liveScanGuard.throwIfViolation();
 });
 
 describe("groupHasMembers tri-state (#299 fix A.2)", () => {
