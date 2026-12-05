@@ -14,37 +14,52 @@
  *   - `readPaths`    — a LOG of every path `readFileSync` was asked for, so a
  *                      suite can pin "this file was never read" (issue #421's
  *                      disabled-flag direction). Recording is side-effect free.
+ *   - `liveReadPaths` — the subset of that log that reached the REAL module (no
+ *                      `statErrors` / `statContents` entry for the path), i.e.
+ *                      what was answered by the kernel rather than by this mock.
+ *                      The live-scan guard reads THIS log.
  *
  * With none of the controls set the mock is fully transparent, so a suite that
  * never populates it is unaffected. Vitest isolates the module registry per test
  * file, so `fsMockControl` is a per-file singleton: each suite imports it to
  * drive and reset the mock it installed with `buildFsMock`.
  *
- * TEST RULE — a test that decides a KILL-PATH outcome from a LIVE `/proc` scan
- * must not depend on a single sample (issue #644). A host under foreign churn
- * answers a reaped pid's read with `ESRCH` as well as `ENOENT`, so "the scan
- * found the group empty" is a claim about the whole machine, not about the
- * fixture. Two honest shapes: STUB the reader (`deps.groupHasMembers`) so the
- * test's subject is deterministic, or BOUND A RETRY until the scan completes
- * (`expectEmptyGroup` in `recovery.test.ts`).
+ * TEST RULE — a test whose outcome depends on a LIVE `/proc` inspection must
+ * DECLARE that sample (issues #644, #244). A host under foreign churn answers a
+ * reaped pid's read with `ESRCH` as well as `ENOENT`, so "the scan found the
+ * group empty" is a claim about the whole machine, not about the fixture. Two
+ * honest shapes: STUB the reader (`deps.groupHasMembers`) so the test's subject
+ * is deterministic, or BOUND A RETRY until the scan completes (`expectEmptyGroup`
+ * in `recovery.test.ts`). Forcing the state THROUGH this mock (`dirEntries` /
+ * `statErrors` / `statContents`) is the intended alternative — that is why the
+ * mock exists.
  *
- * The rule is scoped deliberately: a single live sample is ambiguous only on an
+ * The rule is scoped deliberately: a live sample is ambiguous only on an
  * AMBIGUOUS read (`EACCES` / `EIO` / a parse anomaly) or a `/proc` LISTING
  * failure (`groupHasMembers` catches that and answers `undefined`). #644 removed
  * the vanished reads (`ENOENT` / `ESRCH`) from that set, so a plain READER PROBE
  * — one that asserts a read's VALUE, never a kill-path outcome — may keep one
  * sample.
  *
- * REGISTERED EXEMPTION (pre-existing, and not a licence for new code): three
- * tests keep a single live sample AND assert a kill-path outcome — "a same-group
- * member completes its SIGTERM cleanup inside the grace window", "group-empty
- * fast path exits early when the group is truly empty" and "returns as soon as
- * instant-dying targets are dead, well under the grace window". They are exempt
- * by the #644 decision Q4 ("no sweep"), not by principle: their ambiguity window
- * is the rare one above. A NEW test gets no such exemption — stub or bound.
+ * ENFORCED, not a registry in prose: a test that reads a real `/proc/<pid>/stat`
+ * (a read this mock did not answer — `liveReadPaths`) calls
+ * `declareLiveScan(kind, reason)`, and the suite's EXISTING `afterEach` fails the
+ * test via `liveScanViolation` when it did not. The declarations ARE the
+ * registry: a new live-scan test trips the teardown instead of aging a list
+ * nobody re-reads, and a rename cannot shrink it. `kind` is `reader-probe` (the
+ * read's value is the assertion) or `kill-path` (a kill outcome is decided from
+ * it, so the reason must say why forcing would destroy what the test proves).
+ * The exemptions are therefore read WHERE THEY BIND, not counted here:
  *
- * Forcing the state THROUGH this mock (`dirEntries` / `statErrors` /
- * `statContents`) is the intended alternative — that is why the mock exists.
+ *   - `reader-probe` sites keep one live sample for a VALUE assertion;
+ *   - `kill-path` sites are the tests whose subject IS a real group emptying (a
+ *     forced scan there would make the assertion a tautology) plus the
+ *     escalation's own group poll, which is a BOUNDED retry over the grace;
+ *   - `expectEmptyGroup` and `withMembershipCase` declare on their caller's
+ *     behalf, so the sanctioned live readers have exactly one entry each;
+ *   - a test that declares nothing and reads nothing live needs no entry — and a
+ *     test that FORCES every read it makes (as `proc.test.ts` does) trips
+ *     nothing at all.
  */
 
 import type * as fs from "node:fs";
@@ -179,8 +194,9 @@ export function liveScanViolation(scope: string): string | undefined {
 	const declared = liveScanDeclaration;
 	liveScanDeclaration = undefined;
 	const liveStatReads = fsMockControl.liveReadPaths.filter((p) => /^\/proc\/\d+\/stat$/.test(p));
-	// Consume the log: a throw below skips the suite's `resetFsMock`, and a stale
-	// log would report this failure against every later test in the file.
+	// Consume the log so it cannot be re-reported: the caller throws this message,
+	// and a stale log (a hook that never reaches `resetFsMock`) would name the same
+	// paths against every later test in the file.
 	fsMockControl.liveReadPaths.length = 0;
 	if (liveStatReads.length === 0 || declared) return undefined;
 	return (

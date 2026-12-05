@@ -42,6 +42,22 @@ critique round is skipped. This is the exception, not the habit.
      the state **through this mock** is the intended alternative (that is why the mock exists).
 5. No new export, no signature change, no reporting/outcome-shape change.
 
+**Spec correction 2026-12-05 (#244, appended — existing text above is unchanged).** The rule that
+shipped in `src/__tests__/fixtures/fs-mock.ts` is **narrower** than item 4's wording: it is not the
+blanket "a test may not assert that a live `/proc` inspection completed". The shipped rule is the
+kill-path rule — **a test whose outcome depends on a live inspection must DECLARE that sample**, with
+`declareLiveScan(kind, reason)` (`kind: "reader-probe" | "kill-path"`), and a suite-level `afterEach`
+fails any test that read a real `/proc/<pid>/stat` without declaring it. A reader probe that asserts a
+read's VALUE may keep one live sample, and forcing the state through the test mock (`dirEntries` /
+`statErrors` / `statContents`) is the sanctioned alternative to stubbing or bounding a retry.
+
+The correction is deliberate, and it is also the fix for a defect in item 4's other half: that header
+carried a *count* ("three tests keep a single live sample AND assert a kill-path outcome") and a title
+list, and the count was wrong — five tests did, two of them unregistered. A count in prose is what
+rotted, so the header now states the mechanism and no enumeration; the declarations at the sites are
+the registry, and they cannot drift silently because the guard fails forward. This spec is a merged
+historical artifact: appended, never rewritten (the #644 precedent).
+
 ## Tests (exact)
 
 `src/__tests__/proc.test.ts` — append to the existing tri-state describe (the `errno()` and
