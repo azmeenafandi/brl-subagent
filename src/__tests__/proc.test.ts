@@ -251,4 +251,14 @@ describe("pidGone (#299 A.1 reaped-pid classification, #644 vanished codes)", ()
 		fsMockControl.statContents.set(statPath, "garbage without a paren");
 		expect(pidGone(LIVE)).toBe(false);
 	});
+
+	it("degrades to `!pidAlive` when /proc is unavailable (#644 platform boundary)", () => {
+		// The doc states this fallback as a claim: pin it, because a reader that
+		// trusted `pidGone` to keep classifying without /proc would be wrong. No
+		// /proc ⇒ no stat read ⇒ no vanished code ⇒ liveness alone decides.
+		const DEAD = 999_999_999;
+		__setProcAvailableForTest(false);
+		expect(pidGone(LIVE)).toBe(false);
+		expect(pidGone(DEAD)).toBe(true);
+	});
 });

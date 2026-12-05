@@ -29,9 +29,11 @@
  * (`expectEmptyGroup` in `recovery.test.ts`).
  *
  * The rule is scoped deliberately: a single live sample is ambiguous only on an
- * AMBIGUOUS read (`EACCES` / `EIO` / a parse anomaly). #644 removed the vanished
- * reads (`ENOENT` / `ESRCH`) from that set, so a plain READER PROBE — one that
- * asserts a read's VALUE, never a kill-path outcome — may keep one sample.
+ * AMBIGUOUS read (`EACCES` / `EIO` / a parse anomaly) or a `/proc` LISTING
+ * failure (`groupHasMembers` catches that and answers `undefined`). #644 removed
+ * the vanished reads (`ENOENT` / `ESRCH`) from that set, so a plain READER PROBE
+ * — one that asserts a read's VALUE, never a kill-path outcome — may keep one
+ * sample.
  *
  * REGISTERED EXEMPTION (pre-existing, and not a licence for new code): three
  * tests keep a single live sample AND assert a kill-path outcome — "a same-group
