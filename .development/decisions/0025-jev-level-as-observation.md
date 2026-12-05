@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-08
 - **Issues:** #468, #456
+- **Superseded by:** ADR 0030 — Jev, its provenance/outcome logs, and `--calibrate` are removed from the dev process (#655).
 - **Supersedes:** Rule 22's level-control clauses only — the "≥2-level deviation carries a one-line
   reason" rule, the "any level below Jev on a review carries a reason" rule, the low-confidence
   carve-out (`C1` with `conf < 0.5` ⇒ +1 raise is justified), and the floors (artifact dispatches

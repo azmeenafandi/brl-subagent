@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-02
 - **Issues:** #419, #412
+- **Superseded by:** ADR 0030 — `noJev` and the Jev pre-dispatch gate are removed from the dev process (#655).
 - **Supersedes:** the schema-layer claim in ADR 0018 §2 ("`noJev: "<reason>"` — a non-empty string, refused as
   `true`/`""` at the schema layer"). ADR 0018 stays Accepted for the Jev-line check itself, its transitions, the
   escapes, and the provenance rule; only the claim about *where* the bypass's reason is enforced is replaced.

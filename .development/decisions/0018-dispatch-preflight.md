@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-10-31
 - **Issues:** #412, #407
+- **Amended by:** ADR 0030 — §2 (the Jev dispatch-line pre-spawn check) and §3 (provenance) are superseded; Jev is removed from the dev process (#655). §1 (durable-shape auto-switch, scoped by ADR 0019) stands.
 
 ## Context
 

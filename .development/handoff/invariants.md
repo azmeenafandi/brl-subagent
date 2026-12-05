@@ -52,10 +52,6 @@ process tool; read the linked record before changing the rule.
 
 ### Process
 
-- **(f) reads the provenance ledger; the recheck line is resolved, never typed.** The gate's own predicate
-  is `matchRow` in `scripts/lib/provenance-ledger.mjs`, one reader for both the gate and the record.
-  *Reason:* transcription drift was measured at 4/4 before #601 — a hand-typed line is a claim about a row
-  nothing compared.
 - **A merged claim names an artifact.** A sha, a review record, a suite report — never a promise, never a
   paraphrase. *Reason:* the gate recomputes the body from the tree, and a claim it cannot recompute is a
   claim it has to trust (ADR 0021 §1: no coverage percentages, no unmeasurable bars).
@@ -74,9 +70,9 @@ process tool; read the linked record before changing the rule.
 
 ### Security and the private channel
 
-- **`.pi/jev-lines.log` is gitignored; never copy it into the repo.** The private owner channel, its
-  address and its scripts are gitignored too, and `check-repo.sh` fails when a private path is not
-  ignored. *Reason:* the repository is public; a leak guard is cheaper than a rotation.
+- **Private paths are gitignored; never copy them into the repo.** The private owner channel, its
+  address, its scripts, and local `.pi/` state are gitignored, and `check-repo.sh` fails when a
+  private path is not ignored. *Reason:* the repository is public; a leak guard is cheaper than a rotation.
 
 ### Environment
 

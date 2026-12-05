@@ -6,8 +6,6 @@ preset: project-plan-critic
 thinkingLevel: medium
 ---
 
-${jev}
-
 # Plan Critique
 
 ## The contract (fixed — never varies; this is why the template exists)
