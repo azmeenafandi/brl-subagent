@@ -152,16 +152,23 @@ function track(child: ChildProcess): ChildProcess {
 const strayPids = new Set<number>();
 
 afterEach(async () => {
-	// #244 — ORDER, and it is load-bearing. An abort/timeout escalation is started
-	// with `void`-semantics (`trackEscalation` in runner.ts) and `launchForeground`
-	// settles on the child's `close`, NOT on the escalation: a test that returns as
-	// soon as the run settles leaves the escalation polling. Drain it FIRST, before
-	// any fixture control is cleared, so (a) its `/proc` reads land in the test that
-	// started it — where its `declareLiveScan` still applies — instead of in
-	// whichever test runs next, and (b) it observes the state its own test installed
-	// rather than full transparency. `resetFsMock` below is what erases the control,
-	// and `vi.restoreAllMocks` (the inner afterEach in the #303 describe) does not
-	// touch `vi.mock("node:fs")`, so the controls are intact here.
+	// #244 — ORDER: drain FIRST, before the live-scan guard and before
+	// `resetFsMock()`. The drain itself is DEFENSIVE, not load-bearing for the
+	// guard: measured, removing ONLY this `await` leaves the file green — 4/4 runs
+	// in this worktree (`226 executed / 226 passed` each), 8/8 in the reviewer's,
+	// 4/4 by the conductor. The leak is masked by fixture coverage, not prevented
+	// by this ordering: `timeout path` and `abort path` set an empty forced
+	// `dirEntries` listing BEFORE their spawn, and `cooperative timeout path` drains
+	// its own escalation in-test, so a leaked escalation reads only the mock.
+	// What it still buys: an abort/timeout escalation is started with
+	// `void`-semantics (`trackEscalation` in runner.ts) and `launchForeground`
+	// settles on the child's `close`, NOT on the escalation, so a test can return
+	// while its escalation is still polling. Draining here bounds that crash window
+	// and guarantees the escalation settles against the state its own test installed
+	// — before `resetFsMock()` below erases those controls — instead of racing
+	// whichever test runs next. `resetFsMock` is what clears the controls, and
+	// `vi.restoreAllMocks` (the inner afterEach in the #303 describe) does not touch
+	// `vi.mock("node:fs")`, so they are intact here.
 	await __awaitEscalationsForTest();
 	for (const child of spawned.splice(0)) {
 		try {

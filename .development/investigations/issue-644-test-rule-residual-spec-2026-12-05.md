@@ -253,23 +253,38 @@ figures are consistent, not contradictory). Both are given where the number is t
   `Tests 86 passed (86)`; for both `/proc` suites in one run,
   `260 executed / 260 passed — run src/__tests__/proc.test.ts src/__tests__/recovery.test.ts`.
 - **The seam is load-bearing — mutant A, tracking disabled** (`trackEscalation` returns without
-  adding): vitest `Tests 1 failed | 85 passed (86)`; the test that reds is `C6: a marker whose record
-  ALREADY landed is retired without a re-write`, with
+  adding): vitest `Tests 1 failed | 85 passed (86)`; in the run recorded here the test that reds is
+  `C6: a marker whose record ALREADY landed is retired without a re-write`, with
   `live /proc/<pid>/stat read without declareLiveScan(...) in recovery.test.ts: /proc/1/stat,
-  /proc/1347/stat, /proc/1348/stat and 273 more (276 total)`.
-- **Mutant B — only the file-level `await __awaitEscalationsForTest()` removed** (tracking intact): also
-  red, `Tests 1 failed | 85 passed (86)`, this time `C4: an applier whose durable write failed keeps the
-  entry and counts a failure`, same `276 total`. So the drain is load-bearing twice over: it attributes
-  a live read to the test that started the escalation, **and** it is the structural stop for an
-  escalation that outlives its test. (An earlier draft of this note reported mutant B as green because
-  `cooperative timeout path` awaits in-test; re-measured, it reds — `timeout path`, `abort path` and the
-  two `#299 Option A` tests also start escalations, and a mock-forced group LISTING does not stop the
-  signal guard's live `pidGone(leaderPid)` `/proc/<pid>/stat` read.)
-- **Which test it reds moves between runs** — `C6` under mutant A, `C4` under mutant B, and a still
-  earlier run red `S2/P1: STEP 0 + STEP A of the real writers, then the real boot` — which is exactly
-  the "which test it reds varies" property row 250 recorded. It is one transient actor (a previous
-  test's escalation) landing in whichever test happens to be running; there is no owner record and no
-  state that belongs to the next test.
+  /proc/1347/stat, /proc/1348/stat and 273 more (276 total)`. **That red test and that count are
+  ILLUSTRATIVE, not a fixed receipt**: both vary run-to-run and are machine-dependent (the read count
+  is a walk of this host's live pid set). The reviewer's worktree reds `C4` with `264 total` under the
+  same mutant; a run here red `S2/P1` instead; two later re-runs here red `C6` again, the same test
+  name as the receipt above but `261 total`. What is stable is the property, not the receipt.
+- **Mutant B (only the file-level `await __awaitEscalationsForTest()` removed, tracking intact) does
+  NOT reproduce as a red. The file-level drain is DEFENSIVE, not load-bearing for the guard.**
+  Measured green: 4/4 runs in this worktree (`226 executed / 226 passed` each, vitest
+  `Tests 86 passed (86)`), 8/8 in the reviewer's worktree, 4/4 by the conductor. The reason is
+  fixture coverage, not necessity: `timeout path` (`src/__tests__/recovery.test.ts:2188`) and
+  `abort path` (`:2217`) install an empty forced `dirEntries` listing **before** their spawn, and
+  `cooperative timeout path` (`:2302`) does the same and drains its own escalation in-test (`:2310`);
+  so with the file-level drain removed a leaked escalation still reads only the mock and the
+  live-scan guard sees nothing. An earlier draft of this note reported mutant B as red and explained
+  the leak through `pidGone(leaderPid)`; **both were wrong**. On this path there is no signal guard:
+  `childTarget` (`src/runner.ts:249`) passes no `SignalGuard`, so `verifyProcessAlive` is
+  `pidAlive(pid)` — `kill(pid, 0)`, no `/proc` read — and, on the group target it builds,
+  `verifyDeath` is `childExited(proc) && groupHasMembers(pid) === false`. The only live reader an
+  escalation started here can reach is the `groupHasMembers` `/proc` directory walk, which the
+  forced listing intercepts. `pidGone` belongs to the marker and boot paths (`src/runner.ts:315`
+  builds the marker `SignalGuard` with it), which this `void` escalation never takes. The ordering
+  rule therefore survives on a weaker footing: the drain is **defensive** — it bounds the crash
+  window between a test's return and its escalation's settle, and guarantees that settle happens
+  against the state its own test installed, before `resetFsMock()` erases those controls.
+- **Which test it reds moves between runs** — `C6` under mutant A here, `C4` under mutant A in the
+  reviewer's worktree, and a still earlier run red `S2/P1: STEP 0 + STEP A of the real writers, then
+  the real boot` — which is exactly the "which test it reds varies" property row 250 recorded. It is
+  one transient actor (a previous test's escalation) landing in whichever test happens to be running;
+  there is no owner record and no state that belongs to the next test.
 - **`cooperative timeout path` is now coupled to its escalation, and that is what makes its elapsed
   bound honest.** With the in-test `await __awaitEscalationsForTest()` before the sample it measures
   `70 ms` and `71 ms` (2 runs; the pre-await tree measured 61–62 ms), so the sample now covers poll
