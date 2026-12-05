@@ -4,7 +4,7 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: cc511a2 (2026-12-05)
+Verified: 8a3d7cb (2026-12-05)
 In flight: #648 — brief signed + spec written; impl dispatch handed to the tab-2 conductor (PR pending)
 Next action: #648 (open)
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
