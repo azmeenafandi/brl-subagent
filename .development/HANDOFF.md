@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: d3d8e10 (2026-12-05)
-In flight: #644 — PR #645 open (revise round running); spec + brief landed
+In flight: #644 — PR #645 merge-ready (approve · C1 · gate (a)–(g) green); awaiting the maintainer's merge call
 Next action: #644 (open)
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
