@@ -204,7 +204,10 @@ node scripts/check-test-budget.mjs --report vitest-report.json   # if the suite 
 
 **M3 is not a valid killer.** `it("cooperative timeout path: completes early with NO SIGKILL sent")`'s
 `expect(elapsed).toBeLessThan(2000)` settles on the child's exit ~60 ms in, well before `escalateKill`'s
-poll can matter: measured **61 ms** with the M2 mutant applied, **64 ms** without the conversion. A broken
+poll can matter: across three runs each it measured **61–62 ms** with the M2 mutant applied and **61–64 ms**
+without the conversion (the reviewer's three runs: 62 / 61; the author's: 61 / 64; a recheck on the review
+host, converted and unmutated: 61, 61, 61, 61) — the numbers move with host load, the conclusion does not.
+A broken
 early exit cannot redden that bound, so the mutant table's **M3 row is withdrawn** — the conversion at
 that site is not proven by an elapsed bound and no longer claims to be. The conversion is retained
 anyway, for a different reason: it removes a live read from a path that does not need one, which M4

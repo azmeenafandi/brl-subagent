@@ -42,9 +42,10 @@
  * sample.
  *
  * ENFORCED, not a registry in prose: a test that reads a real `/proc/<pid>/stat`
- * (a read this mock did not answer — `liveReadPaths`) calls
+ * — a NUMERIC pid, `self` or `thread-self`, per the guard's `LIVE_STAT_PATH`
+ * (a read this mock did not answer — `liveReadPaths`) — calls
  * `declareLiveScan(kind, reason)`, and the suite's EXISTING `afterEach` fails the
- * test via `liveScanViolation` when it did not. The declarations ARE the
+ * test via `createLiveScanGuard(scope)` when it did not. The declarations ARE the
  * registry: a new live-scan test trips the teardown instead of aging a list
  * nobody re-reads, and a rename cannot shrink it. `kind` is `reader-probe` (the
  * read's value is the assertion) or `kill-path` (a kill outcome is decided from
@@ -60,6 +61,22 @@
  *   - a test that declares nothing and reads nothing live needs no entry — and a
  *     test that FORCES every read it makes (as `proc.test.ts` does) trips
  *     nothing at all.
+ *
+ * TWO LIMITS of "a new live-scan test trips the teardown" — both real, neither
+ * fixed in this fixture:
+ *
+ *   - A DESCRIBE-WIDE declaration converts the guard to a no-op for the WHOLE
+ *     describe: the declaration is per-test state set once in a `beforeEach`, so
+ *     every test in that describe counts as declared, including a NEW one with
+ *     its own undeclared live read. Used exactly once — `recovery.test.ts`'s
+ *     `issue #546` describe, whose live read is ambient rather than asserted —
+ *     and the leak it papers over is FLAGGED as friction row 250
+ *     (`test-isolation`), not fixed.
+ *   - Enforcement is PER-SUITE OPT-IN: `buildFsMock` installs the interception
+ *     but cannot install a hook, so a mount that never calls
+ *     `createLiveScanGuard` inherits only the prose above, not the guard.
+ *     `engineering-bar.test.ts` mounts this mock today and calls no guard; wiring
+ *     it up is deliberately out of this unit's scope.
  */
 
 import type * as fs from "node:fs";
