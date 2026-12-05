@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 8c9e103 (2026-12-05)
-In flight: #648 — PR #649 merge-ready (MERGE OK), awaiting the maintainer's merge word; not merged
-Next action: #648 (open)
+Verified: 1bcc5a0 (2026-12-05)
+In flight: nothing
+Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: proof-and-resume open 2026-11-30T13:37:23Z
 
