@@ -69,7 +69,9 @@ export function isProcAvailable(): boolean {
  *   - any OTHER errno (`"EACCES"`, `"EIO"`) — the read failed and we cannot tell
  *     whether the process is alive: AMBIGUOUS;
  *   - `undefined` when /proc is unavailable, the pid is invalid, or the record
- *     cannot be parsed — also AMBIGUOUS (there is no errno to classify).
+ *     cannot be parsed — there is no errno to classify. Readers resolve the
+ *     no-`/proc` case to their documented PLATFORM answer, never to a partial
+ *     inspection (see `GroupMembership`).
  */
 type StatFieldsRead =
 	| { ok: true; fields: string[] }
@@ -89,9 +91,11 @@ type StatFieldsRead =
  * reported an unsignalled survivor) and made a reaped leader look like a live
  * FOREIGN pid (`pidGone` → false, so the surviving members were never signalled).
  *
- * ONE set, honoured by BOTH readers (`statFieldsVanished`). Every other outcome
- * stays AMBIGUOUS — another errno (`EACCES`, `EIO`), a record that cannot be
- * parsed, or no `/proc` at all.
+ * ONE set, honoured by BOTH readers (`statFieldsVanished`). Every other READ
+ * outcome stays AMBIGUOUS — another errno (`EACCES`, `EIO`) or a record that
+ * cannot be parsed. A host with NO `/proc` at all is not an ambiguous read: it is
+ * the documented PLATFORM boundary at each reader (`groupHasMembers` answers
+ * `false`, `pidGone` degrades to `!pidAlive`), untouched by this classification.
  */
 const VANISHED_READ_CODES: ReadonlySet<string> = new Set(["ENOENT", "ESRCH"]);
 

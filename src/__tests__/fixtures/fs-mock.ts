@@ -31,7 +31,15 @@
  * The rule is scoped deliberately: a single live sample is ambiguous only on an
  * AMBIGUOUS read (`EACCES` / `EIO` / a parse anomaly). #644 removed the vanished
  * reads (`ENOENT` / `ESRCH`) from that set, so a plain READER PROBE — one that
- * asserts a read's VALUE, not that a live scan COMPLETED — may keep one sample.
+ * asserts a read's VALUE, never a kill-path outcome — may keep one sample.
+ *
+ * REGISTERED EXEMPTION (pre-existing, and not a licence for new code): three
+ * tests keep a single live sample AND assert a kill-path outcome — "a same-group
+ * member completes its SIGTERM cleanup inside the grace window", "group-empty
+ * fast path exits early when the group is truly empty" and "returns as soon as
+ * instant-dying targets are dead, well under the grace window". They are exempt
+ * by the #644 decision Q4 ("no sweep"), not by principle: their ambiguity window
+ * is the rare one above. A NEW test gets no such exemption — stub or bound.
  *
  * Forcing the state THROUGH this mock (`dirEntries` / `statErrors` /
  * `statContents`) is the intended alternative — that is why the mock exists.

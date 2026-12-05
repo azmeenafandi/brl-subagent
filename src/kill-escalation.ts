@@ -138,11 +138,14 @@ export function __setProcessGroupKillSupportedForTest(value: boolean | undefined
  *
  *   - direct pid signal — allowed only when `isOwn(pid)` is true;
  *   - group signal — allowed when `isOwn(pid)` is true OR the pid is confirmed
- *     GONE (`!pidAlive(pid)`). A dead leader's pgid cannot have been reused by a
- *     LIVE foreign leader, so `kill(-pgid)` can only reach our surviving members
- *     (this keeps D5's group SIGKILL for a TERM-stubborn member working after the
- *     leader exits). An ALIVE pid that no longer carries the marker IS the
- *     review's reused-pid case: EVERY signal is skipped, never unverified.
+ *     GONE (`!pidAlive(pid)`). The gone case keeps D5's group SIGKILL for a
+ *     TERM-stubborn member working after the leader exits, and it PREMISES that
+ *     the pgid still names OUR group — which the reuse check cannot prove: a pid
+ *     reused by a FOREIGN process and then reaped can leave its number naming
+ *     that foreign group, and a same-uid group signal is not `EPERM`ed by the
+ *     kernel (the boundary is uid, not the marker — see `groupTarget`). An ALIVE
+ *     pid that no longer carries the marker IS the review's reused-pid case:
+ *     EVERY signal is skipped, never unverified.
  *
  * `onSkip` records a refused signal. A skipped signal is never retried
  * unverified.
@@ -267,8 +270,10 @@ export function groupTarget(
 	guard?: SignalGuard,
 ): EscalationTarget {
 	// A group signal is skipped ONLY for a live pid that is no longer ours (the
-	// reused-pid case). A gone/zombie leader's pgid can only name our surviving
-	// members, so the group signal must still land (D5).
+	// reused-pid case). A gone/zombie leader's group signal must still land (D5):
+	// those members are exactly the ones we need to reach. The pgid is trusted to
+	// name OUR group; a reused-then-reaped pid number naming a same-uid FOREIGN
+	// group is the known residual documented in BOUNDARY above.
 	// #299 re-review A.1: remember a REFUSED final group SIGKILL so the escalation
 	// can report the still-live group it could not end (never a clean report).
 	let finalGroupRefused = false;

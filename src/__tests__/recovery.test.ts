@@ -891,13 +891,13 @@ function recordingDeps(overrides: Partial<RecoveryDeps> = {}) {
 }
 
 /**
- * #644: a LIVE `/proc` scan cannot be guaranteed to COMPLETE on a busy host — a
- * pid reaped between the listing and its read answers `ESRCH` (measured: 48 in
- * 10,291 scans), so a single sample can be `undefined` even when the group is
- * genuinely empty. Retry until the scan observes a COMPLETE inspection
- * (`false`), fail loudly on a live member (`true` — a real observation, not a
- * transient of the scan), and fail after the bound so a broken fixture cannot
- * hang. Never asserts that a live scan completed at the first sample.
+ * #644: a single sample of a LIVE `/proc` scan is not proof that the scan
+ * COMPLETED. Since #644 the vanished reads (`ENOENT`/`ESRCH`) no longer make a
+ * scan partial, so the residual ambiguity is an AMBIGUOUS read (`EACCES`/`EIO`/
+ * a parse anomaly) — rare, but not provably absent, and exactly the state a
+ * kill-path claim must not be built on. Retry until the scan observes a COMPLETE
+ * inspection (`false`), fail loudly on a live member (`true` — a real
+ * observation), and fail after the bound so a broken fixture cannot hang.
  */
 async function expectEmptyGroup(pgid: number, timeoutMs = 5000): Promise<void> {
 	const start = Date.now();
