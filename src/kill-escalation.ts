@@ -248,6 +248,15 @@ function bestEffortGroupKill(
  * (D5).
  *
  * `guard` (optional) re-verifies a marker-derived pid at signal time (Major 1).
+ *
+ * BOUNDARY (pre-existing, NOT widened by #644): `isGone` licenses the group
+ * signal when the pid is gone, which assumes the pgid still names OUR group. A
+ * pid reused by a FOREIGN process and then reaped can leave its number naming
+ * that foreign group — and a same-uid group is not `EPERM`ed by the kernel, so
+ * `kill(-pgid)` lands on it. The marker constrains the pid, not the pgid; the
+ * real boundary here is uid, not the reuse check. This is identical on the
+ * pre-existing `ENOENT` path — #644 only adds a second vanished errno to the
+ * same classification, so it does not widen the exposure.
  */
 export function groupTarget(
 	pid: number,
