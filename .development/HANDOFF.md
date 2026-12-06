@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 06010d7 (2026-12-06)
-In flight: v2.9.3 tagged (`3c6a839`); the GitHub release is a draft awaiting the maintainer
+In flight: nothing — v2.9.3 published on npm; open #653, #658 (P0), #659 (P0), #660, #665
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: jev-removal closed 2026-12-05T23:55:21Z
