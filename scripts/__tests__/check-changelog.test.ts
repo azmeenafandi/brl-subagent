@@ -69,7 +69,7 @@ describe("parseSections & compareSemver", () => {
 		expect(compareSemver("2.10.0", "2.9.2")).toBeGreaterThan(0);
 	});
 
-	it("ignores ## lines inside fenced code blocks", () => {
+	it("treats column-0 ## lines inside a fence as real headings (matching pi's plain line scan)", () => {
 		const withFence = [
 			"# Changelog",
 			"",
@@ -81,8 +81,67 @@ describe("parseSections & compareSemver", () => {
 			"```",
 			"",
 		].join("\n");
-		expect(parseSections(withFence)).toHaveLength(1);
-		expect(checkChangelog(withFence, { version: "2.9.2", branch: "main" }).problems).toEqual([]);
+		// pi's parseChangelog checks `line.startsWith("## ")` with no fence state, so line 6 resets
+		// pi's collector and must fail rule 2 rather than being skipped.
+		expect(parseSections(withFence).map((s) => ({ title: s.title, startLine: s.startLine }))).toEqual([
+			{ title: "[2.9.2] - 2026-12-02", startLine: 3 },
+			{ title: "Notes inside a fence", startLine: 6 },
+		]);
+		const { problems } = checkChangelog(withFence, { version: "2.9.2", branch: "main" });
+		expect(problems.map((p) => p.code)).toEqual(["unknown-h2-heading", "legacy-version-heading"]);
+		expect(problems[0].message).toContain("line 6");
+		expect(problems[0].message).toContain("indent");
+		expect(problems[1].message).toContain("line 7");
+	});
+
+	it("pins the review receipt: a fenced column-0 ## 1.0.0 creates a duplicate entry matching pi, while indented '  ## 1.0.0' stays clean", () => {
+		const fencedReceipt = [
+			"# Changelog",
+			"",
+			"## Unreleased",
+			"",
+			"- Pending.",
+			"",
+			"## [1.2.0] - 2026-01-01",
+			"",
+			"- Latest.",
+			"",
+			"## [1.1.0] - 2025-12-01",
+			"",
+			"Example of the old format:",
+			"",
+			"```",
+			"## 1.0.0",
+			"- legacy note",
+			"```",
+			"",
+			"- something else real",
+			"",
+			"## [1.0.0] - 2025-11-01",
+			"",
+			"- Initial release.",
+			"",
+		].join("\n");
+
+		// Matches pi 1.8.0's `parseChangelog` verbatim: `1.2.0, 1.1.0, 1.0.0, 1.0.0`.
+		expect(parseSections(fencedReceipt).map((s) => s.version).filter(Boolean)).toEqual([
+			"1.2.0",
+			"1.1.0",
+			"1.0.0",
+			"1.0.0",
+		]);
+		const fencedResult = checkChangelog(fencedReceipt, { version: "1.2.0", branch: "dev" });
+		expect(fencedResult.problems.map((p) => p.code)).toEqual(["duplicate-version"]);
+		expect(fencedResult.problems[0].message).toContain("1.0.0");
+
+		// Indented control: `  ## 1.0.0` does not start at column 0, so pi ignores it and the check is clean.
+		const indentedControl = fencedReceipt.replace("## 1.0.0", "  ## 1.0.0");
+		expect(parseSections(indentedControl).map((s) => s.version).filter(Boolean)).toEqual([
+			"1.2.0",
+			"1.1.0",
+			"1.0.0",
+		]);
+		expect(checkChangelog(indentedControl, { version: "1.2.0", branch: "dev" }).problems).toEqual([]);
 	});
 });
 

@@ -15,8 +15,6 @@ export const LEGACY_VERSION_RE = /^###\s+v\d+\.\d+\.\d+/;
 /** Exact heading for the working section on `dev`. */
 export const UNRELEASED_HEADING = "## Unreleased";
 
-const FENCE_RE = /^(\s*)(`{3,}|~{3,})/;
-
 function isUnreleasedHeading(headingLine) {
 	return headingLine.trim() === UNRELEASED_HEADING;
 }
@@ -32,52 +30,31 @@ export function compareSemver(a, b) {
 }
 
 /**
- * Iterate unfenced lines with 1-based line numbers so a code-fenced `## ` or `### vX` example
- * inside a changelog bullet is never mistaken for a document heading.
- */
-function scanUnfencedLines(text) {
-	const rawLines = text.replace(/\r\n/g, "\n").split("\n");
-	const out = [];
-	let fenceChar = null;
-	let fenceLen = 0;
-	for (let i = 0; i < rawLines.length; i++) {
-		const line = rawLines[i];
-		const match = FENCE_RE.exec(line);
-		if (match) {
-			const marker = match[2];
-			if (fenceChar === null) {
-				fenceChar = marker[0];
-				fenceLen = marker.length;
-			} else if (marker[0] === fenceChar && marker.length >= fenceLen && line.trim() === marker) {
-				fenceChar = null;
-				fenceLen = 0;
-			}
-			out.push({ line, lineNumber: i + 1, fenced: true });
-			continue;
-		}
-		out.push({ line, lineNumber: i + 1, fenced: fenceChar !== null });
-	}
-	return out;
-}
-
-/**
- * Split CHANGELOG text into `## ` sections using pi's version regex.
+ * Split CHANGELOG text into `## ` sections using pi's exact line scan (`parseChangelog` in
+ * pi 1.8.0: `dist/utils/changelog.js`).
+ *
+ * Deliberately NOT fence-aware: pi checks `line.startsWith("## ")` on raw lines with no fence
+ * state, so a column-0 `## ` inside a code fence starts a real entry or resets pi's collector.
+ * Skipping fences here would pass a changelog that pi misreads. To quote a heading inside a
+ * release body, indent it (e.g. `  ## 1.0.0`) — indented lines are invisible to both pi and this
+ * scanner. Do not re-add fence awareness.
  *
  * Returns `[{ title, version: "x.y.z" | null, headingLine, bodyLines, startLine }]`.
  * `## Unreleased` (and any invalid non-version `## ` heading) yields `version: null`.
  */
 export function parseSections(text) {
-	const scanned = scanUnfencedLines(text);
+	const lines = text.replace(/\r\n/g, "\n").split("\n");
 	const sections = [];
 	let current = null;
 
-	for (const { line, lineNumber, fenced } of scanned) {
-		if (!fenced && line.startsWith("## ")) {
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		if (line.startsWith("## ")) {
 			const headingLine = line;
 			const title = headingLine.slice(3).trim();
 			const match = isUnreleasedHeading(headingLine) ? null : VERSION_HEADING_RE.exec(headingLine);
 			const version = match ? `${match[1]}.${match[2]}.${match[3]}` : null;
-			current = { title, version, headingLine, bodyLines: [], startLine: lineNumber };
+			current = { title, version, headingLine, bodyLines: [], startLine: i + 1 };
 			sections.push(current);
 		} else if (current !== null) {
 			current.bodyLines.push(line);
@@ -101,7 +78,7 @@ export function parseSections(text) {
  */
 export function checkChangelog(text, { version, branch } = {}) {
 	const problems = [];
-	const scanned = scanUnfencedLines(text);
+	const lines = text.replace(/\r\n/g, "\n").split("\n");
 	const sections = parseSections(text);
 
 	const unreleased = sections.filter((s) => isUnreleasedHeading(s.headingLine));
@@ -127,15 +104,16 @@ export function checkChangelog(text, { version, branch } = {}) {
 		if (section.version === null && !isUnreleasedHeading(section.headingLine)) {
 			problems.push({
 				code: "unknown-h2-heading",
-				message: `line ${section.startLine} (${section.headingLine}): non-version "## " heading resets pi's changelog collector — use a pi-parsable "## [X.Y.Z]" heading or "${UNRELEASED_HEADING}"`,
+				message: `line ${section.startLine} (${section.headingLine}): non-version "## " heading resets pi's changelog collector — use a pi-parsable "## [X.Y.Z]" heading, "${UNRELEASED_HEADING}", or indent quoted examples`,
 			});
 		}
 	}
-	for (const { line, lineNumber, fenced } of scanned) {
-		if (!fenced && LEGACY_VERSION_RE.test(line)) {
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		if (LEGACY_VERSION_RE.test(line)) {
 			problems.push({
 				code: "legacy-version-heading",
-				message: `line ${lineNumber} (${line.trim()}): legacy "### vX.Y.Z" heading is ignored by pi's changelog parser — use "## [X.Y.Z]"`,
+				message: `line ${i + 1} (${line.trim()}): legacy "### vX.Y.Z" heading is ignored by pi's changelog parser — use "## [X.Y.Z]"`,
 			});
 		}
 	}
