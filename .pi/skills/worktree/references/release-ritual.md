@@ -51,10 +51,28 @@ because nothing checked them and no test pins them.
    - `METRICS.md` — the cycle's row, already final from step 0 (see the
      cycle-end ritual — `references/sprint-end-ritual.md`); if no close was
      declared, run the metrics script now for the release record
-3. **Release merge (`dev` → `main`)** — merge commit, never squash; a release PR is preferred for the record. Two post-merge checks, both learned the hard way (2026-10-03, v2.4.0):
-   - **Auto-close fired?** The PR body must list **one `Fixes #N` per line** — a comma-separated list does NOT close (friction `fixes-keyword-omission`, recurrence: v2.4.0 auto-closed 3 of 13). Verify after the merge and close stragglers with a status comment naming the release commit.
-   - **`dev` still exists?** GitHub's *auto-delete head branches* deletes the PR head — and the release PR's head is `dev`. Restore with `git push origin dev` at the release commit if it is gone. After the bump + tag, fast-forward `dev` to the release commit (`git fetch origin main && git merge --ff-only origin/main && git push origin dev`) so both branches sit on the release.
-4. **Bump** — `npm version <X> --no-git-tag-version` (updates `package.json`
+3. **Release branch (`release/vX.Y.Z`, cut from `dev`) → `main`** — merge commit, never squash.
+   The bump and the changelog promotion (steps 4–5) happen **on that branch, before the merge**, so what
+   arrives in `main` is already a released tree.
+
+   This replaced the old shape — merge `dev` → `main`, then push the bump straight to `main` — because
+   that shape cannot pass its own gate any more: `scripts/check-changelog.mjs --branch main` runs on every
+   PR with `base = main` and refuses a tree carrying `## Unreleased` (#663). A `dev`-headed release PR is
+   therefore *correctly* red, and v2.9.2 is what the old shape produced: a bump that inserted a heading
+   instead of renaming the section, leaving an empty `## Unreleased` on `main` and no release notes for
+   anyone reading the package.
+
+   - **Auto-close fired?** The PR body must list **one `Fixes #N` per line** — a comma-separated list does
+     NOT close (friction `fixes-keyword-omission`, recurrence: v2.4.0 auto-closed 3 of 13). Verify after the
+     merge and close stragglers with a status comment naming the release commit. (A `release/*` head is not
+     `dev`, so the auto-delete rule no longer endangers the integration branch — but the closure rule is
+     unchanged.)
+   - **Then re-seat `dev`.** After the merge, `dev` is an ancestor of the release commit, so
+     `git fetch origin main && git merge --ff-only origin/main && git push origin dev` puts both branches on
+     the release. **Then re-create an empty `## Unreleased` on `dev` in its own commit** — the check requires
+     one on `dev` and forbids one on `main`, so forgetting this reddens the next `dev` PR rather than
+     silently losing the working area.
+4. **Bump** — on the release branch: `npm version <X> --no-git-tag-version` (updates `package.json`
    **and** `package-lock.json`).
 5. **Docs that ship** — `README.md` version header; `CHANGELOG.md` release entry
    (newest-first, project voice). **The heading is load-bearing:** move the
@@ -97,16 +115,15 @@ because nothing checked them and no test pins them.
    checkout) into the run. What works: a clean `{}` settings, then
    `pi -ne -e <unpacked dir>` with `PI_OFFLINE=1` and a pinned `--model` — the
    extension under test is the unpacked directory and nothing else is loaded.
-6. **Commit + tag + push** — `chore: bump version to <X>`. The commit carries
-   only `package.json`, `package-lock.json`, `README.md`, `CHANGELOG.md`
-   (`.development/` docs are tracked now — commit them separately, so the bump
-   commit stays code + shipping docs only).
-   **The bump push bypasses `main`'s protection** — "Changes must be made through a
-   pull request" and "Required status check `test` is expected" — and that is
-   expected for the ritual's direct commit, not an anomaly. The consequence is the
-   one to remember: the release rests on the **merge** commit's CI (check 5), not on
-   the bump's, so a red merge run is the release's red even though the bump landed
-   clean.
+6. **Commit + tag + push** — `chore: bump version to <X>`, committed **on the release branch**.
+   The commit carries only `package.json`, `package-lock.json`, `README.md`, `CHANGELOG.md`
+   (`.development/` docs are tracked now — commit them separately, so the bump commit stays code +
+   shipping docs only).
+
+   Because the bump now travels through the release PR, `main`'s protection is *satisfied* rather than
+   bypassed — no direct push to `main`. **Tag the merge commit** (`gh release create` / `git tag vX <merge>`),
+   not the bump commit, and let the release rest on that PR's CI: it is the last run that saw the exact
+   tree being tagged.
 7. **Release note as a GitHub DRAFT** —
    `gh release create vX --draft --title "…" --notes-file <file>`, then tell the
    user where to review it. **The user publishes it** — and that publish is what
