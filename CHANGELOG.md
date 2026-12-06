@@ -2,6 +2,8 @@
 
 Release history for brl-subagent. Newest first. The full narrative for each release lives in the GitHub release notes.
 
+## Unreleased
+
 ## [2.9.3] - 2026-12-06
 
 - **Internal — Jev removed from the development process (issue #655, ADR 0030):** removed the pre-dispatch Jev line requirement (`src/dispatch-line.ts`), the `noJev` parameter on `delegate_task` (dev-only behind `brl-subagent.processChecks` and part of the published schema with zero external callers — not a semver break), `merge-guard.sh` checks `(e)` and `(f)`, `.pi/skills/worktree/jev-check.mjs`, `scripts/lib/provenance-ledger.mjs`, the CI `jev-check` steps, `jev-recheck:`/`--log` in `scripts/review-record.mjs`, and the ritual/template `${jev}` slots. **Leading `jev:` consequence (A1):** `src/dispatch-header.ts` now recognises only `dispatch:` and `brief:` as header-block lines, so a brief whose block leads with `jev:` has an empty header block and is refused as a missing dispatch header (`dispatch:` must come first). **Unchanged and not weakened:** the `dispatch:` header, the signed-brief contract, `brl-subagent.processChecks`, the worktree guard, `handoff-verify`, and merge-gate checks `(a)`/`(b)`/`(c)`/`(d)`/`(g)` (with `Risk class: C1|C2|C3` enforced in full-gate `check_record`).
