@@ -37,8 +37,6 @@ describe("CHANGELOG.md version headings (pi extension-update notices)", () => {
 	it("the newest version heading is the package version", () => {
 		expect(versions[0]).toBe(version);
 	});
-
-	it("keeps an Unreleased section (inert to pi's parser, but our working area)", () => {
-		expect(h2s.some((line) => line.trim() === "## Unreleased")).toBe(true);
-	});
+	// Branch-dependent `## Unreleased` policy (`main` forbids it; `dev` requires it) lives in
+	// `scripts/check-changelog.mjs --branch <name>` (issue #663) — tests have no branch context.
 });
