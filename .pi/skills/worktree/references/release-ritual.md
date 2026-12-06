@@ -59,6 +59,12 @@ because nothing checked them and no test pins them.
 5. **Docs that ship** — `README.md` version header; `CHANGELOG.md` release entry
    (newest-first, project voice). **The heading is load-bearing:** move the
    `## Unreleased` entries under `## [X.Y.Z] - YYYY-MM-DD` (h2, **no `v` prefix**).
+   **Rename, never insert.** At release, `## Unreleased` becomes `## [X.Y.Z] - YYYY-MM-DD` — the
+   heading is *renamed*, not added below a left-behind empty section. **`main` carries no
+   `## Unreleased`**; `dev` does (it is the working area), and `dev` re-creates an empty one after
+   the `main` → `dev` merge that brings the new release heading back.
+   `scripts/check-changelog.mjs --branch <name>` is the enforcement; v2.9.2 shipped the empty
+   section on `main` because this sentence did not exist.
    pi 1.5.0+ reads package changelogs for its "Extension Updates" notice and
    matches only `## ` version headings; `### vX` parses as nothing
    (`docs/packages.md#show-a-changelog`). `src/__tests__/changelog-format.test.ts`

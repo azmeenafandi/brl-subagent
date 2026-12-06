@@ -80,6 +80,7 @@ jobs:
       # violation), then living prose is scanned; a canonical term used nowhere fails unless the row is
       # marked `forward`.
       - run: node scripts/check-vocabulary.mjs
+      - run: node scripts/check-changelog.mjs --branch "${{ github.base_ref || github.ref_name }}"
       # Permanent guard for the sprint-metrics window parser (issue #336): a
       # time-suffixed bound must not silently drop its day (pre-fix: 22 vs 68).
       - run: python3 .pi/skills/worktree/sprint-metrics.py --selftest
