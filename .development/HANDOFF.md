@@ -4,8 +4,8 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: bca713f (2026-12-06)
-In flight: v2.9.3 release — PR #666 open and green, awaiting the merge; release branch `release/v2.9.3`, not yet merged
+Verified: 06010d7 (2026-12-06)
+In flight: v2.9.3 tagged (`3c6a839`); the GitHub release is a draft awaiting the maintainer
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: jev-removal closed 2026-12-05T23:55:21Z
