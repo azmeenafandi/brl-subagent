@@ -1,6 +1,6 @@
 # brl-subagent — Audit: Strengths & Weaknesses
 
-> Generated: 2026-08-03 | Version: 2.9.1 (released 2026-11-21). Content reflects the post-2.1.2 changes shipped in v2.1.3 through v2.9.1 (see the follow-up sections below).
+> Generated: 2026-08-03 | Version: 2.9.3 (released 2026-12-06). Content reflects the post-2.1.2 changes shipped in v2.1.3 through v2.9.3 (see the follow-up sections below).
 
 ## What's Been Fixed (since v1.3.0)
 
@@ -607,6 +607,33 @@ A follow-on sweep in which **every item traces to something the 2.3.5 release ex
 - **#164 CLOSED — the obsolete update notifier removed.** It duplicated pi's native notice, misdirected users to the GitHub release, and — under staged publishing — could announce a version npm did not yet have. `src/update.ts` and its test deleted; the module count drops **31 → 30**. The C2 focused review proved backwards compatibility **empirically** (legacy session keys ignored, not rejected; the guard did not go soft elsewhere) and mutation-tested the README pinning test four ways.
 - **Corrections**: module count 31 → **30** (update.ts removed). Two spec-scoping gaps were surfaced by the **implementer**, not the conductor — an e2e fixture list referencing the deleted module by *name* (symbol greps cannot see it) and a self-contradictory grep check. Both logged; the name-vs-symbol lesson is the second instance this sprint of *'the query did not cover the evidence'*.
 - **Toolchain**: vitest 4 → 5 (major; CI-verified) and typebox 1.3.25 → 1.3.29. The typebox dev/runtime divergence from pi's bundled **1.3.7** was verified **inert** for our nine-primitive-builder surface (byte-identical schema output across 1.3.7/1.3.25/1.3.29) and is now recorded in the Distribution & Packaging section so it need not be re-investigated.
+
+## v2.9.3 Audit Follow-up (2026-12-06)
+
+- **A process rule that lived only in the maintainer's head cost more than the machinery it guarded.** Jev had
+  been demoted to an observation in ADR 0025; what remained was a 3,767-line classifier script, a provenance
+  ledger, two merge-gate checks, a record field, two CI steps and a 443-line advisory — and three of the nine
+  friction rows in the cycle before it were Jev-plumbing failures. #655 deleted the requirement, the machinery
+  and the ritual together (ADR 0030), and the removal was verified at the point of use: after a reload, a
+  dispatch with no `jev:` line is accepted, a headerless task is still refused. The gate retired itself — the
+  last `jev-recheck:` this repository ever resolved was the one that deleted the recheck.
+- **A guard can forbid the correct state.** `changelog-format.test.ts` asserted `## Unreleased` exists,
+  unconditionally and on every branch, so the first commit to get `main` right would have turned the suite red
+  on `main`. The branch-free format pins stayed in the test; the branch-dependent policy moved to a CLI that is
+  told the branch (#664). The general lesson: a rule that varies by branch cannot be owned by a test with no
+  branch context.
+- **A check that agrees with the mechanism, not with a plausible model of it.** The first cut of the changelog
+  check skipped `## ` lines inside Markdown fences. pi has no fence state, so a fenced `## 1.0.0` becomes a real
+  entry — pi reported `1.0.0` twice while the check called the file clean. The scanner is now pi's raw line scan
+  and the receipt is a pinned test (#664).
+- **The artifact and the document were both unchecked.** v2.9.2 published a package with no `CHANGELOG.md` in
+  it at all (`files` never listed it) and left an empty `## Unreleased` on `main` (the bump inserted a heading
+  rather than renaming the section). Both are now mechanical: the file ships (#661) and the format is checked
+  against the branch (#663).
+- **Open (carried into the next cycle):** the pane channel the conductor used to drive an external agent cannot
+  distinguish delivery from actuation (#658, P0); a spec evidence row that cannot fail recurred twice in one
+  unit after #557 was closed unfixed (#659, P0); `review-record --new-head` can silently replace a findings body
+  with "No findings recorded." (#660).
 
 ## v2.9.1 Audit Follow-up (2026-11-21)
 
