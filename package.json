@@ -15,6 +15,7 @@
     "presets/",
     "templates/",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "AGENT.md",
     "!src/__tests__/"
@@ -22,7 +23,8 @@
   "pi": {
     "extensions": [
       "./src/index.ts"
-    ]
+    ],
+    "changelogPath": "./CHANGELOG.md"
   },
   "brl-subagent": {
     "processChecks": true,
