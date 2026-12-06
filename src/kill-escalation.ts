@@ -51,8 +51,10 @@
  *
  * #299 RE-REVIEW FIX A.1 closes one more major on `0fa2fc2`:
  *   - A reaped pid must classify as GONE in `pidGone` (positive `kill(pid,0)`
- *     sample + `/proc/<pid>/stat` ENOENT — see src/proc.ts), so our own reaped
- *     leader is not mistaken for a live FOREIGN pid and refused its group kill.
+ *     sample + `/proc/<pid>/stat` ENOENT **or** ESRCH — see src/proc.ts), so our
+ *     own reaped leader is not mistaken for a live FOREIGN pid and refused its
+ *     group kill. Both vanished codes are absence-of-process evidence; any other
+ *     read failure stays ambiguous.
  *   - Honest reporting: a REFUSED final group SIGKILL over a group that still
  *     has live members is counted as a survivor (`refusedForceKillGroup`), so a
  *     guard decision can never yield a clean `survivors=[]` over a live group we
@@ -138,11 +140,14 @@ export function __setProcessGroupKillSupportedForTest(value: boolean | undefined
  *
  *   - direct pid signal — allowed only when `isOwn(pid)` is true;
  *   - group signal — allowed when `isOwn(pid)` is true OR the pid is confirmed
- *     GONE (`!pidAlive(pid)`). A dead leader's pgid cannot have been reused by a
- *     LIVE foreign leader, so `kill(-pgid)` can only reach our surviving members
- *     (this keeps D5's group SIGKILL for a TERM-stubborn member working after the
- *     leader exits). An ALIVE pid that no longer carries the marker IS the
- *     review's reused-pid case: EVERY signal is skipped, never unverified.
+ *     GONE (`!pidAlive(pid)`). The gone case keeps D5's group SIGKILL for a
+ *     TERM-stubborn member working after the leader exits, and it PREMISES that
+ *     the pgid still names OUR group — which the reuse check cannot prove: a pid
+ *     reused by a FOREIGN process and then reaped can leave its number naming
+ *     that foreign group, and a same-uid group signal is not `EPERM`ed by the
+ *     kernel (the boundary is uid, not the marker — see `groupTarget`). An ALIVE
+ *     pid that no longer carries the marker IS the review's reused-pid case:
+ *     EVERY signal is skipped, never unverified.
  *
  * `onSkip` records a refused signal. A skipped signal is never retried
  * unverified.
@@ -248,6 +253,15 @@ function bestEffortGroupKill(
  * (D5).
  *
  * `guard` (optional) re-verifies a marker-derived pid at signal time (Major 1).
+ *
+ * BOUNDARY (pre-existing, NOT widened by #644): `isGone` licenses the group
+ * signal when the pid is gone, which assumes the pgid still names OUR group. A
+ * pid reused by a FOREIGN process and then reaped can leave its number naming
+ * that foreign group — and a same-uid group is not `EPERM`ed by the kernel, so
+ * `kill(-pgid)` lands on it. The marker constrains the pid, not the pgid; the
+ * real boundary here is uid, not the reuse check. This is identical on the
+ * pre-existing `ENOENT` path — #644 only adds a second vanished errno to the
+ * same classification, so it does not widen the exposure.
  */
 export function groupTarget(
 	pid: number,
@@ -258,8 +272,10 @@ export function groupTarget(
 	guard?: SignalGuard,
 ): EscalationTarget {
 	// A group signal is skipped ONLY for a live pid that is no longer ours (the
-	// reused-pid case). A gone/zombie leader's pgid can only name our surviving
-	// members, so the group signal must still land (D5).
+	// reused-pid case). A gone/zombie leader's group signal must still land (D5):
+	// those members are exactly the ones we need to reach. The pgid is trusted to
+	// name OUR group; a reused-then-reaped pid number naming a same-uid FOREIGN
+	// group is the known residual documented in BOUNDARY above.
 	// #299 re-review A.1: remember a REFUSED final group SIGKILL so the escalation
 	// can report the still-live group it could not end (never a clean report).
 	let finalGroupRefused = false;
@@ -306,6 +322,13 @@ export function groupTarget(
 		// #299 fix A.2: only a POSITIVELY empty group (`false`) may report clean.
 		// `undefined` (unknown inspection) and an ABSENT reader both mean emptiness
 		// could not be established, so the fail-safe is to count a survivor.
+		//
+		// #644 residual (deliberate, decision Q3): this one boolean therefore CONFLATES
+		// "the group has live members we could not signal" with "the group's state could
+		// not be established" (an ambiguous read — `undefined`). Both are reported as one
+		// bare pid. That is deliberate: no consumer branches on the distinction and the
+		// operator's action is the same (inspect the pid), so making it visible is its own
+		// unit rather than a field added here.
 		refusedForceKillGroup: () =>
 			finalGroupRefused && (groupHasMembers ? groupHasMembers(pid) !== false : true),
 	};

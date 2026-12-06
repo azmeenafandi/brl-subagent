@@ -6,8 +6,6 @@ preset: project-proposer
 thinkingLevel: high
 ---
 
-${jev}
-
 # Design Proposal
 
 ## The contract (fixed — never varies)

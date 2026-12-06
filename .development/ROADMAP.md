@@ -1,6 +1,6 @@
 # brl-subagent — Development Roadmap
 
-> Updated: 2026-11-21 | Released: **v2.9.1** (2026-11-21) | Integration: `dev` @ the v2.9.1 release prep (tag `v2.9.1` at the release commit); see "Shipped (2026-11-21, v2.9.1)" below. Development happens in the **cockpit** (`brl-subagent-dev` checkout); `main` is the pristine release checkout. The post-2.1.2 backlog items below shipped in v2.1.3 (2026-08-06), v2.1.4 (2026-08-07), v2.1.5 (2026-08-08), v2.1.6 (2026-08-09), v2.1.7 (2026-08-14), v2.2.0 (2026-08-16), v2.2.1 (2026-08-18), v2.3.0 (2026-08-23), v2.3.1 (2026-08-25), v2.3.2 (2026-08-27), v2.3.3 (2026-09-02), v2.3.4 (2026-09-04), v2.3.5, v2.3.6 (2026-09-12), v2.3.7 (2026-09-20), v2.3.8 (2026-09-22) and v2.3.9 (2026-09-27); the Open list reflects the current backlog.
+> Updated: 2026-12-06 | Released: **v2.9.3** (2026-12-06) | Integration: `dev` @ `0d1bc19` (tag `v2.9.3` at the release commit); see "Shipped (2026-12-06, v2.9.3)" below. Development happens in the **cockpit** (`brl-subagent-dev` checkout); `main` is the pristine release checkout. The post-2.1.2 backlog items below shipped in v2.1.3 (2026-08-06), v2.1.4 (2026-08-07), v2.1.5 (2026-08-08), v2.1.6 (2026-08-09), v2.1.7 (2026-08-14), v2.2.0 (2026-08-16), v2.2.1 (2026-08-18), v2.3.0 (2026-08-23), v2.3.1 (2026-08-25), v2.3.2 (2026-08-27), v2.3.3 (2026-09-02), v2.3.4 (2026-09-04), v2.3.5, v2.3.6 (2026-09-12), v2.3.7 (2026-09-20), v2.3.8 (2026-09-22) and v2.3.9 (2026-09-27); the Open list reflects the current backlog.
 
 ## Phase 1 — Foundation (v1.4.0) ✅ COMPLETE
 
@@ -279,6 +279,27 @@ Goal: ship brl-subagent as a first-class pi package so installation and updates 
 **Outcome:** `brl-subagent@2.3.5` published to npm — installable via `pi install npm:brl-subagent`, updated via `pi update --extensions`, released through a token-free staged pipeline. 979 tests across 45 files; board clean.
 
 **Deferred → RESOLVED in v2.3.6:** pin doc version strings to `package.json` (the README ×2 and the AGENT.md header shipped stale in 2.3.5). Now enforced mechanically (#166).
+
+### Shipped (2026-12-06, v2.9.3)
+
+The release that deleted a process. Eleven merged PRs, of which one — the Jev removal — is the largest
+net deletion in the project's history (−7,418 lines across 79 files) and none of the survivors changed
+shape for a user.
+
+| Issue | What shipped | PR |
+|---|---|---|
+| #655 | **Jev removed from the development process** (ADR 0030). Two units: **Unit 1** deleted `src/dispatch-line.ts`, `jev-check.mjs` (3,767 lines), `provenance-ledger.mjs` and their tests, removed the `noJev` parameter from the published `delegate_task` schema and all its plumbing, retired merge-gate checks **(e)** and **(f)** (moving `Risk class:` into `check_record` for parity with `--check-record`), dropped `jev-recheck:`/`--log` from the record contract, and removed two CI steps and `loop-state` §4. **Unit 2** deleted the 443-line advisory, removed Rule 22, rewrote the record contract to three fields, removed the `${jev}` slot from all five tracked templates, and added **ADR 0030** superseding 0018 §2–§3 / 0020 / 0025 and amending 0019. The requirement is gone from a **running** harness, not just the tree: after a reload, a dispatch with no `jev:` line is accepted while a headerless task is still refused. | #656, #657 |
+| #662 | **The package ships its changelog.** `files` never listed `CHANGELOG.md` and npm does not auto-include it, so pi's parser had nothing to read — the missing `pi.changelogPath` key was a second, non-existent path. `files` now ships it and `pi.changelogPath` is declared. Verified with pi 1.8.0's own `parseChangelog`: the published 2.9.2 tarball yields 0 entries, this one 30. | #661 |
+| #663 | **The release format is checked.** Six rules, each with its own code: single `## Unreleased` and first if present; every `## ` heading pi-parsable or exactly `## Unreleased`; versions descending, no duplicates; the newest released version equals `package.json` `version`; every released section non-empty; and the branch policy both ways — `main` forbids `## Unreleased`, `dev` requires it. The scanner **is** pi's raw line scan, so a fenced heading cannot pass while pi reads it as an entry. | #664 |
+| #644 | **A vanished `/proc` read is `ESRCH` as well as `ENOENT`.** One `VANISHED_READ_CODES` set serves both readers; every ambiguous failure stays UNKNOWN, so the tri-state fail-safe is untouched. | #645 |
+| #646 | **pi 1.8.0 SDK parity.** No breaking impact; four devDependency ranges and the `>=1.8.0` peer floor. | #647 |
+| #648 | **Subagent spend lands in the footer** through `pi.appendUsage` at every terminal settle, one entry per `(provider, model)` group. | #649 |
+| #650 | **The stop-lineage fixture's 7-day expiry** — a test-only fix. | #651 |
+| #652 | **The `#546` describe drains its own escalation.** The ambient `/proc` read came from the previous test's un-awaited `void escalateKill(...)`; a guarded test-only drain replaces the describe-wide exemption, and row 250's stated cause is corrected rather than cited. | #652 |
+| #642 | **The publish checkout is full-depth**, so the release workflow can verify a historical fix sha. | #642 |
+| #643 | **vitest 5.1.1 → 5.1.2**, lockfile only. | #643 |
+
+*Not in this table: v2.9.2 (2026-12-02) shipped without its step-2 documents — `ROADMAP.md` and `AUDIT.md` still said v2.9.1 and `TASKS.md` gained no row. Its content was the dev→main merge of the proof-and-resume cycle plus the publish-workflow depth fix; the gap is recorded in the friction log with the release that closes it.*
 
 ### Shipped (2026-11-21, v2.9.1)
 

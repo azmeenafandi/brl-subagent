@@ -71,13 +71,6 @@ const FORBIDDEN_TERMS: ReadonlyArray<{ term: string; pattern: RegExp }> = [
  */
 const VOCABULARY_ALLOWLIST = new Map<string, string>([
 	[
-		"src/dispatch-line.ts|worktree",
-		"the DISPATCH_LINE_FORM constant quotes the FIXED syntax of the Jev dispatch line " +
-			"(`jev: <level> (<0.xx>) · C<1|2|3> · worktree <y|n>`), which a conductor must type " +
-			"verbatim — the token is the line's grammar, not internal vocabulary. It is shown only " +
-			"by a project that opted into the line check (ADR 0018), never to a user's dispatch.",
-	],
-	[
 		"src/engineering-bar.ts|worktree",
 		"ENGINEERING_BAR_PATH is a FILESYSTEM LOCATION, not prose: it names the tracked " +
 			"reference the spawn-seam injection reads (issue #421). The string is never rendered — " +

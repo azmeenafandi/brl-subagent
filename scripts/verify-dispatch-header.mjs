@@ -82,10 +82,6 @@ function cleanup() {
 // Fixtures
 // ---------------------------------------------------------------------------
 
-/** A valid Jev line: every integration case carries one, so the pre-existing
- * rejection cannot mask the result this case is about. */
-const JEV = "jev: high (0.44) · C2 · worktree y";
-
 const SIGNED_BRIEF = [
 	"## Want",
 	"",
@@ -165,7 +161,7 @@ export const CASES = {
 		row: "P1",
 		rulesOut: "the gate is off",
 		async run() {
-			const outed = await gate(`${JEV}\n\nImplement the thing.`, tree());
+			const outed = await gate("Implement the thing.", tree());
 			return { outed, checks: refusal(outed, [[/dispatch: impl \| review \| probe \| docs/, "names the `dispatch:` form"]]) };
 		},
 	},
@@ -175,7 +171,7 @@ export const CASES = {
 		row: "P2",
 		rulesOut: "the brief line is ignored",
 		async run() {
-			const outed = await gate(`dispatch: impl\n${JEV}\n\nImplement the thing.`, tree());
+			const outed = await gate("dispatch: impl\n\nImplement the thing.", tree());
 			return {
 				outed,
 				checks: refusal(outed, [
@@ -192,7 +188,7 @@ export const CASES = {
 		rulesOut: "the confirmation marker is unchecked",
 		async run() {
 			const root = tree({ briefs: { unsigned: UNSIGNED_BRIEF } });
-			const outed = await gate(`dispatch: impl\nbrief: unsigned\n${JEV}\n\nImplement it.`, root);
+			const outed = await gate("dispatch: impl\nbrief: unsigned\n\nImplement it.", root);
 			return {
 				outed,
 				checks: refusal(outed, [
@@ -209,7 +205,7 @@ export const CASES = {
 		rulesOut: "the brief's structure is unchecked",
 		async run() {
 			const root = tree({ briefs: { hollow: HOLLOW_BRIEF } });
-			const outed = await gate(`dispatch: impl\nbrief: hollow\n${JEV}\n\nImplement it.`, root);
+			const outed = await gate("dispatch: impl\nbrief: hollow\n\nImplement it.", root);
 			return { outed, checks: refusal(outed, [[/## Want.* (empty|missing)/, "names the empty `## Want` (predicate 1)"]]) };
 		},
 	},
@@ -219,7 +215,7 @@ export const CASES = {
 		row: "P5",
 		rulesOut: "the check leaking into a non-opted-in tree",
 		async run() {
-			const outed = await gate(`dispatch: impl\n${JEV}\n\nImplement the thing.`, tree({ optedIn: false }));
+			const outed = await gate("dispatch: impl\n\nImplement the thing.", tree({ optedIn: false }));
 			return {
 				outed,
 				checks: [
@@ -235,7 +231,7 @@ export const CASES = {
 		row: "P6",
 		rulesOut: "the gate being too wide (a review dispatch refused)",
 		async run() {
-			const outed = await gate(`dispatch: review\n${JEV}\n\nReview the change.`, tree());
+			const outed = await gate("dispatch: review\n\nReview the change.", tree());
 			return { outed, checks: acceptance(outed) };
 		},
 	},
@@ -252,7 +248,7 @@ export const CASES = {
 				row: "P7",
 				rulesOut: "a slug that is a path (traversal, separators, the reserved token)",
 				async run() {
-					const outed = await gate(`dispatch: impl\nbrief: ${value}\n${JEV}\n\nImplement it.`, tree());
+					const outed = await gate(`dispatch: impl\nbrief: ${value}\n\nImplement it.`, tree());
 					return {
 						outed,
 						checks: refusal(outed, [
@@ -271,7 +267,7 @@ export const CASES = {
 		rulesOut: "a brief the dispatch cwd's tree does not carry",
 		async run() {
 			const root = tree();
-			const outed = await gate(`dispatch: impl\nbrief: consider-tax\n${JEV}\n\nImplement it.`, root);
+			const outed = await gate("dispatch: impl\nbrief: consider-tax\n\nImplement it.", root);
 			return {
 				outed,
 				checks: refusal(outed, [
@@ -287,7 +283,7 @@ export const CASES = {
 		async run() {
 			const stale = tree();
 			const fallback = tree({ briefs: { "consider-tax": SIGNED_BRIEF } });
-			const outed = await gate(`dispatch: impl\nbrief: consider-tax\n${JEV}\n\nImplement it.`, stale);
+			const outed = await gate("dispatch: impl\nbrief: consider-tax\n\nImplement it.", stale);
 			return {
 				outed,
 				checks: refusal(outed, [
@@ -315,7 +311,7 @@ export const CASES = {
 			];
 			const state = { builtinPresets: presets, customPresets: [] };
 			const body = "write tests for the dispatch header";
-			const whole = `dispatch: review\njev: medium (0.58) · C2 · worktree y\n\n${body}`;
+			const whole = `dispatch: review\n\n${body}`;
 
 			const bodyOnly = resolveDispatchPreset({ task: body }, state);
 			const headered = resolveDispatchPreset({ task: whole }, state);
@@ -344,7 +340,7 @@ export const CASES = {
 		row: "P11",
 		rulesOut: "ambiguous trailing text accepted as a declaration",
 		async run() {
-			const outed = await gate(`dispatch: impl   # note\n${JEV}\n\nImplement it.`, tree());
+			const outed = await gate("dispatch: impl   # note\n\nImplement it.", tree());
 			return { outed, checks: refusal(outed, [[/exactly one token/, "names the one-token rule"]]) };
 		},
 	},
@@ -354,9 +350,7 @@ export const CASES = {
 		row: "P12",
 		rulesOut: "a title silently accepted before the block",
 		async run() {
-			// The Jev line is LATER in the body, so the pre-existing check passes
-			// and `title-first` is the only thing that can fail.
-			const outed = await gate(`# Task\n\ndispatch: probe\n\nDo the work.\n\n${JEV}`, tree());
+			const outed = await gate("# Task\n\ndispatch: probe\n\nDo the work.", tree());
 			return {
 				outed,
 				checks: refusal(outed, [[/the block must be the first content/, 'names "the block must be the first content"']]),

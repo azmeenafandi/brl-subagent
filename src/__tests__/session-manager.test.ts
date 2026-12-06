@@ -111,6 +111,7 @@ import { isTransportRetryable } from "../transport-retry";
 import { createTempEnv } from "./fixtures/temp-lifecycle";
 import { setLogCwd, setLogLevel, setConsoleOutput } from "../logging";
 import { __setOutputDir } from "../transcript";
+import * as transcriptModule from "../transcript";
 import { persistRunRecord, registerInflightRun } from "../run-registry";
 // Issue #450 (T4 case 5): the registry-retire STEP is observed through the
 // exported binding — `persistRunRecord`'s own retire is module-local.
@@ -121,7 +122,7 @@ import { readHeadState } from "../headstate";
 
 // Issue #98: spawnBackgroundSession persists session run entries via
 // pi.appendEntry (same store the foreground path writes to).
-const fakePi = { appendEntry: vi.fn() };
+const fakePi = { appendEntry: vi.fn(), appendUsage: vi.fn() };
 const fakeCtx = {
 	cwd: "/tmp/brl-test-cwd",
 	modelRegistry: {
@@ -156,6 +157,7 @@ const env = createTempEnv("brl-session-test", { withCwd: false });
 beforeEach(() => {
 	env.setUp();
 	fakePi.appendEntry.mockClear();
+	fakePi.appendUsage.mockClear();
 });
 
 afterAll(async () => {
@@ -1511,6 +1513,66 @@ describe("spawnBackgroundSession deadline record (#453)", () => {
 			expect(amendment.stopReason).toBe(snapshot.stopReason);
 			expect(amendment.id).toBe(agent.id);
 			expect(isSubagentRunShape(amendment)).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	/**
+	 * Issue #648 (Q2, pin 1): the deadline writes a classification SNAPSHOT, not a
+	 * measurement — a still-running agent's usage is zero/partial, so the footer
+	 * must not record it. The payload lands on the AMENDMENT, once per model group.
+	 * This is the falsifier: a snapshot that appends (or an amendment that skips)
+	 * fails here, and no new marker field is introduced to make it pass.
+	 */
+	it("appends NO usage on the deadline snapshot, and one entry per model group on the amendment (#648 pin 1)", async () => {
+		vi.useFakeTimers();
+		const hostUsage = (total: number): Record<string, unknown> => ({
+			input: 10,
+			output: 5,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 15,
+			cost: { input: total / 2, output: total / 2, cacheRead: 0, cacheWrite: 0, total },
+		});
+		const turn = (provider: string, model: string, total: number): Record<string, unknown> => ({
+			role: "assistant",
+			provider,
+			model,
+			content: [{ type: "text", text: "working" }],
+			usage: hostUsage(total),
+		});
+		try {
+			const prompt = heldPrompt();
+			mocks.session.messages = [turn("anthropic", "claude-sonnet-4-5", 0.01)];
+			await spawnBackgroundSession(fakePi as never, fakeCtx as never, {
+				task: "deadline then spend",
+				timeout: 5000,
+			});
+
+			await vi.advanceTimersByTimeAsync(5001);
+			// The snapshot: a run record and NO footer entry (Q2's falsifier).
+			expect(terminalRunEntries()).toHaveLength(1);
+			expect(fakePi.appendUsage).not.toHaveBeenCalled();
+
+			// A second model's turn lands before the late settle; the amendment is
+			// the write that measures it.
+			mocks.session.messages = [
+				turn("anthropic", "claude-sonnet-4-5", 0.01),
+				turn("openai", "gpt-5", 0.02),
+			];
+			prompt.settle();
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(terminalRunEntries()).toHaveLength(2);
+			const records = fakePi.appendUsage.mock.calls.map(([record]) => record as Record<string, unknown>);
+			expect(records).toHaveLength(2);
+			expect(records.map((record) => `${record.provider as string}/${record.model as string}`).sort()).toEqual([
+				"anthropic/claude-sonnet-4-5",
+				"openai/gpt-5",
+			]);
+			expect(records.every((record) => record.kind === "subagent")).toBe(true);
+			expect(records.every((record) => typeof record.note === "string")).toBe(true);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -4489,7 +4551,7 @@ describe("issue #546 r2 — the pre-start marker", () => {
 	it("H1: a marker that did NOT land falls back to the pre-#546 retire-then-append order (deferRetire false)", async () => {
 		const dir = runRegistry.registryDir();
 		const markerSpy = vi.spyOn(runRegistry, "markRecordFlipPending");
-		const persistSpy = vi.spyOn(runRegistry, "persistRunRecord");
+		const persistSpy = vi.spyOn(runRegistry, "persistSettledRunRecord");
 		mocks.session.prompt.mockImplementation(() => {
 			// Freeze the registry INSIDE the pre-start window: the marker write and
 			// the unlink now both fail (a read-only registry dir), which is exactly
@@ -4762,5 +4824,188 @@ describe("issue #554 — readAgentRecordFromDisk's named failure reason", () => 
 
 	it("a confirmed absence has no reason", () => {
 		expect(readAgentRecordFromDisk(crypto.randomUUID())).toEqual({ record: null, exists: false });
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Issue #648 — subagent spend in pi's footer: the BACKGROUND settle sites.
+//
+// Every assertion below is an effect of the ONE terminal choke point
+// (`persistSettledRunRecord`): `pi.appendUsage` has no other caller in this
+// codebase, so "an entry appeared" is exactly "the choke point was reached".
+// ---------------------------------------------------------------------------
+describe("issue #648 — the background settle appends the run's spend", () => {
+	const hostUsage = (total: number): Record<string, unknown> => ({
+		input: 10,
+		output: 5,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 15,
+		cost: { input: total / 2, output: total / 2, cacheRead: 0, cacheWrite: 0, total },
+	});
+	const turn = (provider: string, model: string, total: number): Record<string, unknown> => ({
+		role: "assistant",
+		provider,
+		model,
+		content: [{ type: "text", text: "ok" }],
+		usage: hostUsage(total),
+	});
+
+	it("a completed background run appends exactly one entry for its one model group (#648 pin 2)", async () => {
+		mocks.session.prompt.mockResolvedValue(undefined);
+		mocks.session.messages = [turn("anthropic", "claude-sonnet-4-5", 0.01)];
+
+		await spawnBackgroundSession(fakePi as never, fakeCtx as never, { task: "background spend" });
+		await new Promise((r) => setTimeout(r, 0));
+
+		expect(fakePi.appendUsage).toHaveBeenCalledTimes(1);
+		const [record] = fakePi.appendUsage.mock.calls[0] as [Record<string, unknown>];
+		expect(record).toMatchObject({
+			kind: "subagent",
+			provider: "anthropic",
+			model: "claude-sonnet-4-5",
+		});
+		// The record's cost and the appended entry are the SAME money.
+		expect(lastRunEntry().cost).toBeCloseTo(0.01);
+		expect((record.usage as { cost: { total: number } }).cost.total).toBeCloseTo(0.01);
+	});
+
+	it("a `turns: 0` run writes NO usage entry (#648 pin 3)", async () => {
+		mocks.session.prompt.mockResolvedValue(undefined);
+		mocks.session.messages = [];
+
+		await spawnBackgroundSession(fakePi as never, fakeCtx as never, { task: "did nothing" });
+		await new Promise((r) => setTimeout(r, 0));
+
+		expect(lastRunEntry().turns).toBe(0);
+		expect(fakePi.appendUsage).not.toHaveBeenCalled();
+	});
+
+	it("folds a `usage` entry AND a `compaction` entry into the recorded cost, and appends that same money (#648 pin 4)", async () => {
+		mocks.session.prompt.mockResolvedValue(undefined);
+		mocks.session.messages = [turn("anthropic", "claude-sonnet-4-5", 0.01)];
+		// The child's own footer sums these two as well; before #648 the run
+		// record saw neither, so it could not equal what the child reported.
+		(mocks.session as unknown as Record<string, unknown>).sessionManager = {
+			getEntries: () => [
+				{
+					type: "usage",
+					kind: "cache_warm",
+					provider: "anthropic",
+					model: "claude-sonnet-4-5",
+					usage: hostUsage(0.02),
+				},
+				{ type: "compaction", usage: hostUsage(0.005) },
+			],
+		};
+		try {
+			await spawnBackgroundSession(fakePi as never, fakeCtx as never, { task: "nested spend" });
+			await new Promise((r) => setTimeout(r, 0));
+
+			const run = lastRunEntry();
+			// 0.01 (assistant turn) + 0.02 (usage entry) + 0.005 (compaction).
+			expect(run.cost).toBeCloseTo(0.035);
+			const records = fakePi.appendUsage.mock.calls.map(
+				([record]) => record as { usage: { cost: { total: number } } },
+			);
+			expect(records).toHaveLength(1);
+			expect(records.reduce((sum, record) => sum + record.usage.cost.total, 0)).toBeCloseTo(0.035);
+		} finally {
+			delete (mocks.session as unknown as Record<string, unknown>).sessionManager;
+		}
+	});
+
+	/**
+	 * Issue #648 review r2: the host also sums `toolResult` usage, so the run's
+	 * money must include a tool's side spend — while `turns` stays assistant-only
+	 * (a toolResult is not a turn, and it owns no context window).
+	 */
+	it("counts a toolResult's usage in the recorded cost but not as a turn (#648 r2)", async () => {
+		mocks.session.prompt.mockResolvedValue(undefined);
+		mocks.session.messages = [
+			turn("anthropic", "claude-sonnet-4-5", 0.01),
+			{ role: "toolResult", toolName: "bash", usage: hostUsage(0.03) },
+		];
+
+		await spawnBackgroundSession(fakePi as never, fakeCtx as never, { task: "tool side spend" });
+		await new Promise((r) => setTimeout(r, 0));
+
+		const run = lastRunEntry();
+		expect(run.cost).toBeCloseTo(0.04);
+		expect(run.turns).toBe(1);
+		const records = fakePi.appendUsage.mock.calls.map(
+			([record]) => record as { provider: string; model: string; usage: { cost: { total: number } } },
+		);
+		expect(records).toHaveLength(1);
+		expect(`${records[0].provider}/${records[0].model}`).toBe("anthropic/claude-sonnet-4-5");
+		expect(records[0].usage.cost.total).toBeCloseTo(0.04);
+	});
+
+	/**
+	 * Issue #648 review r2 (MAJOR): the amendment latch is CONSUMED by the write
+	 * that used it.
+	 *
+	 * The reproduction is the reviewer's: deadline snapshot → the settle amends it
+	 * → a LATER step of the same settle handler throws (here `completeTranscript`
+	 * hits EACCES on a read-only transcript file) → the catch-all
+	 * `markTerminalBestEffort` calls the terminal choke point a second time. With
+	 * the snapshot still set, that second call amends AGAIN and appends the same
+	 * money: the run's spend is counted twice in the footer. Before #648 the same
+	 * defect duplicated only a record; now it duplicates money.
+	 */
+	it("a SECOND terminal call after the amendment writes nothing: the run's spend lands once (#648 r2 latch)", async () => {
+		vi.useFakeTimers();
+		let settle!: () => void;
+		let fail!: (err: Error) => void;
+		const prompt = new Promise<void>((resolve, reject) => {
+			settle = resolve;
+			fail = reject;
+		});
+		void settle;
+		mocks.session.prompt.mockReturnValue(prompt);
+		mocks.session.messages = [turn("anthropic", "claude-sonnet-4-5", 0.01)];
+		const agent = await spawnBackgroundSession(fakePi as never, fakeCtx as never, {
+			task: "deadline, amendment, then a second terminal call",
+			timeout: 5000,
+		});
+		let completeSpy: ReturnType<typeof vi.spyOn> | undefined;
+		try {
+			// 1. The deadline snapshot: a classification record, and NOT a measurement.
+			await vi.advanceTimersByTimeAsync(5001);
+			expect(terminalRunEntries()).toHaveLength(1);
+			expect(fakePi.appendUsage).not.toHaveBeenCalled();
+
+			// 2. The late settle amends the snapshot and appends the measured spend…
+			mocks.session.messages = [
+				turn("anthropic", "claude-sonnet-4-5", 0.02),
+				turn("openai", "gpt-5", 0.03),
+			];
+			// …and a LATER step of the same settle handler throws, which is exactly the
+			// chain that drives the catch-all into a second terminal call. The fault is
+			// one the TEST owns (`completeTranscript`, the step immediately after the
+			// finalize), not the upstream defect the spec leaves out of scope — so this
+			// pin keeps reddening a restored one-way latch even after the transcript
+			// surface is made throw-free.
+			completeSpy = vi.spyOn(transcriptModule, "completeTranscript").mockImplementationOnce(() => {
+				throw new Error("a settle-handler step threw after the amendment");
+			});
+			fail(new Error("the prompt died"));
+			await vi.advanceTimersByTimeAsync(0);
+
+			// TWO records — the snapshot and the ONE amendment — and one usage entry
+			// per model group. A third record means the latch was not consumed.
+			expect(terminalRunEntries()).toHaveLength(2);
+			const records = fakePi.appendUsage.mock.calls.map(
+				([record]) => record as { provider: string; model: string; usage: { cost: { total: number } } },
+			);
+			expect(records.map((record) => `${record.provider}/${record.model}`)).toEqual([
+				"anthropic/claude-sonnet-4-5",
+				"openai/gpt-5",
+			]);
+			expect(records.reduce((sum, record) => sum + record.usage.cost.total, 0)).toBeCloseTo(0.05);
+		} finally {
+			completeSpy?.mockRestore();
+			vi.useRealTimers();
+		}
 	});
 });

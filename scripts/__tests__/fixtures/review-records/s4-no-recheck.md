@@ -1,8 +1,8 @@
 <!--
-Regression fixture S4 (issue 487) — a merged unit's record as it reached the gate.
-Provenance: PR 484, "boot recovery + terminal notifier". Every field is present except the
-classifier recheck — the conductor added that line by hand before the merge.
-Expected: rejected, named reason `missing-recheck`.
+Regression fixture S4 (issue 487 / #655) — a merged unit's record as it reached the gate.
+Provenance: PR 484, "boot recovery + terminal notifier". Every surviving field is present,
+with no `jev-recheck:` line (retired by #655).
+Expected: accepted (positive control — a record without `jev-recheck:` is valid after #655).
 -->
 
 # Review record — PR #484 (S4: boot recovery + terminal notifier), adversarial C1

@@ -10,19 +10,19 @@
  *
  * THREE NAMED SCENARIOS, so `require-executed` can run each one alone (and prove it ran something):
  *
- *   • `six-section fixture`     all six sections against one fixture, including a PR past GitHub CLI's
+ *   • `five-section fixture`    all five sections against one fixture, including a PR past GitHub CLI's
  *                               default limit of 30, a dirty worktree whose path holds a space, and
  *                               bank/review files on BOTH sides of a controlled handoff commit.
  *   • `partial source failures` every unavailable source is named, the exit is 2, and the sections that
  *                               could be read still print — including an unreadable worktree and a
  *                               missing `gh`. Positive emptiness ("older bank (0): none") is asserted to
  *                               differ from an unavailable source.
- *   • `simulated drop`          a separately spawned synthetic conductor process writes a ledger row, a
- *                               bank note and a PR, then SIGKILLs itself between stages. The reader is
- *                               run afterwards and must show the STALE declared next action beside the
- *                               CONTRARY durable PR/worktree facts. This is a synthetic conductor
- *                               process, NOT a real Pi session — the test name says so and the report
- *                               must not be read as a real-harness drop.
+ *   • `simulated drop`          a separately spawned synthetic conductor process writes a bank note and
+ *                               a PR, then SIGKILLs itself between stages. The reader is run afterwards
+ *                               and must show the STALE declared next action beside the CONTRARY durable
+ *                               PR/worktree facts. This is a synthetic conductor process, NOT a real Pi
+ *                               session — the test name says so and the report must not be read as a
+ *                               real-harness drop.
  *
  * Scope stated rather than implied: the stub `gh` returns JSON, so the GitHub-side parsing is pinned but
  * a live `gh` response shape is not (its fields are the ones `gh pr list --json` documents). The
@@ -54,7 +54,6 @@ const BASE_ISO = "2026-11-30T08:00:00.000Z";
 const HANDOFF_ISO = "2026-11-30T10:00:00.000Z";
 const HANDOFF_MS = Date.parse(HANDOFF_ISO);
 const VERIFIED = "1111111";
-const LEDGER_HEADER = "# jev-lines provenance — cutoff 2026-11-01T00:00:00.000Z";
 
 /** Content sentinels: the reader may print PATHS from the scratch root, never bytes. */
 const BANK_SENTINEL = "BANK-CONTENT-MUST-NOT-BE-PRINTED";
@@ -142,19 +141,8 @@ git status --short
 `;
 }
 
-function ledgerText(rows: string[]): string {
-	return `${LEDGER_HEADER}\n${rows.join("\n")}${rows.length === 0 ? "" : "\n"}`;
-}
-
-const LEDGER_ROWS = [
-	"2026-11-30T09:00:00.000Z\timpl-552\tjev: high (0.78) · C1 · worktree y",
-	"2026-11-30T09:30:00.000Z\treview-552\tjev: high (0.70) · C1 · worktree y",
-	"2026-11-30T09:45:00.000Z\trecheck-552\tjev: medium (0.50) · C2 · worktree y",
-];
-
 type FixtureOptions = {
 	prs?: Pr[];
-	ledger?: string;
 	index?: string;
 	/** `none` leaves the scratch root with an empty bank directory and no review directories. */
 	artifacts?: "default" | "none";
@@ -172,7 +160,6 @@ type Fixture = {
 	scratch: string;
 	bin: string;
 	prsPath: string;
-	ledgerPath: string;
 	handoffSha: string | null;
 	devHead: string;
 	cleanPath: string;
@@ -187,12 +174,11 @@ type Fixture = {
 
 /**
  * The fixture: a `dev` checkout (the cockpit), a clean worktree, a dirty worktree whose path holds a
- * space, a handoff commit at a fixed instant, a ledger, and bank/review artifacts an hour either side.
+ * space, a handoff commit at a fixed instant, and bank/review artifacts an hour either side.
  */
 function makeFixture(options: FixtureOptions = {}): Fixture {
 	const {
 		prs = makePrs(3),
-		ledger = ledgerText(LEDGER_ROWS),
 		index = handoffIndex(),
 		artifacts = "default",
 		handoff = "committed",
@@ -204,8 +190,6 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
 	git(repo, ["config", "user.email", "fixture@example.invalid"]);
 	git(repo, ["config", "user.name", "Fixture agent"]);
 	writeFileSync(join(repo, "tracked.txt"), "one\n");
-	mkdirSync(join(repo, ".pi"), { recursive: true });
-	writeFileSync(join(repo, ".pi", "jev-lines.log"), ledger);
 	commit(repo, "base", BASE_ISO);
 
 	mkdirSync(join(repo, ".development", "handoff"), { recursive: true });
@@ -259,7 +243,6 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
 		scratch,
 		bin,
 		prsPath,
-		ledgerPath: join(repo, ".pi", "jev-lines.log"),
 		handoffSha,
 		devHead,
 		cleanPath,
@@ -289,11 +272,11 @@ function runCli(fixture: Fixture, args: string[] = [], env: NodeJS.ProcessEnv = 
 	};
 }
 
-/** The lines of one rendered group in section 5, from its heading to the next non-indented line. */
+/** The lines of one rendered group in section 4, from its heading to the next non-indented line. */
 function groupText(report: string, heading: string): string {
 	const lines = report.split("\n");
 	const start = lines.findIndex((line) => line.startsWith(heading));
-	expect(start, `section 5 has no ${heading}`).toBeGreaterThanOrEqual(0);
+	expect(start, `section 4 has no ${heading}`).toBeGreaterThanOrEqual(0);
 	const group: string[] = [];
 	for (let index = start + 1; index < lines.length; index += 1) {
 		if (!lines[index].startsWith("  ")) break;
@@ -302,8 +285,8 @@ function groupText(report: string, heading: string): string {
 	return group.join("\n");
 }
 
-describe("six-section fixture", () => {
-	it("prints all six sections against real fixture facts", () => {
+describe("five-section fixture", () => {
+	it("prints all five sections against real fixture facts", () => {
 		const fixture = makeFixture({ prs: makePrs(35) });
 		const result = runCli(fixture);
 
@@ -332,17 +315,8 @@ describe("six-section fixture", () => {
 			`worktree ${fixture.spacePath} · branch feat-dirty · head ${fixture.spaceHead} · status dirty (1 changed, 1 untracked)`,
 		);
 
-		// Section 4 — the ledger in ledger order.
-		expect(report).toContain(`== 4. provenance ledger (last 10) ==`);
-		expect(report).toContain(`ledger: ${fixture.ledgerPath}`);
-		expect(report).toContain("rows: 3 of 3 (ledger order, oldest first)");
-		const first = report.indexOf(LEDGER_ROWS[0].split("\t")[2]);
-		const last = report.indexOf(LEDGER_ROWS[2].split("\t")[2]);
-		expect(first).toBeGreaterThanOrEqual(0);
-		expect(last).toBeGreaterThan(first);
-
-		// Section 5 — the handoff boundary, with artifacts on BOTH sides of it.
-		expect(report).toContain("== 5. bank and review artifacts vs the handoff boundary ==");
+		// Section 4 — the handoff boundary, with artifacts on BOTH sides of it.
+		expect(report).toContain("== 4. bank and review artifacts vs the handoff boundary ==");
 		expect(report).toContain(`handoff boundary: ${fixture.handoffSha} · 2026-11-30T10:00:00`);
 		expect(groupText(report, "newer bank (1):")).toContain(fixture.newerBank);
 		expect(groupText(report, "older bank (1):")).toContain(fixture.olderBank);
@@ -353,28 +327,16 @@ describe("six-section fixture", () => {
 		expect(report).not.toContain(BANK_SENTINEL);
 		expect(report).not.toContain(REVIEW_SENTINEL);
 
-		// Section 6 — the handoff commit, its Verified target, and prose labelled unverified.
-		expect(report).toContain("== 6. handoff commit and declared prose (unverified) ==");
+		// Section 5 — the handoff commit, its Verified target, and prose labelled unverified.
+		expect(report).toContain("== 5. handoff commit and declared prose (unverified) ==");
 		expect(report).toContain(`handoff commit: ${fixture.handoffSha} · 2026-11-30T10:00:00Z · handoff: controlled transition`);
 		expect(report).toContain(`handoff verified: ${VERIFIED}`);
 		expect(report).toContain("In flight (unverified prose): #552 implementation");
 		expect(report).toContain("Next action (unverified prose): implement #552");
 		expect(report).toContain("reconcile: the two prose lines above are declarations");
 
-		expect(report).toContain("loop-state: complete — 6 sections; exit 0");
+		expect(report).toContain("loop-state: complete — 5 sections; exit 0");
 		expect(report).not.toContain("incomplete:");
-	});
-
-	it("honours an explicit --last and keeps the ledger order", () => {
-		const fixture = makeFixture();
-		const result = runCli(fixture, ["--last", "2"]);
-
-		expect(result.status).toBe(0);
-		expect(result.stdout).toContain("== 4. provenance ledger (last 2) ==");
-		expect(result.stdout).toContain("rows: 2 of 3 (ledger order, oldest first)");
-		expect(result.stdout).not.toContain("jev: high (0.78) · C1 · worktree y");
-		expect(result.stdout).toContain("jev: high (0.70) · C1 · worktree y");
-		expect(result.stdout).toContain("jev: medium (0.50) · C2 · worktree y");
 	});
 
 	it("labels a PR inventory that exactly fills the requested limit as truncated, not complete", () => {
@@ -388,7 +350,7 @@ describe("six-section fixture", () => {
 		// The other sections still print.
 		expect(result.stdout).toContain("== 1. dev tip and the dev worktree ==");
 		expect(result.stdout).toContain("== 3. registered worktrees ==");
-		expect(result.stdout).toContain("== 5. bank and review artifacts vs the handoff boundary ==");
+		expect(result.stdout).toContain("== 4. bank and review artifacts vs the handoff boundary ==");
 	});
 
 	it("prints pending checks honestly and names an undeterminable check state incomplete", () => {
@@ -425,7 +387,7 @@ describe("partial source failures", () => {
 		return bin;
 	}
 
-	it("a missing gh leaves sections 1 and 3–6 printed and exits 2", () => {
+	it("a missing gh leaves sections 1 and 3–5 printed and exits 2", () => {
 		const fixture = makeFixture();
 		const result = runCli(fixture, [], { PATH: pathWithGitOnly(fixture) });
 
@@ -434,36 +396,9 @@ describe("partial source failures", () => {
 		expect(result.stdout).toContain("unavailable — gh could not run (ENOENT)");
 		expect(result.stdout).toContain("== 1. dev tip and the dev worktree ==");
 		expect(result.stdout).toContain("== 3. registered worktrees ==");
-		expect(result.stdout).toContain("== 4. provenance ledger (last 10) ==");
-		expect(result.stdout).toContain("== 5. bank and review artifacts vs the handoff boundary ==");
-		expect(result.stdout).toContain("== 6. handoff commit and declared prose (unverified) ==");
+		expect(result.stdout).toContain("== 4. bank and review artifacts vs the handoff boundary ==");
+		expect(result.stdout).toContain("== 5. handoff commit and declared prose (unverified) ==");
 		expect(result.stdout).toContain("incomplete: gh could not run (ENOENT)");
-	});
-
-	it("a malformed ledger is named as unavailable, never as zero rows", () => {
-		const fixture = makeFixture({ ledger: `${LEDGER_HEADER}\n2026-11-30T09:00:00.000Z\tonly-two-columns\n` });
-		const result = runCli(fixture);
-
-		expect(result.status).toBe(2);
-		expect(result.stdout).toContain("== 4. provenance ledger (last 10) ==");
-		expect(result.stdout).toContain("unavailable — malformed:");
-		expect(result.stdout).not.toContain("rows: 0");
-		expect(result.stdout).toContain("incomplete: provenance ledger malformed");
-		// Independent sections survive the failure.
-		expect(result.stdout).toContain("== 1. dev tip and the dev worktree ==");
-		expect(result.stdout).toContain("== 3. registered worktrees ==");
-	});
-
-	it("a missing ledger is named as unavailable, never as zero rows", () => {
-		const fixture = makeFixture({ ledger: "" });
-		rmSync(fixture.ledgerPath);
-		const result = runCli(fixture);
-
-		expect(result.status).toBe(2);
-		expect(result.stdout).toContain("unavailable — missing; rows are unknown, not zero");
-		expect(result.stdout).not.toContain("rows: 0");
-		expect(result.stdout).toContain("incomplete: provenance ledger unavailable (missing)");
-		expect(result.stdout).toContain("== 1. dev tip and the dev worktree ==");
 	});
 
 	it("an unavailable scratch root is named while the repo sections print", () => {
@@ -471,11 +406,11 @@ describe("partial source failures", () => {
 		const result = runCli(fixture, ["--scratch-root", join(fixture.base, "no-such-scratch")]);
 
 		expect(result.status).toBe(2);
-		expect(result.stdout).toContain("== 5. bank and review artifacts vs the handoff boundary ==");
+		expect(result.stdout).toContain("== 4. bank and review artifacts vs the handoff boundary ==");
 		expect(result.stdout).toContain("scratch root unavailable");
 		expect(result.stdout).toContain("incomplete: scratch root missing");
 		expect(result.stdout).toContain("== 1. dev tip and the dev worktree ==");
-		expect(result.stdout).toContain("rows: 3 of 3 (ledger order, oldest first)");
+		expect(result.stdout).toContain("== 3. registered worktrees ==");
 	});
 
 	it("an unreadable worktree is named individually and the others still print", () => {
@@ -503,16 +438,14 @@ describe("partial source failures", () => {
 		// The requested artifact listing still prints (unclassified), and the other sections survive.
 		expect(result.stdout).toContain("unclassified bank (2):");
 		expect(result.stdout).toContain("== 1. dev tip and the dev worktree ==");
-		expect(result.stdout).toContain("== 4. provenance ledger (last 10) ==");
-		expect(result.stdout).toContain("== 6. handoff commit and declared prose (unverified) ==");
+		expect(result.stdout).toContain("== 5. handoff commit and declared prose (unverified) ==");
 	});
 
 	it("positive emptiness is rendered differently from an unavailable source", () => {
-		const fixture = makeFixture({ ledger: ledgerText([]), artifacts: "none" });
+		const fixture = makeFixture({ artifacts: "none" });
 		const result = runCli(fixture);
 
 		expect(result.status).toBe(0);
-		expect(result.stdout).toContain("rows: 0 (ledger present, cutoff 2026-11-01T00:00:00.000Z — genuinely empty, not unavailable)");
 		expect(result.stdout).toContain("newer bank (0): none");
 		expect(result.stdout).toContain("older bank (0): none");
 		expect(result.stdout).toContain("newer review (0): none");
@@ -534,16 +467,15 @@ describe("simulated drop", () => {
 		const bankNote = join(fixture.scratch, "bank", "impl-552.md");
 		writeFileSync(
 			conductor,
-			`import { appendFileSync, writeFileSync } from "node:fs";
-const [ledger, prs, bank] = process.argv.slice(2);
-appendFileSync(ledger, \`\${new Date().toISOString()}\\tconductor-impl\\tjev: high (0.78) \\u00b7 C1 \\u00b7 worktree y\\n\`);
+			`import { writeFileSync } from "node:fs";
+const [prs, bank] = process.argv.slice(2);
 writeFileSync(prs, JSON.stringify([{ number: 900, headRefOid: "${headOf(900)}", mergeable: "MERGEABLE", statusCheckRollup: [{ __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" }] }]));
 writeFileSync(bank, "stage: implementation complete; review is next\\n");
 // Terminate BETWEEN stages, before the conductor could write the handoff's next action.
 process.kill(process.pid, "SIGKILL");
 `,
 		);
-		const killed = spawnSync(process.execPath, [conductor, fixture.ledgerPath, fixture.prsPath, bankNote], { encoding: "utf8" });
+		const killed = spawnSync(process.execPath, [conductor, fixture.prsPath, bankNote], { encoding: "utf8" });
 		expect(killed.signal).toBe("SIGKILL"); // the drop is real for this subprocess; the conductor is synthetic
 
 		const result = runCli(fixture);
@@ -558,7 +490,6 @@ process.kill(process.pid, "SIGKILL");
 		expect(report).toContain(`PR #900: head ${headOf(900)} · checks passing (1) · mergeable MERGEABLE`);
 		expect(report).toContain(`worktree ${fixture.cleanPath} · branch feat-clean · head ${fixture.cleanHead} · status clean`);
 		expect(groupText(report, "newer bank (1):")).toContain(bankNote);
-		expect(report).toContain("conductor-impl");
 	});
 });
 
@@ -589,11 +520,8 @@ describe("parsers", () => {
 		expect(summarizeChecks([{ __typename: "StatusContext", state: "PENDING" }])).toBe("checks pending (1 of 1)");
 	});
 
-	it("refuses a bad --last as usage", () => {
-		expect(parseArgs(["--last", "0"]).ok).toBe(false);
-		expect(parseArgs(["--last", "many"]).ok).toBe(false);
-		expect(parseArgs(["--last", "1001"]).ok).toBe(false);
-		expect(parseArgs(["--last", "3"]).ok).toBe(true);
+	it("refuses unknown flags as usage", () => {
 		expect(parseArgs(["--nope"]).ok).toBe(false);
+		expect(parseArgs(["--last", "3"]).ok).toBe(false);
 	});
 });

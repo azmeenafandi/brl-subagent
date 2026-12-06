@@ -8,8 +8,8 @@
  *     the one that fails — the marker is not a Want, a fence is not body text,
  *     an empty answer cell is not a decision, the zero-decision form is valid,
  *     and an empty escape reason is not a reason.
- * T13 (validator half): a `jev:` line LATER in the body still satisfies the
- *     existing Jev check — the block does not have to contain it.
+ * T13 (validator half): an opted-in dispatch with a valid header and no extra
+ *     metadata lines passes without refusal.
  */
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -43,8 +43,6 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const JEV = "jev: medium (0.58) · C2 · worktree y";
-
 /** The brief shape the contract accepts — the baseline every fixture perturbs. */
 const VALID_BRIEF = [
 	"## Want",
@@ -74,7 +72,7 @@ function gate(task: string, cwd: string) {
 
 describe("T2 — `dispatch: impl` requires a brief", () => {
 	it("T2 — impl with no brief line is refused, naming the missing form", () => {
-		const result = gate(`dispatch: impl\n${JEV}\n\nImplement the thing.`, project());
+		const result = gate("dispatch: impl\n\nImplement the thing.", project());
 		expect(result.valid).toBe(false);
 		const text = result.errors.join("\n");
 		expect(text).toContain("`dispatch: impl` requires a brief");
@@ -83,7 +81,7 @@ describe("T2 — `dispatch: impl` requires a brief", () => {
 	});
 
 	it("T2 — a review dispatch needs no brief at all", () => {
-		const result = gate(`dispatch: review\n${JEV}\n\nReview the change.`, project());
+		const result = gate("dispatch: review\n\nReview the change.", project());
 		expect(result.errors).toEqual([]);
 		expect(result.valid).toBe(true);
 	});
@@ -96,7 +94,7 @@ describe("T2 — `dispatch: impl` requires a brief", () => {
 describe("T6 — the check follows the dispatch cwd's manifest", () => {
 	it("T6 — an opted-in tree refuses a brief the tree does not carry", () => {
 		const stale = project();
-		const result = gate(`dispatch: impl\nbrief: consider-tax\n${JEV}\n\nImplement it.`, stale);
+		const result = gate("dispatch: impl\nbrief: consider-tax\n\nImplement it.", stale);
 		expect(result.valid).toBe(false);
 		const text = result.errors.join("\n");
 		expect(text).toContain(path.join(stale, "briefs", "consider-tax.md"));
@@ -132,7 +130,7 @@ describe("T12 — the brief's content predicates, one fixture per shape", () => 
 			"",
 			"confirmed: 2026-11-28 by azmeen",
 		].join("\n");
-		const result = gate(`dispatch: impl\nbrief: hollow-marker\n${JEV}\n\nImplement it.`, project({ "hollow-marker": hollow }));
+		const result = gate("dispatch: impl\nbrief: hollow-marker\n\nImplement it.", project({ "hollow-marker": hollow }));
 		expect(result.valid).toBe(false);
 		expect(result.errors.join("\n")).toContain("`## Want` is empty");
 	});
@@ -144,14 +142,14 @@ describe("T12 — the brief's content predicates, one fixture per shape", () => 
 			"Make the factory's front door enforceable.",
 			["```", "Make the factory's front door enforceable.", "```"].join("\n"),
 		);
-		const result = gate(`dispatch: impl\nbrief: fenced-only\n${JEV}\n\nImplement it.`, project({ "fenced-only": fenced }));
+		const result = gate("dispatch: impl\nbrief: fenced-only\n\nImplement it.", project({ "fenced-only": fenced }));
 		expect(result.valid).toBe(false);
 		expect(result.errors.join("\n")).toContain("`## Want` is empty");
 	});
 
 	it("T12c — `empty-cell` is refused: the answer cell must be non-whitespace", () => {
 		const emptyCell = VALID_BRIEF.replace("| Gate scope | the code-writing dispatch | boundary A |", "| Gate scope |   | boundary A |");
-		const result = gate(`dispatch: impl\nbrief: empty-cell\n${JEV}\n\nImplement it.`, project({ "empty-cell": emptyCell }));
+		const result = gate("dispatch: impl\nbrief: empty-cell\n\nImplement it.", project({ "empty-cell": emptyCell }));
 		expect(result.valid).toBe(false);
 		expect(result.errors.join("\n")).toContain("`## Settled decisions` is empty");
 	});
@@ -168,7 +166,7 @@ describe("T12 — the brief's content predicates, one fixture per shape", () => 
 			"confirmed: 2026-11-28 by azmeen",
 		].join("\n");
 		const result = gate(
-			`dispatch: impl\nbrief: zero-decision-last\n${JEV}\n\nImplement it.`,
+			"dispatch: impl\nbrief: zero-decision-last\n\nImplement it.",
 			project({ "zero-decision-last": zeroDecision }),
 		);
 		expect(result.errors).toEqual([]);
@@ -188,7 +186,7 @@ describe("T12 — the brief's content predicates, one fixture per shape", () => 
 				"confirmed: 2026-11-28 by azmeen",
 			].join("\n");
 			const result = gate(
-				`dispatch: impl\nbrief: zero-decision-empty-reason\n${JEV}\n\nImplement it.`,
+				"dispatch: impl\nbrief: zero-decision-empty-reason\n\nImplement it.",
 				project({ "zero-decision-empty-reason": emptyReason }),
 			);
 			expect(result.valid, `fixture value ${JSON.stringify(value)}`).toBe(false);
@@ -198,7 +196,7 @@ describe("T12 — the brief's content predicates, one fixture per shape", () => 
 
 	it("T12 — a signed brief in the tree passes", () => {
 		const result = gate(
-			`dispatch: impl\nbrief: consider-tax\n${JEV}\n\nImplement it.`,
+			"dispatch: impl\nbrief: consider-tax\n\nImplement it.",
 			project({ "consider-tax": VALID_BRIEF }),
 		);
 		expect(result.errors).toEqual([]);
@@ -213,7 +211,7 @@ describe("T12 — the brief's content predicates, one fixture per shape", () => 
 describe("a missing brief names the path and the fix", () => {
 	it("names the exact path, and says how to bring the brief in", () => {
 		const root = project();
-		const result = gate(`dispatch: impl\nbrief: consider-tax\n${JEV}\n\nImplement it.`, root);
+		const result = gate("dispatch: impl\nbrief: consider-tax\n\nImplement it.", root);
 		const text = result.errors.join("\n");
 		expect(text).toContain(path.join(root, "briefs", "consider-tax.md"));
 		expect(text).toMatch(/commit the brief/i);
@@ -221,12 +219,12 @@ describe("a missing brief names the path and the fix", () => {
 });
 
 // ---------------------------------------------------------------------------
-// T13 (validator half) — the Jev line may live later in the body
+// T13 (validator half) — opted-in dispatch needs only the dispatch header (#655)
 // ---------------------------------------------------------------------------
 
-describe("T13 — the block and the Jev line are independent", () => {
-	it("T13 — a `jev:` line later in the body still satisfies the existing Jev check", () => {
-		const task = [`dispatch: probe`, "", "Do the work.", "", JEV].join("\n");
+describe("T13 — a valid dispatch header passes without extra metadata lines", () => {
+	it("T13 — an opted-in probe dispatch with only `dispatch: probe` passes", () => {
+		const task = ["dispatch: probe", "", "Do the work."].join("\n");
 		const result = gate(task, project());
 		expect(result.errors).toEqual([]);
 		expect(result.valid).toBe(true);

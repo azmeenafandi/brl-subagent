@@ -43,9 +43,17 @@ describe("T1 — parseDispatchHeader accepts the four kinds", () => {
 	}
 
 	it("T1 — a missing dispatch line is refused, naming the form", () => {
-		const verdict = parseDispatchHeader("jev: high (0.4) · C2 · worktree n\n\nDo the work.");
+		const verdict = parseDispatchHeader("Do the work.");
 		expectFormsQuoted(verdict);
 		expect(verdict.reason).toContain("missing dispatch header");
+	});
+
+	it("A1 — a leading `jev:` line before `dispatch:` is refused as a missing dispatch header, with no `jev` in the refusal", () => {
+		const verdict = parseDispatchHeader("jev: medium (0.7) · C2 · worktree y\ndispatch: impl\nbrief: consider-tax\n\nDo the work.");
+		expectFormsQuoted(verdict);
+		expect(verdict.reason).toContain("missing dispatch header");
+		expect(verdict.reason).toContain("the block must be the first content");
+		expect(verdict.reason.toLowerCase()).not.toContain("jev");
 	});
 
 	it("T1 — an unknown kind is refused, naming the allowed set", () => {
@@ -86,7 +94,6 @@ describe("T3 — a review task quoting `dispatch: impl` stays valid", () => {
 	it("T3 — an inline quote of the forms does not become the declaration", () => {
 		const task = [
 			"dispatch: review",
-			"jev: medium (0.58) · C2 · worktree y",
 			"",
 			"Review the gate. It refuses a task whose block says `dispatch: impl` and carries no `brief: <slug>`.",
 		].join("\n");
@@ -100,7 +107,6 @@ describe("T3 — a review task quoting `dispatch: impl` stays valid", () => {
 	it("T3 — a fenced example of the block does not become the declaration", () => {
 		const task = [
 			"dispatch: review",
-			"jev: medium (0.58) · C2 · worktree y",
 			"",
 			"Review this body. The example it must accept:",
 			"```",
@@ -167,14 +173,14 @@ describe("T13 — the block's boundary", () => {
 	});
 
 	it("T13 — a leading BOM and leading blank lines do not hide the block", () => {
-		const { header } = splitDispatchHeader("\uFEFF\n\ndispatch: probe\njev: low (0.2) · C1 · worktree n\n\nDo it.");
-		expect(header).toBe("dispatch: probe\njev: low (0.2) · C1 · worktree n");
+		const { header } = splitDispatchHeader("\uFEFF\n\ndispatch: impl\nbrief: consider-tax\n\nDo it.");
+		expect(header).toBe("dispatch: impl\nbrief: consider-tax");
 		expect(parseDispatchHeader("\uFEFF\n\ndispatch: probe\n\nDo it.").ok).toBe(true);
 	});
 
 	it("T13 — CRLF task text splits the same way", () => {
-		const { header, body } = splitDispatchHeader("dispatch: probe\r\njev: low (0.2) · C1 · worktree n\r\n\r\nDo it.");
-		expect(header).toBe("dispatch: probe\njev: low (0.2) · C1 · worktree n");
+		const { header, body } = splitDispatchHeader("dispatch: impl\r\nbrief: consider-tax\r\n\r\nDo it.");
+		expect(header).toBe("dispatch: impl\nbrief: consider-tax");
 		// The blank separator ENDS the block, so it is the body's first line.
 		expect(body).toBe("\nDo it.");
 	});

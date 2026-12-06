@@ -12,6 +12,7 @@
 
 import type { TranscriptMessage, TranscriptContentBlock, TranscriptToolCallBlock } from "./transcript-tail";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import type { Usage } from "@earendil-works/pi-ai";
 import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -29,6 +30,7 @@ import {
 	SUBAGENT_SIGNAL_KILLED_MESSAGE,
 	type SubagentResult,
 	type SubagentToolOptions,
+	type SubagentUsageGroup,
 	type UsageStats,
 	type ThinkingLevel,
 } from "./types";
@@ -159,6 +161,59 @@ export function __registerActiveChildForTest(proc: ChildProcess, marker?: string
 	return () => {
 		activeChildren.delete(token);
 	};
+}
+
+/**
+ * #244: the escalations this module started and nobody awaited. The abort handler
+ * and the timeout handler both `trackEscalation(...)` their `escalateKill(...)`
+ * — `launchForeground` settles on the child's `close`, which the escalation does
+ * NOT gate, so "the run returned" does not imply "the escalation finished". A
+ * test that resets its `/proc` fixtures on return would then be reading the
+ * kernel mid-escalation; `__awaitEscalationsForTest` is how it waits instead.
+ *
+ * Inert in production (an entry per escalation that removes itself on settle),
+ * and the AWAIT is gated, so no production caller can wait here.
+ */
+const inFlightEscalations = new Set<Promise<unknown>>();
+
+/**
+ * Register an escalation for test draining. Settles the entry on BOTH outcomes
+ * via `then` (not `.finally`, whose chained promise would carry a rejection
+ * nobody handles): `escalateKill` is documented as never rejecting over a target
+ * that vanished, but a throwing `sleep` still must not leave a stale entry that
+ * would hang `__awaitEscalationsForTest` forever.
+ */
+function trackEscalation(escalation: Promise<unknown>): void {
+	inFlightEscalations.add(escalation);
+	const settle = () => {
+		inFlightEscalations.delete(escalation);
+	};
+	void escalation.then(settle, settle);
+}
+
+/**
+ * #244: TEST-ONLY drain of the in-flight abort/timeout escalations. Throws
+ * outside the test environment (same runtime gate as
+ * `__setEscalationTimingForTest`): production has no caller that should wait on
+ * a queue it never observes, and a stray import must not turn a kill into a
+ * join.
+ *
+ * Loops: `await`ing the CURRENT set can settle an escalation that spun off no
+ * new one, but a settled promise is removed by its own `then` BEFORE the await
+ * resumes only if it settled first — re-checking `size` after every await is
+ * what makes "empty" mean empty rather than "empty at the last sample". Never
+ * rejects on a failed escalation (`allSettled`): a test drains, it does not
+ * assert a kill's success.
+ */
+export async function __awaitEscalationsForTest(): Promise<void> {
+	if (!isTestEnvironment()) {
+		throw new Error(
+			"__awaitEscalationsForTest() is test-only and cannot run in production.",
+		);
+	}
+	while (inFlightEscalations.size > 0) {
+		await Promise.allSettled([...inFlightEscalations]);
+	}
 }
 
 /**
@@ -533,6 +588,242 @@ export function accumulateUsage(
 }
 
 // ---------------------------------------------------------------------------
+// Issue #648: per-model usage groups (the footer's subagent spend)
+// ---------------------------------------------------------------------------
+
+/**
+ * Is this value a JSON object (a message, an entry, a usage record)?
+ * Kept local: the grouping helpers read untyped stream/session records.
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+/** The model half of a usage record may be `model` or the responses-API `responseModel`. */
+function nonEmptyString(value: unknown): string | undefined {
+	return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function emptyHostUsage(): Usage {
+	return {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+}
+
+/** Add one host `Usage` onto an accumulated group. Absent fields contribute 0. */
+function addHostUsage(target: Usage, src: Record<string, unknown>): void {
+	const cost = isRecord(src.cost) ? src.cost : {};
+	target.input += typeof src.input === "number" ? src.input : 0;
+	target.output += typeof src.output === "number" ? src.output : 0;
+	target.cacheRead += typeof src.cacheRead === "number" ? src.cacheRead : 0;
+	target.cacheWrite += typeof src.cacheWrite === "number" ? src.cacheWrite : 0;
+	target.totalTokens += typeof src.totalTokens === "number" ? src.totalTokens : 0;
+	target.cost.input += typeof cost.input === "number" ? cost.input : 0;
+	target.cost.output += typeof cost.output === "number" ? cost.output : 0;
+	target.cost.cacheRead += typeof cost.cacheRead === "number" ? cost.cacheRead : 0;
+	target.cost.cacheWrite += typeof cost.cacheWrite === "number" ? cost.cacheWrite : 0;
+	target.cost.total += typeof cost.total === "number" ? cost.total : 0;
+}
+
+/** "entirely zero" = every token bucket AND every cost component is 0 (the drop rule). */
+function isZeroHostUsage(usage: Usage): boolean {
+	return (
+		usage.input === 0 &&
+		usage.output === 0 &&
+		usage.cacheRead === 0 &&
+		usage.cacheWrite === 0 &&
+		usage.totalTokens === 0 &&
+		usage.cost.input === 0 &&
+		usage.cost.output === 0 &&
+		usage.cost.cacheRead === 0 &&
+		usage.cost.cacheWrite === 0 &&
+		usage.cost.total === 0
+	);
+}
+
+/** A group addressable by the host's own `${provider}/${model}` breakdown key. */
+interface GroupSlot {
+	provider: string;
+	model: string;
+	usage: Usage;
+}
+
+function groupKey(provider: string, model: string): string {
+	return `${provider}\u0000${model}`;
+}
+
+/** Fold one usage record into the group map. A record without usage is skipped. */
+function foldUsage(
+	groups: Map<string, GroupSlot>,
+	provider: string,
+	model: string,
+	usage: unknown,
+): void {
+	if (!isRecord(usage)) return;
+	const key = groupKey(provider, model);
+	let group = groups.get(key);
+	if (!group) {
+		group = { provider, model, usage: emptyHostUsage() };
+		groups.set(key, group);
+	}
+	addHostUsage(group.usage, usage);
+}
+
+/** pi's breakdown key uses `responseModel ?? model`; absent names degrade honestly. */
+function messageModel(msg: Record<string, unknown>): { provider: string; model: string } {
+	return {
+		provider: nonEmptyString(msg.provider) ?? "unknown",
+		model: nonEmptyString(msg.responseModel) ?? nonEmptyString(msg.model) ?? "unknown",
+	};
+}
+
+/** The model a compaction/branch-summary call is attributed to (it carries no model). */
+function lastAssistantModel(
+	messages: ReadonlyArray<unknown> | undefined,
+): { provider: string; model: string } | undefined {
+	const list = messages ?? [];
+	for (let index = list.length - 1; index >= 0; index--) {
+		const msg = list[index];
+		if (isRecord(msg) && msg.role === "assistant") return messageModel(msg);
+	}
+	return undefined;
+}
+
+/** `provider/model-id` (the run record's folded model string) → its two halves. */
+function parseModelString(model: string | undefined): { provider: string; model: string } | undefined {
+	if (!model) return undefined;
+	const slash = model.indexOf("/");
+	if (slash <= 0 || slash === model.length - 1) return undefined;
+	return { provider: model.slice(0, slash), model: model.slice(slash + 1) };
+}
+
+function finalizeGroups(groups: Map<string, GroupSlot>): SubagentUsageGroup[] {
+	return [...groups.values()].filter((group) => !isZeroHostUsage(group.usage));
+}
+
+/** The model a usage record that names no model is attributed to (it carries none). */
+function provenanceAttribution(
+	messages: ReadonlyArray<unknown> | undefined,
+	fallbackModel?: string,
+): { provider: string; model: string } {
+	return (
+		lastAssistantModel(messages) ??
+		parseModelString(fallbackModel) ??
+		{ provider: "unknown", model: "unknown" }
+	);
+}
+
+/**
+ * Fold one message list into the group map (one rule, two callers).
+ *
+ * Assistant turns key their OWN `provider` + `responseModel ?? model`. A
+ * `toolResult` message carries `Usage` (the tool's side spend) but NO model, so
+ * it joins the group of the run's last assistant message — the attribution rule
+ * the spec already accepts for compaction, and the same `Tools/summaries` bucket
+ * the host's own breakdown files it under (issue #648 review r2). Dropping it
+ * under-counts the money the footer exists to report.
+ */
+function foldMessageUsage(
+	groups: Map<string, GroupSlot>,
+	messages: ReadonlyArray<unknown> | undefined,
+	attribution: { provider: string; model: string },
+): void {
+	for (const msg of messages ?? []) {
+		if (!isRecord(msg)) continue;
+		if (msg.role === "assistant") {
+			const { provider, model } = messageModel(msg);
+			foldUsage(groups, provider, model, msg.usage);
+		} else if (msg.role === "toolResult" && msg.usage) {
+			foldUsage(groups, attribution.provider, attribution.model, msg.usage);
+		}
+	}
+}
+
+/**
+ * Issue #648 (Q3): group a run's messages into the host footer's per-model key
+ * — `provider` + `responseModel ?? model` — and sum each group's usage in the
+ * host's `Usage` shape. Groups whose usage is entirely zero are DROPPED: a run
+ * that measured nothing contributes no footer entry.
+ *
+ * Two sources come from `messages`: assistant turns, and `toolResult` usage (a
+ * tool's own spend, attributed like compaction — see {@link foldMessageUsage}).
+ * Pure: no I/O, no clock. The foreground path passes `result.messages`.
+ */
+export function usageGroupsFrom(messages: ReadonlyArray<unknown> | undefined): SubagentUsageGroup[] {
+	const groups = new Map<string, GroupSlot>();
+	foldMessageUsage(groups, messages, provenanceAttribution(messages));
+	return finalizeGroups(groups);
+}
+
+/**
+ * Issue #648 (Q4/C): the BACKGROUND path's grouping. The child's own footer sums
+ * FOUR sources — assistant messages, `toolResult` usage, `type: "usage"` entries
+ * and `compaction`/`branch_summary` usage — so a run's recorded spend must
+ * include all four or it cannot equal what the child would have reported.
+ *
+ * A `usage` entry names its own provider/model. A compaction/branch-summary
+ * entry does NOT, so it is attributed to the model of the run's last assistant
+ * message (falling back to `fallbackModel`, the run record's folded
+ * `provider/model-id`); the spec states this so the number stays explainable.
+ * `toolResult` messages take the same attribution — {@link foldMessageUsage}.
+ * Pure, like {@link usageGroupsFrom}.
+ */
+export function usageGroupsFromSession(
+	messages: ReadonlyArray<unknown> | undefined,
+	entries: ReadonlyArray<unknown> | undefined,
+	fallbackModel?: string,
+): SubagentUsageGroup[] {
+	const groups = new Map<string, GroupSlot>();
+	const attribution = provenanceAttribution(messages, fallbackModel);
+	foldMessageUsage(groups, messages, attribution);
+	for (const entry of entries ?? []) {
+		if (!isRecord(entry)) continue;
+		if (entry.type === "usage") {
+			foldUsage(
+				groups,
+				nonEmptyString(entry.provider) ?? attribution.provider,
+				nonEmptyString(entry.model) ?? attribution.model,
+				entry.usage,
+			);
+		} else if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) {
+			foldUsage(groups, attribution.provider, attribution.model, entry.usage);
+		}
+	}
+	return finalizeGroups(groups);
+}
+
+/** Token/cost totals for a group list — the run record's `cost`/`tokensIn`/… derive from this. */
+export interface UsageGroupTotals {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	cost: number;
+}
+
+/**
+ * Sum the groups into the flattened totals our run record stores. Deriving the
+ * record's numbers from the SAME groups the footer receives is what makes the
+ * two agree by construction (issue #648).
+ */
+export function sumUsageGroups(groups: ReadonlyArray<SubagentUsageGroup>): UsageGroupTotals {
+	const totals: UsageGroupTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+	for (const group of groups) {
+		totals.input += group.usage.input;
+		totals.output += group.usage.output;
+		totals.cacheRead += group.usage.cacheRead;
+		totals.cacheWrite += group.usage.cacheWrite;
+		totals.cost += group.usage.cost.total;
+	}
+	return totals;
+}
+
+// ---------------------------------------------------------------------------
 // Abort handler
 // ---------------------------------------------------------------------------
 
@@ -556,11 +847,15 @@ function attachAbortHandler(
 		// a SIGTERM-ignoring child dead and skipped the force-kill. The same
 		// poll/early-exit wait `reapActiveChildren` uses means a cooperative child
 		// completes in ms while a stubborn one gets SIGKILL at the grace boundary.
-		void escalateKill([childTarget(proc)], {
-			graceMs: escalationTiming.graceMs,
-			pollMs: escalationTiming.pollMs,
-			sleep: realSleep,
-		});
+		// #244: tracked (not bare `void`), so a test can drain the escalation
+		// before its `/proc` fixtures go away.
+		trackEscalation(
+			escalateKill([childTarget(proc)], {
+				graceMs: escalationTiming.graceMs,
+				pollMs: escalationTiming.pollMs,
+				sleep: realSleep,
+			}),
+		);
 	};
 	if (signal.aborted) killProc();
 	else signal.addEventListener("abort", killProc, { once: true });
@@ -1293,11 +1588,14 @@ ${msgBlock}`;
 						// Same REAL-exit check as the abort path (issue #303 — see there):
 						// `child.killed` flips on signal-sent, not process-death, so it would
 						// skip the SIGKILL for a SIGTERM-ignoring child.
-						void escalateKill([childTarget(proc)], {
-							graceMs: escalationTiming.graceMs,
-							pollMs: escalationTiming.pollMs,
-							sleep: realSleep,
-						});
+						// #244: tracked, same as the abort handler above.
+						trackEscalation(
+							escalateKill([childTarget(proc)], {
+								graceMs: escalationTiming.graceMs,
+								pollMs: escalationTiming.pollMs,
+								sleep: realSleep,
+							}),
+						);
 					}, timeout);
 					proc.on("close", () => clearTimeout(timer));
 				}

@@ -68,7 +68,7 @@
 # Selftest: `run.sh --selftest` runs the revised #504 plan's full table plus both incidences
 # (U1's piped merge-guard record, U4's piped tool) as named cases — pre-helper control first,
 # with `pipefail` explicitly off, so the defect and its fix are shown side by side. CI runs it
-# beside the Jev and sprint-metrics selftests.
+# beside the sprint-metrics and merge-guard selftests.
 
 set -uo pipefail
 # `set +e` explicitly, not merely "unset": a caller may run us under `bash -e` (GitHub Actions'
@@ -464,9 +464,9 @@ selftest() {
 	# ── 10. The incidences, replayed as named cases ──────────────────────
 	# U1: a FAILING merge-guard record read through `tail`. Pre-helper control FIRST, with
 	# `pipefail` explicitly off — the shell the incident ran in.
-	local record='scripts/__tests__/fixtures/review-records/s4-no-recheck.md'
+	local record
 	local fixture
-	for fixture in s4-no-recheck s5-fused-fields s6-findings-bank; do
+	for fixture in s5-fused-fields s6-findings-bank; do
 		record="scripts/__tests__/fixtures/review-records/${fixture}.md"
 		if [[ -f "${SCRIPT_DIR}/../../../${record}" ]]; then
 			case_begin "U1 pre-helper control: merge-guard --check-record <${fixture}> | tail -2 → 0 (THE DEFECT)"
@@ -486,15 +486,14 @@ selftest() {
 		fi
 	done
 
-	# The risk-weaker CLI case from the same incident: no filter hides it — the tool itself
-	# refuses a declared tier weaker than the RESOLVED recheck (#596: the line comes from the
-	# ledger's newest `recheck-<pr>` row, so the fixture is a synthetic ledger, never a live log).
-	case_begin 'U1 risk-weaker CLI: review-record refuses C3 declared over a C2 recheck → 1'
+	# The ancestor-writable CLI refusal: no filter hides it — the tool itself refuses
+	# a /tmp destination before writing a byte (#512).
+	case_begin 'U1 ancestor-writable CLI: review-record refuses --out inside /tmp → 1'
 	invoke -- node "${SCRIPT_DIR}/../../../scripts/review-record.mjs" --pr 592 --verdict approve \
-		--head 0123456789abcdef0123456789abcdef01234567 --risk C3 \
-		--log "${SCRIPT_DIR}/../../../scripts/__tests__/fixtures/review-logs/recheck-592.log" --findings - </dev/null
+		--head 0123456789abcdef0123456789abcdef01234567 --risk C2 \
+		--out "${tmpd}/record.md" --findings - </dev/null
 	assert_rc 1
-	assert_err_has 'risk-weaker-than-recheck'
+	assert_err_has 'ancestor-writable'
 	case_end
 
 	# U4: a tool exiting 1 with its output piped to `grep`, reported as 0. The original pipeline

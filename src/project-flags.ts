@@ -3,10 +3,9 @@
  * The umbrella project-local flags: `{"brl-subagent": {"processChecks": true}}` and
  * `{"brl-subagent": {"backgroundGuard": "worktree-guard"}}`.
  *
- * `processChecks` gates OUR process mechanisms — the Jev dispatch-line check
- * (#407/#412), rule 2's durable-shape auto-switch (#412), and the
- * engineering-bar injection (#421). It replaces the merged-but-unreleased
- * `requireJevLine`: one flag, one reader, no per-rule fields.
+ * `processChecks` gates OUR process mechanisms — the mandatory dispatch header
+ * & signed-brief check (#606), rule 2's durable-shape auto-switch (#412), and the
+ * engineering-bar injection (#421): one flag, one reader, no per-rule fields.
  *
  * Why one reader (issue #415): the shape rule shipped GLOBAL, so a user's
  * explicit `background: false` + timeout was overridden by our conductor

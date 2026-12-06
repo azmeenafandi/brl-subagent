@@ -147,8 +147,8 @@ exception is USED (Δ above the allowance) the run proceeds, prints one line
 one-line HTML comment ABOVE the table header, so the table stays contiguous (`--out` writes it
 there, never between rows: a line that is not a row ends a markdown table). `--reason` is
 mandatory and non-empty (either flag alone is a usage refusal, exit 2, before any log is read),
-because an exception is acknowledged and named, never silent — the shape of
-`.pi/jev-dispatch-exceptions.txt` plus `jev-check --exceptions`. SCOPE: the under-count branch
+because an exception is acknowledged and named, never silent — the shape of a recorded exception
+list whose reason travels with the artifact. SCOPE: the under-count branch
 only. A negative Δ is a counted dispatch that produced no spawn, which no reason can excuse, and
 a Δ above allowance + exception still fails, naming all of the numbers. `--reconcile-exception 0`
 is a no-op: it prints and appends exactly what a run without the flag does.
@@ -208,7 +208,8 @@ RETRY_SPAWN_MESSAGE = "Background run settled — transport auto-retry scheduled
 # NOT here on purpose, and measured: "Subagent failed: Subagent timed out …" (7 results) is a run
 # that STARTED and then died — it is a dispatch and a spawn, and the self-test pins that case.
 PREFLIGHT_REFUSAL_PHRASES = (
-    "missing jev dispatch line",
+    "missing jev dispatch line",  # historical — reads session logs written before #655
+    "missing dispatch header",
     "tool delegate_task not found",
     "validation failed for tool",
     "invalid outputfile",
@@ -620,10 +621,10 @@ def _result_row(ts, call_id, is_error, text="", tool="delegate_task"):
 
 
 # The two measured result dialects (#591 §2). REFUSAL_TEXT is a real pre-flight rejection
-# (the dispatch-line gate, 10 occurrences in the corpus); DIED_TEXT is a real failure AFTER
+# (the dispatch-header gate); DIED_TEXT is a real failure AFTER
 # the spawn (7 occurrences) and must stay COUNTED.
-REFUSAL_TEXT = ("missing Jev dispatch line: missing Jev dispatch line "
-                "(jev: <level> (<0.xx>) · C<1|2|3> · worktree <y|n>)")
+REFUSAL_TEXT = ("missing dispatch header: the task's first non-blank line must declare the kind. "
+                "The accepted dispatch block is: dispatch: impl | review | probe | docs")
 DIED_TEXT = "Subagent failed: Subagent timed out after 600000ms"
 OTHER_REFUSAL_TEXT = ('Invalid outputFile: Output file path "/x/SPEC.md" escapes the project '
                       'root. Must be within the project directory.')

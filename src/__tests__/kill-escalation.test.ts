@@ -267,8 +267,10 @@ describe("signal-time marker guard (#299 review Major 1)", () => {
 	});
 
 	it("still groups-signals a confirmed-gone leader (D5 survival of its members)", () => {
-		// The leader exited (not reused): its pgid cannot name a live foreign
-		// leader, so the GROUP signal is safe and reaches our surviving members.
+		// The leader exited (not reused): the pgid is TRUSTED to name OUR group, so
+		// the GROUP signal must still land and reach our surviving members. A
+		// reused-then-reaped pid number naming a same-uid FOREIGN group is the known
+		// residual (see groupTarget's BOUNDARY), not an invariant this test proves.
 		const calls: string[] = [];
 		const guard: SignalGuard = { isOwn: () => false, isGone: () => true };
 		const target = processTarget(

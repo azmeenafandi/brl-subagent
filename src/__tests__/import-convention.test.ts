@@ -37,10 +37,12 @@ const SRC = join(ROOT, "src");
  * `delegate-handler.ts` + `agent-tools.ts` (ADR 0027 S5), 59 after
  * `scratch-root.ts` (issue #511, U1), 60 after `scratch-spawn.ts`
  * (issue #511, U2), 61 after `atomic-write.ts` (issue #554), 63 after
- * `dispatch-header.ts` + `brief.ts` (issue #606, Unit 1). Re-point it with the
+ * `dispatch-header.ts` + `brief.ts` (issue #606, Unit 1), 65 after `retry-armed.ts` +
+ * `stop-lineage.ts` (#616), 66 after `background-guard.ts` (#620), 65 after deleting
+ * `dispatch-line.ts` (issue #655, Unit 1). Re-point it with the
  * commit that adds or removes a module — never to match a scan that silently
  * stopped matching. */
-const SRC_FILE_COUNT = 66;
+const SRC_FILE_COUNT = 65;
 
 const scratch = mkdtempSync(join(tmpdir(), "brl-476-imports-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));

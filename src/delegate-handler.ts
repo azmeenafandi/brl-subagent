@@ -111,7 +111,7 @@ import {
 import { delegateTaskParamsSchema } from "./schema";
 import { readProcessChecks } from "./project-flags";
 import { buildSubagentPrompt, describePromptMode } from "./prompt";
-import { runSubagent } from "./runner";
+import { runSubagent, usageGroupsFrom } from "./runner";
 import { currentProcessOwner, newDispatchIdentity } from "./recovery";
 import { writeHeadState, clearHeadState, HEAD_STATE_VERSION } from "./headstate";
 import { clearInflightRun } from "./run-registry";
@@ -972,7 +972,7 @@ interface ForegroundPrepared {
  *
  * `force` degrades a capability error to a warning (B2's override) — the flag
  * is read off `params` here because it is a CALL-level decision, not a resolved
- * value; `cwd`/`noJev` likewise reach H1 straight from the dispatch.
+ * value; `cwd` likewise reaches H1 straight from the dispatch.
  */
 function prepareForeground(
 	params: DelegateTaskParams,
@@ -1078,7 +1078,6 @@ function prepareForeground(
 		outputFile: resolvedOutputFile,
 		force: params.force,
 		cwd: resolvedCwd,
-		noJev: params.noJev,
 	});
 	if (validation.warnings.length > 0) {
 		log.warn("Pre-task validation warnings", { warnings: validation.warnings });
@@ -1802,7 +1801,9 @@ function terminalizePreStartRejection(
 	};
 	finalizeRunRecord(run, rejection, "", new Date(run.startedAt).getTime());
 	run.originalParams = { ...run.originalParams, errorCategory: rejection.errorCategory };
-	state.persistRun(pi, run);
+	// Issue #648: nothing ran, so the group list is empty by measurement and the
+	// run record is still written — the required payload makes that explicit.
+	state.persistSettledRun(pi, run, usageGroupsFrom(rejection.messages));
 	state.finalizeLiveSubagent(run.id);
 }
 
@@ -1950,7 +1951,10 @@ function finalizeForegroundResult(
 		...run.originalParams,
 		errorCategory: result.errorCategory,
 	};
-	state.persistRun(pi, run);
+	// Issue #648 (Q6): the terminal write carries the run's spend through the
+	// required-payload choke point — `result` is the LAST attempt's result, so the
+	// same-id timeout re-entry appends the retry's groups exactly once.
+	state.persistSettledRun(pi, run, usageGroupsFrom(result.messages));
 
 	// R2: Prune old run entries
 	pruneHistoryIfNeeded(state, ctx, log);
@@ -2106,7 +2110,9 @@ function finalizeCrashedRun(err: unknown, run: SubagentRun, deps: CrashDeps): To
 		crashOutput,
 		new Date(run.startedAt).getTime(),
 	);
-	state.persistRun(pi, run);
+	// Issue #648: a crash carries no assistant turns of its own; the crash
+	// result's (empty) messages are the measured source.
+	state.persistSettledRun(pi, run, usageGroupsFrom(result.details.messages));
 
 	return result;
 }

@@ -23,7 +23,6 @@ never re-type their logic by hand. Full design:
 - [`references/local-development.md`](references/local-development.md) — npm dogfooding + the dev toggle (`-ne -e`).
 - [`references/review-dispatch.md`](references/review-dispatch.md) — the adversarial-review brief content + calibration.
 - [`../pr/SKILL.md`](../pr/SKILL.md) — the PR-body contract (Summary / Evidence / Merge Danger / Fixes), size-thresholded.
-- [`references/jev-advisory.md`](references/jev-advisory.md) — Rule 22: pre-dispatch thinking-level calibration via the Jev classifier (advisory; snippet included).
 - [`references/friction-log-ritual.md`](references/friction-log-ritual.md) — the friction log ritual.
 - [`references/sprint-end-ritual.md`](references/sprint-end-ritual.md) — the cycle-end ritual: Rule 11 recurrence escalation + trust metrics + the bounded environment sweep.
 - [`references/autonomous-run.md`](references/autonomous-run.md) — the autonomous-run contract: grant shapes, decision rights, the freeze ritual, delegation, reporting.
@@ -162,7 +161,7 @@ never re-type their logic by hand. Full design:
       `codegraph explore <area>` for a first pass over an unfamiliar area
       (blast radius + verbatim source in one call — cap the output);
       For a **named** symbol prefer the question form
-      `codegraph explore "who calls <symbol>?"` — 1.6.4 answers with the
+      `codegraph explore "who calls <symbol>?"` — 1.6.4+ answers with the
       definition and every use site in ~40 lines instead of an area query's
       hundreds. When an answer carries `⚠ <file> changed on disk after it was
       last indexed`, run `codegraph sync` before pinning those line numbers.
@@ -346,60 +345,9 @@ never re-type their logic by hand. Full design:
     - **State** ("nothing is in flight", "the tree is clean") → the command that
       showed it.
 
-22. **Thinking-level calibration (Rule 22 — the Jev level is an OBSERVATION).** Before writing a
-    spec or dispatch, classify the task **blind** (task text only) with the Jev classifier and
-    record the result in the spec and the dispatch:
-    `jev: <level> (<conf>) · <C1|C2|C3> · worktree <y|n>`. **The level is a recorded observation,
-    not a gate input** (#468): run whatever level you judge right for the task and the model — no
-    ≥2-level deviation reason, no "below Jev" review note, and no artifact/review floor is
-    required, because none of them is checked. The **risk class** is what still gates: `C1|C2|C3`
-    sets review depth (the table below), and a review's `jev-recheck:` may not classify the change
-    riskier than the record declares. If `codemode`/Jev is unavailable, record
-    `jev: unavailable` and proceed — never block
-    a dispatch on the classifier. **Advisory on the LEVEL** — the conductor (and the
-    maintainer's spec approval) still decide — but **blocking on PRESENCE** in a project
-    that opts in: a `package.json` carrying `{"brl-subagent": {"processChecks": true}}`
-    makes `delegate_task` reject a dispatch whose task has no usable line (the rejection
-    carries the exact form and the command that prints it), for foreground and background
-    alike. `jev: unavailable` is an accepted form; the stated escape is
-    `noJev: "<reason>"`, which proceeds and surfaces the reason as a warning. Print every
-    line from the classifier's **raw response**, and pass the **whole codemode response object**:
-    `--classifier '<response>' --label <name>` (a hand-built `--line '<json>' --label` is refused
-    without `--legacy-line`, which acknowledges a conductor-assigned line), so the provenance log
-    records that a CLASSIFIER produced it. The writer refuses a payload without `api`, `model`, a
-    numeric `timestamp` and a non-zero `usage` (`totalTokens`, or the `input`/`output` pair), so the
-    four-field `{level, conf, risk, worktree}` summary is broken input (exit 2) — a **tripwire against
-    a forgotten call, not authentication**: a typed payload satisfying the four rules passes, and no
-    row records which of the two it was. `--log --require-provenance` (run by `merge-guard.sh`) fails a
-    line nobody printed, because the format check alone passes an invented confidence
-    (2026-10-31: `medium (0.70)` dispatched, the classifier had said `high (0.32)`).
-    **Record the model and what happened** (#468): `--model <provider>/<id>` adds a `model:` column,
-    `--classifier-model-aware '<raw answers>'` adds the second arm's `level-model:` answer (it needs
-    `--model`; it never prints a second line and never blocks a dispatch), and `--settle <label>
-    --kind impl|review|probe --outcome done|failed|stopped|unknown [--verdict …] [--nits N] [--attempt
-    N] [--cause transport|manual]` appends the outcome to `.pi/jev-outcomes.log` — the last two as
-    optional keyed columns saying which attempt did the work when a transport retry inherited the
-    label (#616). `--calibrate` then compares both arms against the
-    dispatched level — and prints **counts only** below 20 eligible implementation rows.
-    Snippet + the 2026-10-10 backtest (98 dispatches,
-    $0.0034: it flags over-leveling, raises reviews — `review-test-hygiene-r2`, which
-    caught the #308 regression, was called high→xhigh) live in
-    `references/jev-advisory.md` — **build the task text from its input template and record
-    the outcome in its calibration log** (`.development/investigations/jev-calibration-log.md`).
-    **The ritual is checkable (issue #366):** `jev-check.mjs --line '<classifier-json>'`
-    prints the exact line (a level without a confidence is rejected), and
-    `jev-check.mjs --ledger <log>` fails any row dated on/after 2026-10-12 whose Jev cell
-    carries neither a confidence nor a gap marker — **a bare level is a finding**. CI runs
-    both beside the test-budget guard; a review brief that omits the jev-line check is
-    itself a process gap (`references/review-dispatch.md`).
-    **The dispatch itself is audited too:** `jev-check.mjs --log` reads the local subagent log
-    and fails every `Background agent spawned` task dated on/after 2026-10-28 whose payload has
-    no valid line — the ledger cannot see a skip because its rows are written afterwards. It is
-    conductor/merge-time only (the log is local, not CI-visible) and `merge-guard.sh` runs it.
-
 23. **The dispatch header (Rule 23 — no code from an unagreed plan).** A project that opts into
     `{"brl-subagent": {"processChecks": true}}` makes every dispatch open with a block. The block is
-    **the first content** — the first non-blank line of the task — and it is three lines at most:
+    **the first content** — the first non-blank line of the task — and it is two lines at most:
 
     ```
     dispatch: impl | review | probe | docs
@@ -411,9 +359,9 @@ never re-type their logic by hand. Full design:
       declaration. The rejections quote the three lines verbatim, so you never have to guess.
     - **The block is first.** A title, a preamble or a quoted example above it ends the block, and a
       task whose block is not first is refused naming that rule. Blank lines before it are fine.
-    - **The Jev line may still appear anywhere.** Rule 22's parser scans every line and takes the
-      first valid one, so `jev:` inside the block and `jev:` at the bottom both work — existing
-      dispatches keep passing, and the block does not have to hold it.
+    - **Only `dispatch:` and `brief:` are header lines (ADR 0030, A1).** A brief whose block leads
+      with a legacy `jev:` line has an empty header block and is refused as a missing dispatch
+      header; put `dispatch:` first.
     - **`impl` needs a brief, or a stated escape.** `brief: <slug>` names `briefs/<slug>.md` in the
       dispatch cwd's tree; it must exist there and satisfy the brief contract below (`commit the brief
       before cutting the worktree` is the fix when it does not — a stale base does not carry it).
@@ -425,6 +373,13 @@ never re-type their logic by hand. Full design:
       an enum (`impl | review | probe | docs`) and prepended at render; a template with no field is
       refused only where the project opted in, and an `impl` template requires the caller's
       `brief` param.
+
+    **What survives Jev's removal (#655, ADR 0030).** Rule 22, the pre-dispatch `jev:` requirement,
+    `noJev`, `jev-check.mjs`, `provenance-ledger.mjs`, and merge-gate checks `(e)`/`(f)` are removed.
+    Removing Jev did **not** weaken or touch the signed-brief contract (`briefs/<slug>.md`), the
+    mandatory `dispatch:` header, `brl-subagent.processChecks` (durable-shape auto-switch and
+    engineering-bar injection), the worktree guard (`brl-subagent.backgroundGuard`), `handoff-verify`,
+    or merge-gate checks `(a)`/`(b)`/`(c)`/`(d)`/`(g)` (plus `Risk class: C1|C2|C3`).
 
     A rule an author cannot find is a rule that will be omitted, so the brief-writing half ships here
     too.
@@ -457,7 +412,6 @@ never re-type their logic by hand. Full design:
     ## Facts
 
     - `src/validate.ts:409` is the one pre-spawn seam (`codegraph_explore`, 2026-11-28).
-    - The Jev line parser scans every line, so a later `jev:` still satisfies Rule 22.
 
     ## Settled decisions
 
@@ -517,8 +471,8 @@ ships as product documentation — see `CONTRIBUTING.md`).
                 Stale? reconcile before starting work. Contract:
                 `.pi/skills/handoff/references/handoff.md`.
                 RESUMING AFTER A DROP? Run `node scripts/loop-state.mjs`: it
-                prints the six durable observations (dev tip + cockpit status,
-                open PRs, every worktree, the ledger tail, bank/review
+                prints the five durable observations (dev tip + cockpit status,
+                open PRs, every worktree, bank/review
                 artifacts on BOTH sides of the last handoff commit, and the
                 declared `In flight:`/`Next action:` as UNVERIFIED prose).
                 Exit 2 means a source could not be read — not that the tree is
@@ -531,16 +485,14 @@ ships as product documentation — see `CONTRIBUTING.md`).
 6. USER LOOP    review → revisions → approve
 7. MERGE        **run `merge-guard.sh <pr> <review-record.md>` first — it is the gate:**
                 (a) `gh pr checks` has no failing/pending check, (b) the record names
-                `#<pr>`, (c) its last `Verdict:` is approve/approve-with-nits, (d) the
+                `#<pr>`, (c) its last `Verdict:` is approve/approve-with-nits and it
+                carries a valid `Risk class: C1|C2|C3`, (d) the
                 PR's CURRENT head sha is in the record or a `conductor-verified:` line
-                says how the post-verdict commit was verified, (e) `jev-check --log` is
-                green, (f) the record carries a `jev-recheck:` line (the classifier's
-                answer on the DISPATCH text, run at review time; the writer RESOLVES it
-                from the ledger's newest `recheck-<pr>` row — #596) with that provenance
-                row, and a `Risk class:` no weaker than the recheck, and
+                says how the post-verdict commit was verified, and
                 (g) the PR BODY's `pr-evidence` block recomputes
                 (`pr-evidence --check --pr <n>`) — skipped as `(g) not applicable` for a
-                body with no block and no count. Any
+                body with no block and no count — plus the test-budget flow check.
+                (Checks (e) and (f) were retired in #655 / ADR 0030.) Any
                 failure blocks and lists every reason. The run echoes `pr #<n>`, the
                 RESOLVED record path and `record sha256: <hash>` first, so the conductor
                 can confirm the gate read the bytes the reviewer produced. Then merge commit to
@@ -582,11 +534,8 @@ Reviews use **`project-reviewer`** (its mirror of the same bar, with the require
 `SOLID/DRY violations flagged: N` verdict line); plan critiques use **`project-plan-critic`**.
 
 **Pinned: plan critiques run at `thinkingLevel: "medium"`** (maintainer decision, 2026-11-07 — the measured
-cost/performance optimum for terra) **regardless of what Jev answers.** This is a standing PIN, not a
-per-dispatch judgement: do not escalate a critique because Jev says `high` or `xhigh`, and the dispatch
-needs no justification for `medium`. The Jev line is still recorded and still drives the **risk class**;
-with the level an observation (#468) there is no deviation rule left to carve out of — the pin and the
-record simply coexist.
+cost/performance optimum for terra). This is a standing PIN, not a per-dispatch judgement: do not escalate
+a critique to `high` or `xhigh`, and the dispatch needs no justification for `medium`.
 
 ## Adversarial review dispatch (rule #7 + #8 + #10)
 
@@ -600,16 +549,9 @@ no ritual without a classification:
 | **C3 — Minor** | Display, docs, config, comments, dead code | Conductor diff read only (no subagent review) |
 
 Reversibility is the tiebreaker when the class is ambiguous; new evidence found
-during review can reclassify. If unsure, default UP. **Before dispatching the
-review, re-run the classifier on the dispatch text** (codemode, blind) and print
-it with `jev-check --classifier '<raw answers>' --label recheck-<pr>`. The record
-tool then RESOLVES that row (#596): `--recheck` is gone, and the write takes
-`--log <absolute ledger>` (or `JEV_PROVENANCE`; a relative `--log` and a missing
-ledger are both exit 2). The record carries the resolved line plus
-`Risk class: <Cx>`, and merge check (f) refuses a record whose declared tier is
-weaker than the recheck — and the writer refuses a same-head rewrite to a
-different resolved line (exit 1, `line-mismatch`). The dispatch-time line is a
-prediction; the recheck is the merge-time fact. Brief content, dispatch
+during review can reclassify. If unsure, default UP. Write the review record
+with `scripts/review-record.mjs` carrying `Reviewed head:`, `Verdict:`, and
+`Risk class: <Cx>` (+ optional `conductor-verified:`). Brief content, dispatch
 mechanics, verdict format: `references/review-dispatch.md`.
 
 ## When to use each script
@@ -642,7 +584,7 @@ mechanics, verdict format: `references/review-dispatch.md`.
 
   ```bash
   bash .pi/skills/worktree/run.sh --filter 'tail -2' --stderr -- \
-    bash .pi/skills/worktree/merge-guard.sh --check-record ~/.cache/brl-subagent/review-<n>/REVIEW_<n>.md   # exit 1 = rejected; add --pr <n> --provenance <ledger> to bind the recheck row
+    bash .pi/skills/worktree/merge-guard.sh --check-record ~/.cache/brl-subagent/review-<n>/REVIEW_<n>.md   # exit 1 = rejected; add --pr <n> --head <sha> to check PR and head
   bash .pi/skills/worktree/run.sh --filter 'tail -1' -- node scripts/handoff-verify.mjs  # 1 = drift
   bash .pi/skills/worktree/run.sh --quiet --require-filter --filter 'grep -q "^record:"' -- \
     node scripts/review-record.mjs --verify ~/.cache/brl-subagent/review-<n>/REVIEW_<n>.md   # the filter IS the check
@@ -659,7 +601,7 @@ mechanics, verdict format: `references/review-dispatch.md`.
   failure is never mistaken for a child that legitimately exits 64/127. A producer killed by a
   broken pipe is reported as the producer's own status (141 under SIGPIPE on a normal shell; a
   runner with SIGPIPE ignored reports its own non-zero) — never "completed normally". `--selftest`
-  proves the whole table (CI runs it beside the Jev and sprint-metrics selftests).
+  proves the whole table (CI runs it beside the `merge-guard` and `sprint-metrics` selftests).
 
   **Never put the pipe outside the helper.** `run -- cmd | filter; echo $?` — and
   `run --filter '<f>' -- cmd | filter` — re-read the FILTER's status and re-open the exact defect
@@ -688,12 +630,14 @@ mechanics, verdict format: `references/review-dispatch.md`.
   into `dev` (lifecycle step 7): runs `codegraph sync` (or `--full` for a
   rebuild) in the cockpit, then `codegraph-check.py`. CodeGraph is the sole
   structural index (ADR 0016); refreshed by this explicit step, never by a hook
-  (#230). Needs the pinned CLI (`pnpm add -g @colbymchenry/codegraph@1.6.4` —
+  (#230). Needs the pinned CLI (`pnpm add -g @colbymchenry/codegraph@1.6.7` —
   npm's global prefix needs root here; `CODEGRAPH_BIN` overrides the path);
   run `codegraph telemetry off` once (the script also sets `DO_NOT_TRACK=1`).
   Refuses cleanly when the project has no `.codegraph/` yet (init instructions).
-  **Version policy:** pinned at **1.6.4** (bumped 2026-11-21 from 1.6.2 —
-  full rebuild 3.9 s, 7 095 nodes / 26 041 edges, guard green). Awareness: `codegraph upgrade
+  **Version policy:** pinned at **1.6.7** (bumped 2026-12-05; the installed CLI was 1.6.6
+  while this text still said 1.6.4 — that drift is corrected with the bump. Full rebuild 4.1 s,
+  **8 535 nodes / 32 016 edges** — up from 7 095 / 26 041 at 1.6.4 because 1.6.7 indexes
+  settings/object fields; guard green 66/66 modules, 748/748 exports). Awareness: `codegraph upgrade
   --check`. Deliberate bump: `pnpm add -g
   @colbymchenry/codegraph@<v>` → full `codegraph index` → this refresh green →
   update the version here. Never `codegraph upgrade` while pnpm-managed (one
@@ -705,43 +649,13 @@ mechanics, verdict format: `references/review-dispatch.md`.
   boundaries (what it does NOT check). Exits non-zero on any discrepancy —
   catching the silent refresh failures that issues #173 (missing module) and
   #189 (missing symbols) record. Run from the cockpit.
-- **`jev-check.mjs`** — the Rule 22 gate (issue #366). `--line '<classifier-json>'`
-  validates the codemode answer and prints the exact
-  `jev: <level> (<conf>) · Cx · worktree <y|n>` line (a missing/invalid confidence
-  is rejected, exit 1 — the skipped form); `--ledger [path]` audits the calibration
-  log — rows dated on/after 2026-10-12 need a confidence or an explicit gap marker,
-  offenders print `date + dispatch + cell` and exit 1, and zero parsed rows is a
-  hard error (never a silent pass); `--log [path] [--since YYYY-MM-DD]` audits the
-  **dispatch artifact** in `.pi/subagent-logs/brl-subagent.log` — every
-  `Background agent spawned` task dated on/after 2026-10-28 must carry a valid Rule 22
-  line, offenders print `timestamp + task head + reason` and exit 1, zero parsed
-  dispatch events is exit 2. `--log` is conductor/merge-time (the log is local and
-  gitignored, so it is NOT CI-visible; `--since` re-audits legacy dispatches).
-  `--classifier ... --label <name>` appends the printed line to the gitignored provenance log
-  (`.pi/jev-lines.log`) — and the review writer reads that log's newest `recheck-<pr>` row back
-  to author the record's `jev-recheck:` line (#596: `--log <absolute path>` or `JEV_PROVENANCE`,
-  never a discovery); `--line` never appends (refused without `--legacy-line`, no-write with
-  it), and `--log --require-provenance` additionally fails a dispatch
-  line with no such row — fail-closed (exit 2) when the log is missing or empty. That is
-  the check the format cannot make: a hand-typed confidence passes the shape. The writer is the
-  other half: `--classifier` refuses (exit 2, no row) a payload with no `api`/`model`/numeric
-  `timestamp`/non-zero `usage`, so the four-field summary cannot mint a row — a tripwire against a
-  forgotten call, not authentication (a typed payload satisfying the rules passes; #589).
-  **`--dispatch --classifier '<raw answers>' --label <name> [--worktree y|n] [--model <id>]
-  [--kind impl|review|probe]` is the ONE command a dispatch needs (#500):** it prints the line,
-  appends the row, and prints the exact `paste:` text, then the `--settle` command that label
-  needs. `--label` is required (exit 2) because a row with no label is invisible to `--settle`
-  and to the gate — the review dispatch's `review-<pr>` row was reconstructed by hand three
-  times (S4, S5, U1) because printing the recheck line looked like recording the dispatch.
-  `--selftest` proves every path with fixtures. CI runs `--selftest` and `--ledger`
-  beside the test-budget guard.
 - **`merge-guard.sh <pr-number> <review-record-path>`** — the mechanical merge gate
   (lifecycle step 7), wired to the `unreviewed final fix` friction entry (#395
-  `77338bf`): CI green, the record names the PR, its last `Verdict:` is
-  approve/approve-with-nits, the PR's **current head** is in the record (or a
-  `conductor-verified:` line documents the post-verdict commit), `jev-check --log`
-  passes, the record's `jev-recheck:` is bound to a `recheck-<pr>` row at no weaker a tier,
-  and the PR body's numbers recompute (`pr-evidence --check --pr <n>`). **(g) has two halves and
+  `77338bf`): CI green `(a)`, the record names the PR `(b)`, its last `Verdict:` is
+  approve/approve-with-nits and it carries a valid `Risk class: C1|C2|C3` `(c)`, the PR's
+  **current head** is in the record (or a `conductor-verified:` line documents the
+  post-verdict commit) `(d)`, and the PR body's numbers recompute (`pr-evidence --check --pr <n>`)
+  `(g)` (checks `(e)` and `(f)` were retired in #655 / ADR 0030). **(g) has two halves and
   both run on every PR:** the test-budget FLOW (`check-test-budget.mjs --flow --base dev --head
   <sha>`, always the cockpit's own copy — a PR cannot ship the rule that judges it) and the body's
   `<!-- pr-evidence:begin -->` block. A `within` flow passes; an `over` flow needs a line-start
@@ -757,13 +671,10 @@ mechanics, verdict format: `references/review-dispatch.md`.
   worktree; `--pr-tree <path>` names it); the flow half needs no checkout at all. A
   `no checks reported` failure carries the `gh pr view <n> --json mergeable,mergeStateStatus` hint
   (#465), never a pass.
-  `--check-record <record> [--pr <n>] [--head <sha>] [--provenance <ledger>] [--shape-only]` is
+  `--check-record <record> [--pr <n>] [--head <sha>]` is
   the offline half — the same field rules, no `gh`, no network — so a generated record can be
-  checked before dispatch; with `--pr` it also binds the `jev-recheck:` line to a
-  `recheck-<pr>` row (`--provenance` names the ledger; `--shape-only` skips the row and is the
-  pre-#596 output). Write the record with `scripts/review-record.mjs` (#487), never by hand —
-  and never pass a line: `--recheck` is gone (#596). `--selftest` covers the record parsing with
-  temp fixtures.
+  checked before dispatch. Write the record with `scripts/review-record.mjs` (#487), never by hand.
+  `--selftest` covers the record parsing with temp fixtures.
 - **Re-capture before the gate after ANY post-verdict commit.** The order is
   `git commit` → `node scripts/suite-report.mjs --capture` → `merge-guard.sh`. The capture refuses a
   DIRTY tree (`dirty-tree`, exit 1) before it runs the suite, so the commit really does come first —
@@ -783,8 +694,7 @@ mechanics, verdict format: `references/review-dispatch.md`.
 - Scripts are bash and run from the cockpit checkout (they resolve the repo root
   from their own location; `--repo-root` overrides); `worktree-prep.sh` runs
   from the cockpit, not the worktree. `sprint-metrics.py` is python3 and derives
-  its own session-log source. `jev-check.mjs` is Node ESM and resolves its ledger
-  path from the current directory — run it from the repo/worktree root.
+  its own session-log source.
 - **Autonomous-run notifications are a private channel.** If a private
   `notify` skill is present in `.pi/skills/`, check its channel at each unit
   boundary and at cycle close, and send on unit/cycle completion. A reply is

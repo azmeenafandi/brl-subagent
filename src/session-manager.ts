@@ -20,13 +20,14 @@ import {
 	type RetryCause,
 	type SubagentResult,
 	type SubagentRun,
+	type SubagentUsageGroup,
 	type ThinkingLevel,
 	type SubagentToolOptions,
 	type UsageStats,
 	type ErrorCategory,
 	type AssistantEvidence,
 } from './types';
-import { accumulateUsage } from './runner';
+import { sumUsageGroups, usageGroupsFromSession } from './runner';
 import * as eventBus from './event-bus';
 import * as transcript from './transcript';
 import { createEvent } from './event-bus';
@@ -52,6 +53,7 @@ import { effectiveBackgroundBudget } from './validate';
 import { currentProcessOwner, classifyOwner, defaultRecoveryDeps, type AgentRecordFailureReason } from './recovery';
 import {
 	persistRunRecord,
+	persistSettledRunRecord,
 	listInflightRuns,
 	clearInflightRun,
 	markRecordFlipPending,
@@ -2107,8 +2109,31 @@ export async function spawnBackgroundSession(
    * deadline ever sets it (see the arm site). A settle→settle re-entry (the
    * catch-all after a throwing handler) therefore still writes nothing, which is
    * the single-terminal-entry contract the old `runFinalized` guard enforced.
+   * CONSUMED by the amendment (issue #648 review r2): one snapshot, one amendment,
+   * so a second terminal call cannot append the run's spend twice.
    */
   let snapshot: SubagentRun | undefined;
+
+  /**
+   * Issue #648 (Q4/C): the child session's own entries. The child's footer sums
+   * assistant messages AND `toolResult` usage (the messages half, taken from
+   * `session.messages`) plus `type: "usage"` entries and compaction/branch-summary
+   * calls, so a run's recorded spend must fold the same sources to agree with what
+   * the child would have reported. Defensive by contract: a session fixture without
+   * a manager (most tests) is an empty source, never a throw.
+   */
+  const childEntries = (): ReadonlyArray<unknown> => {
+    try {
+      const entries = session.sessionManager?.getEntries?.();
+      return Array.isArray(entries) ? entries : [];
+    } catch {
+      return [];
+    }
+  };
+
+  /** The groups the TERMINAL write (and its amendment) appends. Never the snapshot. */
+  const terminalUsageGroups = (): SubagentUsageGroup[] =>
+    usageGroupsFromSession(session.messages ?? [], childEntries(), run.model);
 
   /**
    * This call's OWN classification. The retention/prune gate reads THIS — never
@@ -2147,6 +2172,14 @@ export async function spawnBackgroundSession(
       stopReason?: string;
       errorCategory?: ErrorCategory;
       prune?: boolean;
+      /**
+       * Issue #648 (Q2): this write is the DEADLINE's classification snapshot, not
+       * a measurement. A still-running agent's usage is zero/partial, so the
+       * snapshot appends NO footer entry — the payload lands on the amendment the
+       * late settle writes. Set by the one call site that IS the deadline; every
+       * other terminal write leaves it unset and appends its groups.
+       */
+      snapshot?: boolean;
       /**
        * Issue #546: do NOT retire the registry entry here — the caller owns the
        * retirement and performs it only once the record flip is durable. Only the
@@ -2208,7 +2241,8 @@ export async function spawnBackgroundSession(
     // second classification claim — mutant M7).
     if (entryWritten) {
       // No snapshot => this is a settle RE-ENTRY (the settle already wrote the
-      // record); nothing new to say. Only a deadline snapshot is amendable.
+      // record, and any deadline snapshot has already been amended); nothing new
+      // to say. Only an UNCONSUMED deadline snapshot is amendable.
       if (!snapshot) return undefined;
       const amended: SubagentRun = {
         ...snapshot,
@@ -2221,7 +2255,15 @@ export async function spawnBackgroundSession(
         outputSummary: finalOutput.slice(0, 200),
         fullOutput: finalOutput || undefined,
       };
-      persistRunRecord(pi, amended);
+      persistSettledRunRecord(pi, amended, terminalUsageGroups());
+      // Issue #648 review r2: the latch is CONSUMED by the write that used it.
+      // Leaving the snapshot set let a LATER terminal call (the catch-all after a
+      // settle-handler step threw — a read-only transcript, a throwing emit) amend
+      // the same snapshot a SECOND time. Before #648 that duplicated a record;
+      // with the run's spend riding on the write it duplicated MONEY — the footer
+      // over-counted that run by its whole cost. Cleared only AFTER the append
+      // resolved, so a throwing write still leaves the amendment retryable.
+      snapshot = undefined;
       log.info("Background run amended after a late settle", {
         agentId: id,
         status: amended.status,
@@ -2268,7 +2310,9 @@ export async function spawnBackgroundSession(
           ? { ...(run.originalParams ?? {}), errorCategory }
           : run.originalParams,
     };
-    persistRunRecord(pi, entry, undefined, { deferRetire: terminal?.deferRetire });
+    persistSettledRunRecord(pi, entry, terminal?.snapshot ? [] : terminalUsageGroups(), {
+      deferRetire: terminal?.deferRetire,
+    });
     // Issue #453: set only AFTER the append resolved. A throwing write therefore
     // leaves `entryWritten === false`, so a later settle still classifies the run
     // instead of amending a record that was never written (mutant M3).
@@ -2633,22 +2677,41 @@ export async function spawnBackgroundSession(
 
   // Issue #122: the session's REAL usage lives on the assistant messages in
   // session.messages — each turn carries the same usage shape accumulateUsage
-  // folds (the runner's single source of truth for usage semantics: turns++,
-  // sum input/output/cache, cost.total, contextTokens from totalTokens). Fold
-  // the session's assistant turns into a fresh stats object and MERGE it onto
-  // the agent's result record — never replace: the git-diff branches may have
-  // already set exitCode/messages/stderr/gitBranch/gitDiff, and the aborted/
-  // failed branches previously OVERWROTE usage with the empty fallback. Runs
-  // on every terminal path right before the finalize; must never throw
-  // (best-effort, same discipline as markTerminalBestEffort).
+  // folds (turns++, sum input/output/cache, cost.total, contextTokens from
+  // totalTokens). Fold the session's assistant turns into a fresh stats object
+  // and MERGE it onto the agent's result record — never replace: the git-diff
+  // branches may have already set exitCode/messages/stderr/gitBranch/gitDiff,
+  // and the aborted/failed branches previously OVERWROTE usage with the empty
+  // fallback. Runs on every terminal path right before the finalize; must never
+  // throw (best-effort, same discipline as markTerminalBestEffort).
+  //
+  // Issue #648 (Q4/C): the fold is the SAME four-source fold the footer receives
+  // — assistant messages, `toolResult` usage, `usage` entries, compaction/branch-
+  // summary usage — and the record's cost/tokens are DERIVED from those groups, so
+  // the run record and the appended footer entries agree by construction rather
+  // than by two copies of the arithmetic. `turns` and `contextTokens` stay MESSAGE
+  // semantics and stay assistant-only: a usage entry is not a turn, a toolResult's
+  // tool-side spend is not a turn either, and context size is the LAST turn's
+  // total. Money is per-source; work volume is per-turn.
   const recordSessionUsage = (): void => {
     try {
+      const messages = session.messages ?? [];
+      const groups = usageGroupsFromSession(messages, childEntries(), run.model);
+      const totals = sumUsageGroups(groups);
       const usage: UsageStats = { ...EMPTY_USAGE };
-      for (const msg of session.messages ?? []) {
-        if (msg.role === 'assistant') {
-          accumulateUsage(usage, msg.usage as Parameters<typeof accumulateUsage>[1]);
-        }
+      for (const msg of messages) {
+        if (msg.role !== 'assistant' || !msg.usage) continue;
+        // Issue #179 (D3): a turn is an assistant message that CARRIES usage —
+        // the same rule `accumulateUsage` applies, so "did nothing" stays 0.
+        usage.turns++;
+        const totalTokens = (msg.usage as { totalTokens?: number } | undefined)?.totalTokens;
+        if (totalTokens) usage.contextTokens = totalTokens;
       }
+      usage.input = totals.input;
+      usage.output = totals.output;
+      usage.cacheRead = totals.cacheRead;
+      usage.cacheWrite = totals.cacheWrite;
+      usage.cost = totals.cost;
       agent.result = {
         // Issue #122: seed the FULL required SubagentResult shape (messages /
         // exitCode / stderr) BEFORE the existing record is spread — the seed
@@ -3064,6 +3127,7 @@ export async function spawnBackgroundSession(
           stopReason: 'aborted',
           errorCategory: 'timeout',
           prune: false,
+          snapshot: true,
         });
       } catch (err) {
         log.warn(`spawnBackgroundSession: deadline record write failed for ${id}`, {

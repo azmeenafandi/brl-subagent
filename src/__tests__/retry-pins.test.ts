@@ -63,6 +63,9 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("../runner", () => ({
+	usageGroupsFrom: vi.fn(() => []),
+	usageGroupsFromSession: vi.fn(() => []),
+	sumUsageGroups: vi.fn(() => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 })),
 	runSubagent: h.runSubagent,
 	cleanupTempDirs: h.cleanupTempDirs,
 	getPiInvocation: h.getPiInvocation,
@@ -423,17 +426,14 @@ const SEED: Parameters<typeof snapshotOriginalParams>[0] = {
 	force: true,
 };
 
-/** The 20 keys resolveRetryParams' return literal declares. ABSOLUTE ratchet:
+/** The 19 keys resolveRetryParams' return literal declares. ABSOLUTE ratchet:
  *  update it deliberately when the param surface changes (same spirit as the
- *  KNOWN_DELEGATE_KEYS ratchet in per-step-model.test.ts).
- *  `noJev` (issue #412) is the one key that is CARRIED but never inherited —
- *  a call-level bypass on the retry call reaches the validation seam, and a
- *  recorded original never contributes one. */
+ *  KNOWN_DELEGATE_KEYS ratchet in per-step-model.test.ts). */
 const RESOLVE_KEYS = [
 	"task", "label", "model", "preset", "systemPrompt", "inheritSystemPrompt",
 	"thinkingLevel", "priority", "outputFile", "timeout", "cwd", "tools",
 	"excludeTools", "noBuiltinTools", "retryOnTimeout", "background", "gitMode",
-	"approvalMode", "force", "noJev",
+	"approvalMode", "force",
 ];
 
 function snapshotSeed() {
@@ -445,7 +445,7 @@ function resolveSeed() {
 }
 
 describe("snapshot ↔ resolve key-set drift guard (issue #229 item 3)", () => {
-	it("3a: resolve ⊇ snapshot, and the resolve key-set matches the pinned 20", () => {
+	it("3a: resolve ⊇ snapshot, and the resolve key-set matches the pinned 19", () => {
 		const snapshotKeys = Object.keys(snapshotSeed()).sort();
 		const resolveKeys = Object.keys(resolveSeed()).sort();
 

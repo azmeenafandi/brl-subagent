@@ -1,6 +1,6 @@
 {
   "name": "brl-subagent",
-  "version": "2.9.2",
+  "version": "2.9.3",
   "description": "Subagent delegation for pi — blocking or background runs, chain/parallel/graph modes, presets and task templates, live monitor, and dispatch capability guards.",
   "keywords": [
     "pi-package"
@@ -15,6 +15,7 @@
     "presets/",
     "templates/",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "AGENT.md",
     "!src/__tests__/"
@@ -22,7 +23,8 @@
   "pi": {
     "extensions": [
       "./src/index.ts"
-    ]
+    ],
+    "changelogPath": "./CHANGELOG.md"
   },
   "brl-subagent": {
     "processChecks": true,
@@ -35,17 +37,17 @@
     "docs:decisions": "node scripts/docs-decisions.mjs --write"
   },
   "peerDependencies": {
-    "@earendil-works/pi-agent-core": "*",
-    "@earendil-works/pi-ai": "*",
-    "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-tui": "*",
+    "@earendil-works/pi-agent-core": ">=1.8.0",
+    "@earendil-works/pi-ai": ">=1.8.0",
+    "@earendil-works/pi-coding-agent": ">=1.8.0",
+    "@earendil-works/pi-tui": ">=1.8.0",
     "typebox": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-agent-core": "^1.7.0",
-    "@earendil-works/pi-ai": "^1.7.0",
-    "@earendil-works/pi-coding-agent": "^1.7.0",
-    "@earendil-works/pi-tui": "^1.7.0",
+    "@earendil-works/pi-agent-core": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.8.0",
     "jiti": "^2.7.0",
     "typebox": "1.3.27",
     "typescript": "7.0.2",

@@ -634,7 +634,7 @@ describe("computeFlow — net deltas and the per-surface allowance", () => {
 			[
 				"9\t0\t.pi/skills/worktree/lib/version-skew.sh",
 				"9\t0\t.pi/skills/worktree/codegraph-check.py",
-				"9\t0\t.pi/skills/worktree/jev-check.mjs",
+				"9\t0\t.pi/skills/worktree/helper.mjs",
 				"9\t0\t.pi/skills/worktree/SKILL.md",
 				"9\t0\t.pi/skills/worktree/references/spec-evidence.md",
 				"9\t0\t.pi/skills/worktree/__tests__/script-guards.test.ts",
@@ -932,7 +932,9 @@ describe("main — the two streams and the exit codes", () => {
 		// Re-pointed by #620: `background-guard.ts`, reached by `background-guard.test.ts`
 		// (both the resolver's unit rows and the real-loader spawn rows import it), so the
 		// floor follows the tree 65 → 66 — the same rule, never a relaxed floor.
-		expect(/\bsrc (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["66", "66"]);
+		// Re-pointed by #655 (Unit 1): `dispatch-line.ts` deleted, so the src floor follows the tree
+		// 66 → 65 — the same rule, never a relaxed floor.
+		expect(/\bsrc (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["65", "65"]);
 		// Re-pointed by #591: `scripts/require-executed.mjs` is a new source module, and the floor is
 		// "every module reachable" — its test imports it, so 14 becomes 15 rather than the floor relaxing.
 		// Re-pointed by #606 (Unit 1): `verify-dispatch-header.mjs` joins the scripts surface and its test
@@ -941,7 +943,9 @@ describe("main — the two streams and the exit codes", () => {
 		// it, so 16 becomes 17 — the floor follows the tree; it is never relaxed.
 		// Re-pointed by #552: `loop-state.mjs` joins the surface and `loop-state.test.ts` imports it, so
 		// 17 becomes 18 — the same rule, never a relaxed floor.
-		expect(/\bscripts (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["18", "18"]);
+		// Re-pointed by #663: `check-changelog.mjs` joins the surface and `check-changelog.test.ts`
+		// imports it, so 18 becomes 19 — the same rule, never a relaxed floor.
+		expect(/\bscripts (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["19", "19"]);
 		expect(measureFloors(ROOT).every((floor) => floor.unreachable.length === 0)).toBe(true);
 	});
 
@@ -990,7 +994,9 @@ describe("main — the two streams and the exit codes", () => {
 		// above the table header (`fmt_provenance` / `insert_provenance` / `write_out_row`), and five
 		// out-shape self-test cases measure the written file itself (+179 source lines) — the same
 		// file, so the pin follows it once more.
-		const SKILLS_SOURCE_LOC = 9829;
+		// Re-pointed by #655 (Unit 1): `jev-check.mjs` deleted (−3,767), `merge-guard.sh` retired (e)/(f)
+		// and added A3 Risk class parity, `run.sh` / `sprint-metrics.py` updated — 9829 → 5871.
+		const SKILLS_SOURCE_LOC = 5871;
 		const measured = measureSurface(surface("skills"), ROOT);
 		expect(measured.sourceLoc).toBe(SKILLS_SOURCE_LOC);
 		expect(measured.reference).toBeNull();

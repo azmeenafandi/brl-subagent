@@ -15,7 +15,8 @@
 #       (pass / skipping / neutral are fine; zero reported checks is NOT a pass)
 #   (b) the review record mentions `#<pr>`
 #   (c) the record's LAST `Verdict:` line says `approve` or `approve-with-nits`
-#       (`changes-requested` may not merge; an unrecognised verdict may not either)
+#       (`changes-requested` may not merge; an unrecognised verdict may not either),
+#       and it declares a bare `Risk class: C1 | C2 | C3` line
 #   (d) the PR's CURRENT head is STATED by the record — one of three unfenced line shapes:
 #       a line-start `Reviewed head: <sha>`; the documented title form (`# … @ <sha>` on line 1);
 #       OR a `conductor-verified: <sha> — <what was verified and how>` line, the post-verdict
@@ -24,17 +25,7 @@
 #       (#583: a prose sentence naming the marker used to clear any unreviewed head).
 #       The marker also needs EVIDENCE after the sha — two words, one with three letters — because
 #       a bare sha certifies nothing; it is a format check, not proof a command ran.
-#   (f) the review record carries a `jev-recheck:` line (the classifier's answer on the DISPATCH
-#       text, run at review time) and a `Risk class:` line; the recheck line must have its own
-#       provenance row under the label `recheck-<pr>`, and the declared tier may not be weaker than
-#       the recheck (C1 strongest). A record with only the dispatch-time line cannot show the tier
-#       was right — the 2026-11-04 miss (dispatched C2, classified C1) is the case.
-#   (e) `jev-check.mjs --log --require-provenance` passes for the local subagent log (Rule 22
-#       dispatch audit + provenance) — fail-closed: a missing/empty log OR provenance log is
-#       exit 2 and blocks the merge. Provenance is the Goodhart fix: a line in the right FORMAT
-#       can be invented (2026-10-31: a dispatched `medium (0.70)` was really `high (0.32)`), so a
-#       dispatch line must have a row written by `jev-check --classifier '<raw answers>' --label <name>`
-#       (`--line --label` requires `--legacy-line`: format-only input cannot claim a classifier).
+#   (e), (f) retired by #655 / ADR 0030 (Jev removed from the dev process).
 #   (g) TWO HALVES, both run on EVERY PR.
 #
 #       (i) THE TEST-BUDGET FLOW (policy v2). `check-test-budget.mjs --flow --base dev --head <sha>`
@@ -55,8 +46,7 @@
 #       and an unanswerable run (exit 2) blocks too. The body's TEXT is only ever handed to the
 #       tools' pure parsers; nothing read from a PR body is executed.
 #
-# Run it from the COCKPIT (dev) checkout: the subagent log lives in the cockpit's local,
-# gitignored `.pi/subagent-logs/`. `JEV_LOG` overrides the log path.
+# Run it from the COCKPIT (dev) checkout.
 #
 # Paths and identity (#500). Both arguments are resolved and echoed at the top of the run (`pr`,
 # `record` absolute) and every open/read error names the RESOLVED path: a relative record path is
@@ -74,37 +64,26 @@
 # runs the COCKPIT's `scripts/check-test-budget.mjs` — never the PR tree's, so a PR cannot ship the
 # rule that judges it.
 #
-# `--check-record` is the offline half: checks (b), (c), (d) and (f)'s field rules with no `gh` and
-# no network, and — when `--provenance <path>` is given — (f)'s `recheck-<pr>` row too. It runs
-# `scripts/review-record.mjs --check`, which uses the same definition (`scripts/lib/record-fields.mjs`)
-# that WRITES the record, so a generated record passing here and failing the gate cannot happen.
-# `--pr` / `--head` are optional: pass them and the check also demands the record names that PR and
-# covers that head; with `--pr`, the ledger is read (no `--provenance` means `JEV_PROVENANCE`, then
-# `<cwd>/.pi/jev-lines.log`, never a discovery), and a missing ledger is exit 2 naming `--log`.
-# `--shape-only` skips the row check and reproduces the pre-#596 output byte for byte. (a) CI, (e)
-# the dispatch audit and (g) the PR body's numbers stay in the full gate — none of them can be
-# answered offline.
+# `--check-record` is the offline half: checks (b), (c) (including `Risk class:`), and (d)'s field
+# rules with no `gh` and no network. It runs `scripts/review-record.mjs --check`, which uses the same
+# definition (`scripts/lib/record-fields.mjs`) that WRITES the record, so a generated record passing
+# here and failing the gate on a field rule cannot happen. `--pr` / `--head` are optional: pass them
+# and the check also demands the record names that PR and covers that head. (a) CI and (g) the PR
+# body's numbers stay in the full gate — neither can be answered offline.
 #
 # Exit: 0 all checks pass · 1 at least one reason failed (every reason is listed) · 2 usage/input error.
 #
 # Record requirements the checks assume (see references/review-dispatch.md). Write the record with
 # `scripts/review-record.mjs` — it emits exactly this block; do not transcribe it by hand:
-#   Reviewed head: <sha>        or  @ <sha>  anywhere in the record
+#   Reviewed head: <sha>        or  @ <sha>  on line 1
 #   Verdict: approve | approve-with-nits | changes-requested
-#   conductor-verified: <sha> — <what was verified and how>   (post-verdict commit only)
-#   jev-recheck: jev: <level> (<conf>) · Cx · worktree <y|n>   (produced by --classifier, label recheck-<pr>)
 #   Risk class: C1 | C2 | C3
+#   conductor-verified: <sha> — <what was verified and how>   (post-verdict commit only)
 
-# The provenance log for (f) — override with JEV_PROVENANCE (used by the selftest).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
-# Environment override wins over both the script location and --repo-root.
-JEV_LOG_ENV="${JEV_LOG:-}"
-JEV_LOG="${JEV_LOG_ENV:-${REPO_ROOT}/.pi/subagent-logs/brl-subagent.log}"
-JEV_PROVENANCE_ENV="${JEV_PROVENANCE:-}"
-JEV_PROVENANCE="${JEV_PROVENANCE_ENV:-${REPO_ROOT}/.pi/jev-lines.log}"
 
 usage() {
     # Print the header block only (every leading comment, however long it grows).
@@ -262,7 +241,7 @@ record_has_conductor_verified() {
     return 1
 }
 
-# (f) A line-start `<label>:` value outside fences — the last one wins, markdown stripped.
+# A line-start `<label>:` value outside fences — the last one wins, markdown stripped.
 record_line_field() {
     local record="$1" label="$2" line="" raw stripped in_fence=0
     local fence='^[[:space:]]*(```|~~~)'
@@ -281,88 +260,7 @@ record_line_field() {
     printf '%s' "${line}"
 }
 
-record_recheck() { record_line_field "$1" "jev-recheck:"; }
 record_risk() { record_line_field "$1" "Risk class:"; }
-
-RE_RECHECK='^jev: (off|minimal|low|medium|high|xhigh) \([01](\.[0-9]+)?\) · C[123] · worktree [yn]$'
-
-risk_rank() {
-    case "${1^^}" in
-        C1) printf '3' ;;
-        C2) printf '2' ;;
-        C3) printf '1' ;;
-        *) printf '0' ;;
-    esac
-}
-
-# The recheck line must have a provenance row labelled `recheck-<pr>` — a dispatch-time row is
-# not enough (that line belongs to the dispatch, not to the review-time classification).
-#
-# The predicate is NOT re-implemented here (issue #596): `jev-check --match-row` asks it from the one
-# module the audits and the writers read, so the gate cannot disagree with them about what a row is.
-# Exit 0 = a row, 1 = none, 2 = the ledger could not be read. Exit 2 never degrades to "no match"
-# silently: the reader's own reason is kept in PROVENANCE_READER_FAILURE and (f) fails closed with
-# it, because "the ledger is corrupt" and "your record is unprovenanced" are different repairs.
-PROVENANCE_READER_FAILURE=""
-provenance_has_recheck() {
-    local line="$1" pr="$2" output rc=0
-    PROVENANCE_READER_FAILURE=""
-    [[ -n "${line}" ]] || return 1
-    output="$(node "${SCRIPT_DIR}/jev-check.mjs" --match-row "recheck-${pr}" "${line}" --provenance "${JEV_PROVENANCE}" 2>&1)" || rc=$?
-    case "${rc}" in
-        0) return 0 ;;
-        1) return 1 ;;
-        *) PROVENANCE_READER_FAILURE="${output#jev-check: }"; return 2 ;;
-    esac
-}
-
-# Empty when the record satisfies (f); otherwise the reason.
-recheck_decision() {
-    local pr="$1" record="$2" line risk recheck_risk declared_rank recheck_rank
-    line="$(record_recheck "${record}")"
-    if [[ -z "${line}" ]]; then
-        printf 'the record has no line-start "jev-recheck:" — run the classifier on the DISPATCH text at review time'
-        return
-    fi
-    if ! [[ "${line}" =~ ${RE_RECHECK} ]]; then
-        printf 'malformed jev-recheck line %s — expected "jev-recheck: jev: <level> (<conf>) · Cx · worktree <y|n>"' "${line@Q}"
-        return
-    fi
-    risk="$(record_risk "${record}")"
-    if ! [[ "${risk^^}" =~ ^C[123]$ ]]; then
-        printf 'the record has no "Risk class: C1|C2|C3" line — the review tier must be stated next to the recheck'
-        return
-    fi
-    local provenance_rc=0
-    provenance_has_recheck "${line}" "${pr}" || provenance_rc=$?
-    if [[ ${provenance_rc} -ne 0 ]]; then
-        if [[ ${provenance_rc} -eq 2 ]]; then
-            printf 'the provenance ledger could not be read, so the recheck cannot be bound — fail-closed, never "no match": %s; repair the ledger, then reprint the row with: jev-check --classifier "<raw answers>" --label recheck-%s' \
-                "${PROVENANCE_READER_FAILURE}" "${pr}"
-            return
-        fi
-        printf 'no provenance row "%s" for the recheck — paste the printed line VERBATIM (a reformatted confidence is a different line); print it with: jev-check --classifier '"'"'<raw answers>'"'"' --label recheck-%s' "${line}" "${pr}"
-        return
-    fi
-    local stripped="${line% · worktree *}"
-    recheck_risk="${stripped##*· }"
-    declared_rank="$(risk_rank "${risk}")"
-    recheck_rank="$(risk_rank "${recheck_risk}")"
-    if [[ ${declared_rank} -lt ${recheck_rank} ]]; then
-        printf 'the record declares Risk class %s but the recheck classified %s — the review depth understates the risk' "${risk^^}" "${recheck_risk}"
-        return
-    fi
-}
-
-check_recheck() {
-    local pr="$1" record="$2" reason
-    reason="$(recheck_decision "${pr}" "${record}")"
-    if [[ -z "${reason}" ]]; then
-        pass_line "(f) recheck: $(record_recheck "${record}") · declared $(record_risk "${record}")"
-    else
-        fail_line "(f) recheck: ${reason}"
-    fi
-}
 
 # ── Check (g) — the flow rule and the PR body's numbers ────────────────────────────────────
 
@@ -545,16 +443,10 @@ check_pr_evidence_block() {
 
 # Delegate to `scripts/review-record.mjs --check`, which uses `scripts/lib/record-fields.mjs` — one
 # definition, so a record the generator emits passing here and failing the gate on a field rule is
-# not possible. No `gh`, no network: (a) and (e) need those. `pr` / `head` are optional (shape-only
-# check); pass them to demand both. `provenance` forwards to the tool's `--log` (#596): with it, the
-# record's `jev-recheck:` line must bind to a `recheck-<pr>` row — the gate's own predicate. Without
-# it the tool resolves `JEV_PROVENANCE` or `<cwd>/.pi/jev-lines.log` and refuses a missing ledger by
-# name, exactly as the writer does. `shape_only` forwards `--shape-only`: the pre-#596 contract.
+# not possible. No `gh`, no network: (a) and (g) need those. `pr` / `head` are optional (shape-only
+# check); pass them to demand both.
 run_record_check() {
-    local record="$(absolute_path "$1")" pr="$2" head="$3" provenance="" shape_only="${5:-false}"
-    if [[ -n "${4}" ]]; then
-        provenance="$(absolute_path "$4")"
-    fi
+    local record="$(absolute_path "$1")" pr="$2" head="$3"
     local tool="${REPO_ROOT}/scripts/review-record.mjs"
     if [[ ! -f "${tool}" ]]; then
         echo "merge-guard: ${tool} is missing — a checkout older than #487 cannot check a record" >&2
@@ -578,12 +470,6 @@ run_record_check() {
     fi
     if [[ -n "${head}" ]]; then
         args+=(--head "${head}")
-    fi
-    if [[ -n "${provenance}" ]]; then
-        args+=(--log "${provenance}")
-    fi
-    if [[ "${shape_only}" == "true" ]]; then
-        args+=(--shape-only)
     fi
     node "${tool}" "${args[@]}"
 }
@@ -632,7 +518,7 @@ check_ci() {
 }
 
 check_record() {
-    local pr="$1" record="$2" head="$3" verdict
+    local pr="$1" record="$2" head="$3" verdict risk
 
     # (b) PR number present.
     if record_mentions_pr "${record}" "${pr}"; then
@@ -641,7 +527,7 @@ check_record() {
         fail_line "(b) the review record never mentions #${pr} — it is a verdict for some other PR (or none)"
     fi
 
-    # (c) Verdict line.
+    # (c) Verdict line + declared Risk class (full-gate parity with --check-record, #655 A3).
     verdict="$(record_verdict "${record}")"
     case "${verdict}" in
         approve|approve-with-nits)
@@ -655,6 +541,15 @@ check_record() {
     esac
     if [[ "${verdict}" == "ambiguous" ]]; then
         fail_line "(c) the record's last line-start disposition names more than one verdict (an echoed template?) — state one disposition"
+    fi
+
+    risk="$(record_risk "${record}")"
+    if [[ "${risk^^}" =~ ^C[123]$ ]]; then
+        pass_line "(c) risk class: ${risk^^}"
+    elif [[ -z "${risk}" ]]; then
+        fail_line "(c) the record has no 'Risk class: C1|C2|C3' line — state the review tier on a bare line"
+    else
+        fail_line "(c) the record's '${risk}' is not a 'Risk class: C1|C2|C3' line — state the review tier on a bare line"
     fi
 
     # (d) Reviewed head (or the documented post-verdict disposition). Order: the field, the title
@@ -671,24 +566,6 @@ check_record() {
     else
         fail_line "(d) the PR head ${head:0:12} is not stated by the record — expected an unfenced line-start 'Reviewed head: ${head:0:12}…', the title form '# … @ ${head:0:12}…', or 'conductor-verified: ${head:0:12}… — <what was verified and how>' with evidence; a mention elsewhere, or a marker with another sha or no evidence, certifies nothing. The reviewed commit and the merge commit differ"
     fi
-}
-
-check_dispatch_audit() {
-    local out rc=0
-    if ! command -v node >/dev/null 2>&1; then
-        fail_line "(e) dispatch audit: node is not installed — cannot run jev-check --log"
-        return
-    fi
-    out="$(node "${SCRIPT_DIR}/jev-check.mjs" --log "${JEV_LOG}" --require-provenance 2>&1)" || rc=$?
-    case "${rc}" in
-        0) pass_line "(e) dispatch audit: jev-check --log --require-provenance green (${JEV_LOG})" ;;
-        1)
-            fail_line "(e) dispatch audit: a dispatch since the cutoff carries no valid Rule 22 line or no provenance row"
-            printf '%s\n' "${out}" | sed 's/^/      /' ;;
-        *)
-            fail_line "(e) dispatch audit: jev-check --log could not run (exit ${rc}) — never a silent pass. A missing provenance log means no dispatch line was ever printed by \`--classifier --label\`; run it for every dispatch since the cutoff."
-            printf '%s\n' "${out}" | sed 's/^/      /' ;;
-    esac
 }
 
 # Set HEAD_SHA (the PR's current head) or HEAD_ERROR. Sets globals rather than printing so the
@@ -744,7 +621,6 @@ run_guard() {
     echo "merge-guard: pr #${pr}"
     echo "             record ${record}"
     echo "             record sha256: ${hash}"
-    echo "             jev log ${JEV_LOG}"
 
     local head
     resolve_head_sha "${pr}" || true
@@ -752,8 +628,6 @@ run_guard() {
 
     check_ci "${pr}"
     check_record "${pr}" "${record}" "${head}"
-    check_dispatch_audit
-    check_recheck "${pr}" "${record}"
     check_pr_evidence "${pr}"
 
     if [[ ${#FAIL_REASONS[@]} -gt 0 ]]; then
@@ -891,6 +765,7 @@ run_selftest() {
 # Review — PR #412
 
 Reviewed head: ${head}
+Risk class: C2
 
 **Verdict: approve** — zero findings.
 Merged in the worktree's review loop.
@@ -898,6 +773,8 @@ EOF
 
     cat >"${dir}/approve-nits.md" <<EOF
 ## Review of PR #412 @ ${head:0:7}
+
+Risk class: C2
 
 ## Verdict: **approve-with-nits**
 
@@ -910,12 +787,15 @@ EOF
 # Review — PR #412
 
 Reviewed head: ${head}
+Risk class: C2
 
 **Verdict: changes-requested** — one major: the stream is truncated.
 EOF
 
     cat >"${dir}/no-head.md" <<EOF
 # Review — PR #412
+
+Risk class: C2
 
 **Verdict: approve** — but the record never names the commit it reviewed.
 EOF
@@ -924,6 +804,7 @@ EOF
 # Review — PR #412
 
 Reviewed head: ${head}
+Risk class: C2
 
 No disposition was recorded (the reviewer's output was lost).
 EOF
@@ -932,6 +813,7 @@ EOF
 # Review — PR #412
 
 Reviewed head: ${other}
+Risk class: C2
 
 **Verdict: approve-with-nits**
 
@@ -946,6 +828,7 @@ EOF
 # Review — PR #412
 
 Reviewed head: ${other}
+Risk class: C2
 
 **Verdict: approve**
 
@@ -956,6 +839,7 @@ EOF
 # Review — PR #412
 
 Reviewed head: ${other}
+Risk class: C2
 
 **Verdict: approve**
 
@@ -966,6 +850,7 @@ EOF
 # Review — PR #412
 
 Reviewed head: ${other}
+Risk class: C2
 
 **Verdict: approve**
 
@@ -980,6 +865,7 @@ EOF
 # Review — PR #412
 
 Reviewed head: ${other}
+Risk class: C2
 
 **Verdict: approve**
 
@@ -990,6 +876,7 @@ EOF
 # Review — PR #412
 
 Reviewed head: ${other}
+Risk class: C2
 
 **Verdict: approve**
 
@@ -998,6 +885,8 @@ EOF
 
     cat >"${dir}/head-prose.md" <<EOF
 # Review — PR #412
+
+Risk class: C2
 
 **Verdict: approve**
 
@@ -1008,12 +897,15 @@ EOF
 # Review — PR #412
 
 Reviewed head: ${head:0:7}
+Risk class: C2
 
 **Verdict: approve**
 EOF
 
     cat >"${dir}/reviewed-head-fenced.md" <<EOF
 # Review — PR #412
+
+Risk class: C2
 
 **Verdict: approve**
 
@@ -1026,8 +918,26 @@ EOF
 # Review — PR #412
 
 Reviewed headlong: ${head}
+Risk class: C2
 
 **Verdict: approve**
+EOF
+
+    cat >"${dir}/risk-missing.md" <<EOF
+# Review — PR #412
+
+Reviewed head: ${head}
+
+**Verdict: approve** — every field present except Risk class.
+EOF
+
+    cat >"${dir}/risk-malformed.md" <<EOF
+# Review — PR #412
+
+Reviewed head: ${head}
+Risk class: C9
+
+**Verdict: approve** — invalid risk tier.
 EOF
 
     cat >"${dir}/wrong-pr.md" <<EOF
@@ -1129,107 +1039,16 @@ EOF
         SELFTEST_FAIL=$((SELFTEST_FAIL + 1))
     fi
 
-    # --- (f) classifier recheck -------------------------------------------
-    local prov="${dir}/jev-lines.log"
-    printf '2026-11-04T00:00:00.000Z\timpl-423\tjev: medium (0.72) · C2 · worktree y\n' >"${prov}"
-    printf '2026-11-04T00:00:01.000Z\trecheck-412\tjev: medium (0.63) · C1 · worktree y\n' >>"${prov}"
-    JEV_PROVENANCE="${prov}"
-
-    cat >"${dir}/recheck-ok.md" <<EOF
-# Review — PR #412
-
-Reviewed head: ${head}
-
-Verdict: approve
-
-jev-recheck: jev: medium (0.63) · C1 · worktree y
-Risk class: C1
-EOF
-
-    cat >"${dir}/recheck-weak.md" <<EOF
-# Review — PR #412
-
-Verdict: approve
-
-jev-recheck: jev: medium (0.63) · C1 · worktree y
-Risk class: C2
-EOF
-
-    cat >"${dir}/recheck-missing.md" <<EOF
-# Review — PR #412
-
-Verdict: approve
-
-Risk class: C1
-EOF
-
-    cat >"${dir}/recheck-malformed.md" <<EOF
-# Review — PR #412
-
-Verdict: approve
-
-jev-recheck: medium · C1
-Risk class: C1
-EOF
-
-    cat >"${dir}/recheck-unproven.md" <<EOF
-# Review — PR #412
-
-Verdict: approve
-
-jev-recheck: jev: high (0.44) · C1 · worktree y
-Risk class: C1
-EOF
-
-    # #468 B pin: the LEVEL is an observation. A recheck whose level sits BELOW the dispatch's
-    # level must still clear when the RISK class is equal — check (f) compares risk ranks, never
-    # level adequacy, so a dispatch classified `high` and rechecked `minimal` at the same C1 is
-    # not a finding. A guard that started reading the level would fail this case.
-    printf '2026-11-04T00:00:02.000Z\timpl-412\tjev: high (0.72) · C1 · worktree y\n' >>"${prov}"
-    printf '2026-11-04T00:00:03.000Z\trecheck-level-drop\tjev: minimal (0.58) · C1 · worktree y\n' >>"${prov}"
-
-    cat >"${dir}/recheck-level-below.md" <<EOF
-# Review — PR #level-drop
-
-Verdict: approve
-
-jev-recheck: jev: minimal (0.58) · C1 · worktree y
-Risk class: C1
-EOF
-
-    check_f_ok() {
-        local label="$1" record="$2" expected="$3" pr="${4:-412}" reason
-        reason="$(recheck_decision "${pr}" "${record}")"
-        if [[ -z "${expected}" ]]; then
-            if [[ -z "${reason}" ]]; then
-                printf '  ✓ %s\n' "${label}"
-                SELFTEST_PASS=$((SELFTEST_PASS + 1))
-            else
-                printf '  ✗ %s (expected pass, got: %s)\n' "${label}" "${reason}"
-                SELFTEST_FAIL=$((SELFTEST_FAIL + 1))
-            fi
-        elif [[ "${reason}" == *"${expected}"* ]]; then
-            printf '  ✓ %s\n' "${label}"
-            SELFTEST_PASS=$((SELFTEST_PASS + 1))
-        else
-            printf '  ✗ %s (expected reason containing %s, got: %s)\n' "${label}" "${expected}" "${reason}"
-            SELFTEST_FAIL=$((SELFTEST_FAIL + 1))
-        fi
-    }
-
-    check_f_ok "(f) a rechecked, provenance-bound record at the classified tier passes" "${dir}/recheck-ok.md" ""
-    check_f_ok "(f) a declared tier weaker than the recheck fails" "${dir}/recheck-weak.md" "understates the risk"
-    check_f_ok "(f) a record without jev-recheck fails" "${dir}/recheck-missing.md" "no line-start"
-    check_f_ok "(f) a malformed recheck fails" "${dir}/recheck-malformed.md" "malformed"
-    check_f_ok "(f) a recheck line with no provenance row fails" "${dir}/recheck-unproven.md" "no provenance row"
-    # #468 B pin — the level is an observation: a recheck BELOW the dispatch's level passes when
-    # the risk class is equal (the guard reads the risk, never the level).
-    check_f_ok "(f) a recheck LEVEL below the dispatch level passes when the risk class is equal (#468)" "${dir}/recheck-level-below.md" "" "level-drop"
+    # --- #655 A3: full-gate Risk class parity in check_record -------------------------------
+    expect_d "A3 a record omitting Risk class fails full-gate check_record naming Risk class" \
+        "${dir}/risk-missing.md" "${head}" fail "Risk class: C1|C2|C3"
+    expect_d "A3 a record with malformed Risk class fails full-gate check_record naming Risk class" \
+        "${dir}/risk-malformed.md" "${head}" fail "Risk class: C1|C2|C3"
 
     # --- --check-record: the offline mode is the generator's own definition ----------------
     # Quiet helpers: the node tool's own report is covered by scripts/__tests__/review-record.test.ts;
     # here the point is only that the mode exists and agrees with the generator.
-    check_record_ok() { run_record_check "$1" "$2" "$3" "${prov}" "" >/dev/null 2>&1; }
+    check_record_ok() { run_record_check "$1" "$2" "$3" >/dev/null 2>&1; }
 
     cat >"${dir}/written-by-the-generator.md" <<EOF
 # Review record — PR #412
@@ -1237,16 +1056,16 @@ EOF
 Reviewed head: ${head}
 Verdict: approve-with-nits
 Risk class: C1
-jev-recheck: jev: medium (0.63) · C1 · worktree y
 
 ## Findings
 
 No findings recorded.
 EOF
 
-    expect_ok "--check-record accepts a well-formed record" check_record_ok "${dir}/written-by-the-generator.md" 412 "${head}"
-    expect_fail "--check-record rejects a malformed recheck" check_record_ok "${dir}/recheck-malformed.md" 412 ""
-    expect_fail "--check-record rejects a declared tier weaker than the recheck" check_record_ok "${dir}/recheck-weak.md" 412 ""
+    expect_ok "--check-record accepts a well-formed record (with no jev-recheck line)" check_record_ok "${dir}/written-by-the-generator.md" 412 "${head}"
+    expect_fail "--check-record rejects a record omitting Risk class" check_record_ok "${dir}/risk-missing.md" 412 ""
+    expect_fail "--check-record rejects a malformed Risk class" check_record_ok "${dir}/risk-malformed.md" 412 ""
+    expect_fail "--check-record rejects a record with no Verdict" check_record_ok "${dir}/no-verdict.md" 412 ""
     expect_fail "--check-record rejects a record that does not cover the head" check_record_ok "${dir}/written-by-the-generator.md" 412 "${other}"
 
     # --- #500: paths, record identity, and check (g) -----------------------------------------
@@ -1482,9 +1301,9 @@ EOF
         SELFTEST_FAIL=$((SELFTEST_FAIL + 1))
     fi
 
-    # The whole run, offline: a stub `gh` on PATH (no network), a fixture subagent log, the fixture
-    # provenance, and a stubbed (g). It proves the header echoes BOTH resolved arguments and the
-    # record's sha256, and that every check still composes.
+    # The whole run, offline: a stub `gh` on PATH (no network) and a stubbed (g). It proves the
+    # header echoes BOTH resolved arguments and the record's sha256, that (a)/(b)/(c)/(d)/(g)
+    # still compose, and that retired checks (e) and (f) never run.
     mkdir -p "${dir}/bin"
     cat >"${dir}/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -1492,25 +1311,29 @@ echo 'stub-gh: the selftest never touches the network' >&2
 exit 1
 EOF
     chmod +x "${dir}/bin/gh"
-    cat >"${dir}/subagent.log" <<EOF
-{"timestamp":"2026-11-08T09:00:00.000Z","message":"Background agent spawned","data":{"agentId":"fixture-agent","task":"Implement it.\n\njev: medium (0.84) · C2 · worktree y"}}
-EOF
-    printf '2026-11-08T09:00:00.000Z\timpl-500\tjev: medium (0.84) · C2 · worktree y\n' >>"${prov}"
     local header_out header_rc=0 head_hash
     header_out="$(
         cd "${dir}" || exit 1
-        JEV_LOG="${dir}/subagent.log"
         PATH="${dir}/bin:${PATH}"
         PR_EVIDENCE_CMD=("${dir}/stubs/stale.sh")
         run_guard 412 "approve.md"
     ) 2>&1" || header_rc=$?
     head_hash="$(record_sha256 "${dir}/approve.md")"
-    for want in "pr #412" "record ${dir}/approve.md" "record sha256: ${head_hash}" "(a) CI:" "may mean the PR cannot merge (#465): \`gh pr view 412 --json mergeable,mergeStateStatus\`" "(e) dispatch audit" "(f) recheck" "(g) pr-evidence:"; do
+    for want in "pr #412" "record ${dir}/approve.md" "record sha256: ${head_hash}" "(a) CI:" "may mean the PR cannot merge (#465): \`gh pr view 412 --json mergeable,mergeStateStatus\`" "(b) record names PR #412" "(c) verdict: approve" "(c) risk class: C2" "(g) pr-evidence:"; do
         if [[ "${header_out}" == *"${want}"* ]]; then
             printf '  ✓ the offline run echoes %s\n' "${want}"
             SELFTEST_PASS=$((SELFTEST_PASS + 1))
         else
             printf '  ✗ the offline run must echo %s (got: %s)\n' "${want}" "${header_out//$'\n'/ }"
+            SELFTEST_FAIL=$((SELFTEST_FAIL + 1))
+        fi
+    done
+    for absent in "(e) dispatch audit" "(f) recheck" "jev log"; do
+        if [[ "${header_out}" != *"${absent}"* ]]; then
+            printf '  ✓ the offline run omits retired %s\n' "${absent}"
+            SELFTEST_PASS=$((SELFTEST_PASS + 1))
+        else
+            printf '  ✗ the offline run must NOT echo retired %s (got: %s)\n' "${absent}" "${header_out//$'\n'/ }"
             SELFTEST_FAIL=$((SELFTEST_FAIL + 1))
         fi
     done
@@ -1529,7 +1352,6 @@ PR_TREE_OVERRIDE=""
 
 main() {
     local args=() repo_root_override="" check_record_path="" check_pr="" check_head=""
-    local check_provenance="" check_shape_only="false"
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --selftest) run_selftest; return $? ;;
@@ -1546,13 +1368,6 @@ main() {
                 [[ $# -ge 2 ]] || { echo "merge-guard: --check-record needs a record path" >&2; return 2; }
                 check_record_path="$2"
                 shift 2 ;;
-            --provenance)
-                [[ $# -ge 2 ]] || { echo "merge-guard: --provenance needs a ledger path" >&2; return 2; }
-                check_provenance="$2"
-                shift 2 ;;
-            --shape-only)
-                check_shape_only="true"
-                shift ;;
             --pr)
                 [[ $# -ge 2 ]] || { echo "merge-guard: --pr needs a PR number" >&2; return 2; }
                 check_pr="$2"
@@ -1570,17 +1385,11 @@ main() {
     if [[ -n "${repo_root_override}" ]]; then
         REPO_ROOT="$(cd "${repo_root_override}" && pwd)"
     fi
-    JEV_LOG="${JEV_LOG_ENV:-${REPO_ROOT}/.pi/subagent-logs/brl-subagent.log}"
-    JEV_PROVENANCE="${JEV_PROVENANCE_ENV:-${REPO_ROOT}/.pi/jev-lines.log}"
 
     # `--check-record` is a mode, not a third positional: it never reaches the network.
     if [[ -n "${check_record_path}" ]]; then
-        run_record_check "${check_record_path}" "${check_pr}" "${check_head}" "${check_provenance}" "${check_shape_only}"
+        run_record_check "${check_record_path}" "${check_pr}" "${check_head}"
         return $?
-    fi
-    if [[ -n "${check_provenance}" || "${check_shape_only}" == "true" ]]; then
-        echo "merge-guard: --provenance and --shape-only belong to --check-record" >&2
-        return 2
     fi
 
     if [[ ${#args[@]} -ne 2 ]]; then

@@ -18,7 +18,7 @@
 // list of named problems out, which is what lets the tests drive it without a subprocess.
 //   node scripts/review-record.mjs --check <record> [--pr <n>] [--head <sha>]
 //   exit 0 every field rule holds · 1 a named reason failed · 2 usage / unreadable file.
-//   No network: (a) CI and (f)'s `recheck-<pr>` provenance row are the full gate's job, and an
+//   No network: (a) CI and (g) PR evidence are the full gate's job, and an
 //   unmergeable verdict (`changes-requested`) is a merge decision, not a shape fault — it is
 //   reported, not failed, because that record is exactly the one a reviewer must be able to write.
 
@@ -28,7 +28,6 @@ export const FIELD = Object.freeze({
 	supersededHead: "Superseded head:",
 	verdict: "Verdict:",
 	risk: "Risk class:",
-	recheck: "jev-recheck:",
 	conductorVerified: "conductor-verified:",
 });
 
@@ -44,9 +43,6 @@ export const AMBIGUOUS = "ambiguous";
 /** Risk tiers. `RISK_RANK` is the gate's ordering — C1 strongest, never inverted. */
 export const RISK_CLASSES = Object.freeze(["C1", "C2", "C3"]);
 export const RISK_RANK = Object.freeze({ C1: 3, C2: 2, C3: 1 });
-
-/** The recheck line's shape, character for character the gate's `RE_RECHECK`. */
-export const RECHECK_RE = /^jev: (off|minimal|low|medium|high|xhigh) \([01](\.[0-9]+)?\) · C[123] · worktree [yn]$/;
 
 /** A head the gate can match: hex, at least the gate's 7 chars, never longer than a sha. */
 export const HEAD_RE = /^[0-9a-f]{7,40}$/i;
@@ -218,15 +214,6 @@ export function riskRank(value) {
 	return RISK_RANK[String(value).toUpperCase()] ?? 0;
 }
 
-/** The `Cx` a well-formed recheck line classified, or "" — the gate's `${stripped##*· }`. */
-export function recheckRisk(line) {
-	const text = String(line);
-	const tail = text.lastIndexOf(" · worktree ");
-	const stripped = tail === -1 ? text : text.slice(0, tail);
-	const middle = stripped.lastIndexOf("· ");
-	return middle === -1 ? "" : stripped.slice(middle + 2);
-}
-
 /** The generator's explicit empty body — a stated absence, not one finding. */
 export const NO_FINDINGS = "No findings recorded.";
 
@@ -275,7 +262,6 @@ export function countFindings(text) {
 
 /** Everything the gate can read off a record, in one pass. Deterministic, no IO. */
 export function parseRecord(text) {
-	const recheck = lineField(text, FIELD.recheck);
 	return {
 		prs: namedPrs(text),
 		verdict: parseVerdict(text),
@@ -283,8 +269,6 @@ export function parseRecord(text) {
 		supersededHeads: lineFieldAll(text, FIELD.supersededHead),
 		conductorVerified: lineField(text, FIELD.conductorVerified),
 		risk: lineField(text, FIELD.risk),
-		recheck,
-		recheckRisk: recheckRisk(recheck),
 		findings: countFindings(text),
 	};
 }
@@ -309,9 +293,8 @@ const MARKER_REASONS = Object.freeze({
 /**
  * The gate's field rules as named problems, empty when the record satisfies all of them:
  *   (b) it names the PR        (c) one recognised disposition   (d) the reviewed head, or the
- *   `conductor-verified:` marker        (f) recheck shape, declared tier, tier not weaker.
- * `pr` / `head` are optional — omit them for the offline shape check. (f)'s provenance row is NOT
- * here: it needs the local log, so the full `merge-guard.sh` run stays the authority on it.
+ *   `conductor-verified:` marker        and a bare `Risk class: C1|C2|C3` declaration.
+ * `pr` / `head` are optional — omit them for the offline shape check.
  *
  * (d) is the #583 rule, identical to the shell gate's: a HEAD is a field, a MARKER is a line with the
  * head AND evidence, and a mention anywhere else (prose, a fence, a quoted command) is neither. Before
@@ -374,36 +357,13 @@ export function checkRecord(text, { pr = "", head = "" } = {}) {
 		);
 	}
 
-	if (facts.recheck === "") {
-		problems.push(
-			problem(
-				"missing-recheck",
-				'the record has no line-start "jev-recheck:" — run the classifier on the DISPATCH text at review time',
-			),
-		);
-	} else if (!RECHECK_RE.test(facts.recheck)) {
-		problems.push(
-			problem(
-				"malformed-recheck",
-				`malformed jev-recheck line "${facts.recheck}" — expected "jev-recheck: jev: <level> (<conf>) · Cx · worktree <y|n>"`,
-			),
-		);
-	}
-
 	if (riskRank(facts.risk) === 0) {
 		const state =
 			facts.risk === "" ? "the record has no" : `the record's "${facts.risk}" is not a`;
 		problems.push(
 			problem(
 				facts.risk === "" ? "missing-risk" : "malformed-risk",
-				`${state} "Risk class: C1|C2|C3" line — the review tier must be stated on a bare line next to the recheck`,
-			),
-		);
-	} else if (RECHECK_RE.test(facts.recheck) && riskRank(facts.risk) < riskRank(facts.recheckRisk)) {
-		problems.push(
-			problem(
-				"risk-weaker-than-recheck",
-				`the record declares Risk class ${String(facts.risk).toUpperCase()} but the recheck classified ${facts.recheckRisk} — the review depth understates the risk`,
+				`${state} "Risk class: C1|C2|C3" line — the review tier must be stated on a bare line`,
 			),
 		);
 	}
@@ -436,49 +396,12 @@ export function checkHeadShape(text) {
 }
 
 /**
- * The recheck line's two rules — its shape, and the declared tier that may not be weaker than it.
- *
- * One definition, applied where the line ENTERS the record: the writer resolves the line from the
- * ledger's newest `recheck-<pr>` row and runs this on it before rendering (#596; `--recheck` is gone,
- * so the message names the ledger's printer, not a flag). `checkRecord` applies the same two rules to
- * a written record's copy — a row is not a promise, so the resolved value is validated like any other
- * input.
- */
-export function recheckProblems(risk, line) {
-	const problems = [];
-	if (!RECHECK_RE.test(String(line))) {
-		problems.push(
-			problem(
-				"invalid-recheck",
-				`the recheck line must be "jev: <level> (<conf>) · Cx · worktree <y|n>" (resolved "${line}") — print it with: jev-check --classifier '<raw answers>' --label recheck-<pr>`,
-				"usage",
-			),
-		);
-		return problems;
-	}
-	if (riskRank(risk) > 0 && riskRank(risk) < riskRank(recheckRisk(line))) {
-		problems.push(
-			problem(
-				"risk-weaker-than-recheck",
-				`declared Risk class ${String(risk).toUpperCase()} is weaker than the recheck's ${recheckRisk(line)} — state the tier the review actually ran at`,
-			),
-		);
-	}
-	return problems;
-}
-
-/**
  * The generator's pre-flight — the same vocabulary and shape rules the gate applies, run before a
- * byte is written. A shape fault is `usage` (exit 2: fix the invocation); a declared tier weaker than
- * the recheck is `refused` (exit 1: rule (f) caught at authoring time, which is the point).
- *
- * `spec.recheck` is optional here: the writer validates its invocation BEFORE it reads the ledger (a
- * bad `--verdict` must not touch the disk), then runs `recheckProblems` on the line it resolved.
- * Callers that hold a complete spec still get both rules from one pass.
+ * byte is written. A shape fault is `usage` (exit 2: fix the invocation).
  */
 export function validateSpec(spec) {
 	const problems = [];
-	// A PR number is a positive integer: `0` has no `recheck-0` label to bind and no record path.
+	// A PR number is a positive integer: `0` has no record path.
 	if (!PR_NUMBER_RE.test(String(spec.pr)) || Number(spec.pr) < 1) {
 		problems.push(problem("invalid-pr", `--pr must be a PR number (got "${spec.pr}")`, "usage"));
 	}
@@ -493,8 +416,6 @@ export function validateSpec(spec) {
 	if (riskRank(spec.risk) === 0) {
 		problems.push(problem("invalid-risk", `--risk must be C1, C2 or C3 (got "${spec.risk}")`, "usage"));
 	}
-	const resolved = spec.recheck ?? "";
-	if (resolved !== "") problems.push(...recheckProblems(spec.risk, resolved));
 	return problems;
 }
 
@@ -505,7 +426,6 @@ export function canonicalSpec(spec) {
 		verdict: String(spec.verdict).toLowerCase(),
 		head: String(spec.head).toLowerCase(),
 		risk: String(spec.risk).toUpperCase(),
-		recheck: spec.recheck,
 		findings: spec.findings ?? "",
 		conductorVerified: spec.conductorVerified ?? "",
 		supersededHeads: (spec.supersededHeads ?? []).map((value) => String(value).toLowerCase()),
@@ -513,8 +433,8 @@ export function canonicalSpec(spec) {
 }
 
 /**
- * The block the gate parses: header, the four bare field lines (`Reviewed head:`, `Verdict:`,
- * `Risk class:`, `jev-recheck:`), the optional supersede chain and `conductor-verified:` marker, then
+ * The block the gate parses: header, the three bare field lines (`Reviewed head:`, `Verdict:`,
+ * `Risk class:`), the optional supersede chain and `conductor-verified:` marker, then
  * the findings body verbatim. No timestamps and no ordering choice — identical inputs produce
  * identical bytes, which is what makes the golden test a contract rather than a snapshot.
  */
@@ -528,7 +448,6 @@ export function renderRecord(spec) {
 		...record.supersededHeads.map((head) => `${FIELD.supersededHead} ${head}`),
 		`${FIELD.verdict} ${record.verdict}`,
 		`${FIELD.risk} ${record.risk}`,
-		`${FIELD.recheck} ${record.recheck}`,
 	];
 	if (record.conductorVerified !== "") lines.push(`${FIELD.conductorVerified} ${record.conductorVerified}`);
 	lines.push("", "## Findings", "", body === "" ? "No findings recorded." : body);
@@ -537,7 +456,7 @@ export function renderRecord(spec) {
 
 /**
  * The render→parse round trip. `renderRecord`'s output must read back as the spec it was given: a
- * findings body carrying its own bare `Verdict:` / `Risk class:` / `jev-recheck:` line would silently
+ * findings body carrying its own bare `Verdict:` / `Risk class:` / `Reviewed head:` line would silently
  * become the disposition the gate reads. That refusal belongs HERE — at generation time, with the
  * field named — not at the merge point, which is the whole reason the record stopped being prose.
  */
@@ -548,7 +467,6 @@ export function verifyRendered(text, spec) {
 	const comparisons = [
 		{ code: "findings-overshadows-verdict", label: FIELD.verdict, read: facts.verdict, wrote: record.verdict },
 		{ code: "findings-overshadows-risk", label: FIELD.risk, read: facts.risk, wrote: record.risk },
-		{ code: "findings-overshadows-recheck", label: FIELD.recheck, read: facts.recheck, wrote: record.recheck },
 		{ code: "findings-overshadows-head", label: FIELD.head, read: facts.head, wrote: record.head },
 	];
 	for (const comparison of comparisons) {

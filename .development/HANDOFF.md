@@ -4,17 +4,16 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: ab0397b (2026-12-02)
-In flight: v2.9.2 GitHub release published; fixing failed npm staging workflow
+Verified: dc05d07 (2026-12-06)
+In flight: nothing — cycle jev-removal closed; #658 and #659 (P0) open, plus #653 and #660
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
-Cycle: proof-and-resume open 2026-11-30T13:37:23Z
+Cycle: jev-removal closed 2026-12-05T23:55:21Z
 
 ## Invariants
-- (f) reads the provenance ledger; the recheck line is *resolved*, never typed
-- `.pi/jev-lines.log` is gitignored — never copy it into the repo
+- private paths (owner channel, local `.pi/` state) are gitignored — never copy them into the repo; `check-repo.sh` guards leaks
 - code changes go through a worktree; merge commits, never squash
-- bank every dispatch to `bank/<label>.md`; push the handoff commit in the same turn
+- bank every dispatch to `.pi/bank/<cycle>/<label>.md`; push the handoff commit in the same turn
 - a count lives in a page, never in this index — the suite total is the claim that ages
 - `handoff-verify` is the authority, not the extension banner: reconcile on drift, capture on exit 2
 - the gate reads the PR body, so a merged claim names an artifact (sha · record · report), never a promise

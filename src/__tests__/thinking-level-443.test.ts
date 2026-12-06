@@ -43,6 +43,9 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("../runner", () => ({
+	usageGroupsFrom: vi.fn(() => []),
+	usageGroupsFromSession: vi.fn(() => []),
+	sumUsageGroups: vi.fn(() => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 })),
 	runSubagent: h.runSubagent,
 	cleanupTempDirs: h.cleanupTempDirs,
 	getPiInvocation: h.getPiInvocation,
@@ -474,7 +477,7 @@ describe("an unknown top-level thinkingLevel launches nothing (issue #443)", () 
 
 			expect(result.isError).toBe(true);
 			expect(result.content[0].text).toContain('Invalid thinkingLevel "bogus"');
-			expect(result.content[0].text).not.toContain("missing Jev dispatch line");
+			expect(result.content[0].text).not.toContain("missing dispatch header");
 			expect(foregroundLaunches()).toEqual([]);
 			expect(h.spawnBackgroundSession).not.toHaveBeenCalled();
 			expect(notices()).toEqual([]);

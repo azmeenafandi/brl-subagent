@@ -39,6 +39,9 @@ const runnerMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../runner", () => ({
+	usageGroupsFrom: vi.fn(() => []),
+	usageGroupsFromSession: vi.fn(() => []),
+	sumUsageGroups: vi.fn(() => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 })),
 	runSubagent: runnerMocks.runSubagent,
 	cleanupTempDirs: runnerMocks.cleanupTempDirs,
 	getPiInvocation: runnerMocks.getPiInvocation,

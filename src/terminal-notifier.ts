@@ -84,7 +84,7 @@ interface TerminalNotifierDeps {
 	spawnBackgroundRun: (
 		pi: ExtensionAPI,
 		ctx: ExtensionContext,
-		params: (DelegateTaskParams & { noJev?: string }) | ReturnType<typeof resolveRetryParams>,
+		params: DelegateTaskParams | ReturnType<typeof resolveRetryParams>,
 		singleTask: string,
 		retrySourceRun?: SubagentRun,
 		attemptContext?: string,
