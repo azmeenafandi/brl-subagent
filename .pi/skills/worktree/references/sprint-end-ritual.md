@@ -78,6 +78,14 @@ At cycle end, ALL FOUR run — they share one cadence:
      the row** — fix the count first, do not hand-edit the table.
    - `reconcile unavailable` is floor-only: the window is not reconciled, so say so in the
      handoff rather than trusting the number.
+
+   **An external-agent cycle's numbers are near-empty, and the row must say so (#658).**
+   `sprint-metrics.py` counts direct `delegate_task` calls and extension spawn starts; work driven
+   through `herdr` — an external harness (agy) in a pane — is invisible to both. A cycle that ships
+   through one reports only its pi dispatches: true, and nearly empty. The row therefore names that
+   shape in words; a reader must never take the silence as a light cycle. First recorded in
+   `jev-removal` (row 261), re-confirmed in `dispatch-proof` (row 270) where the implementation ran
+   in three agy turns and only the two reviews were counted.
    - A codemode `tasks:` fan-out is not statically parseable; it surfaces as a loud
      under-count (the safe direction) rather than a silent pass.
    - **A spawn that is not a dispatch is ACKNOWLEDGED, never guessed at (#632).** A conductor

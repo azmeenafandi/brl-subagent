@@ -5,10 +5,10 @@
 
 ## STATE
 Verified: 3f49bf3 (2026-12-06)
-In flight: #658 — U1 shim written, U2 `send.mjs` spec awaiting maintainer approval
-Next action: #658 (open)
+In flight: nothing — #658 delivered outside the repo (`send.mjs` + its shim); running install is npm 2.9.3
+Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
-Cycle: dispatch-proof open 2026-12-07T13:56:27Z
+Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
 ## Invariants
 - private paths (owner channel, local `.pi/` state) are gitignored — never copy them into the repo; `check-repo.sh` guards leaks
