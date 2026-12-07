@@ -4,7 +4,7 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 05bace9 (2026-12-07)
+Verified: 5a45c21 (2026-12-07)
 In flight: nothing — #658 delivered outside the repo (`send.mjs` + its shim); running install is npm 2.9.3
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
