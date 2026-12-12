@@ -945,7 +945,9 @@ describe("main — the two streams and the exit codes", () => {
 		// 17 becomes 18 — the same rule, never a relaxed floor.
 		// Re-pointed by #663: `check-changelog.mjs` joins the surface and `check-changelog.test.ts`
 		// imports it, so 18 becomes 19 — the same rule, never a relaxed floor.
-		expect(/\bscripts (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["19", "19"]);
+		// Re-pointed by #659: `spec-evidence.mjs` joins the surface and `spec-evidence.test.ts`
+		// imports it, so 19 becomes 20 — the same rule, never a relaxed floor.
+		expect(/\bscripts (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["20", "20"]);
 		expect(measureFloors(ROOT).every((floor) => floor.unreachable.length === 0)).toBe(true);
 	});
 

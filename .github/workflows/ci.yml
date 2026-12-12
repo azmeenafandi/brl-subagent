@@ -81,6 +81,12 @@ jobs:
       # marked `forward`.
       - run: node scripts/check-vocabulary.mjs
       - run: node scripts/check-changelog.mjs --branch "${{ github.base_ref || github.ref_name }}"
+      # Spec evidence guard (#659): verify PR-touched specs under .development/investigations/*spec*.md.
+      # Gated to non-release PRs (base != main): task PRs targeting dev are checked against their PR head,
+      # while release PRs (dev -> main) do not retroactively re-check older specs whose repo state moved.
+      - name: Spec evidence (PR-touched specs)
+        if: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' }}
+        run: node scripts/spec-evidence.mjs --check --diff "${{ github.event.pull_request.base.sha }}...HEAD"
       # Permanent guard for the sprint-metrics window parser (issue #336): a
       # time-suffixed bound must not silently drop its day (pre-fix: 22 vs 68).
       - run: python3 .pi/skills/worktree/sprint-metrics.py --selftest

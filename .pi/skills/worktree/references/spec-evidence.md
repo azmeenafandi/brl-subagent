@@ -46,8 +46,18 @@ contradicted each other (inline events cannot prove line retention). The critiqu
 remaining source-adequacy problems — the checklist did not replace the critic, it stopped the cheap
 class before the expensive one.
 
+## Mechanical check (`scripts/spec-evidence.mjs`, issue #659)
+
+Prose rules alone did not stop two unfalsifiable grep rows from shipping in `#655` (an escaped `\|` under `-E` that matched nothing, and a `= 0` claim over a command returning 31 lines). `scripts/spec-evidence.mjs` enforces the mechanical subset with **zero shell execution** (validated `spawnSync("git", ["grep", ...])` argv only):
+
+- **Layer 1 (static spec-lint):** refuses dialect-mismatched grep pipes (`\|` under `-E`/`-P`/`rg`; unescaped `|` under BRE; `|`/`\|` under `-F`), `\|` inside grep patterns in Markdown tables, bare `vitest -t` without `require-executed.mjs` (`#591`), raw `grep`/`git grep` piped to `wc -l` without `set -o pipefail` or `run.sh` (`#504`), and raw `git grep` count claims outside a `spec-evidence` block (blockquotes `>` and `diff` fences are exempt for historical quotes).
+- **Layer 2 (declarative `git grep` blocks):**
+  - Emit a block: `node scripts/spec-evidence.mjs --emit --id <slug> --expect <n> [--base dev] [--buckets k=v,...] -- <git-grep args…>`
+  - Pre-implementation / plan critique: `node scripts/spec-evidence.mjs --plan <spec>` (runs Layer 1 + verifies `<base>` hits `> 0` for removal claims; defers `HEAD`).
+  - Post-implementation / CI: `node scripts/spec-evidence.mjs --check <spec>` or `--diff <base>...HEAD` (runs Layer 1 + base negative control + recomputes `HEAD` count / bucket sum; exits `0` clean · `1` finding · `2` cannot check).
+- **Out of scope by design:** semantic test strength, mutant reachability (`#597`), and prose contradictions between sections stay with plan critique and review.
+
 ## Where it binds
 
-- The plan-critic template (`templates/plan-critique.md`) lists these five as required finding
-  categories; a critique that does not apply them is incomplete.
-- The spec skeleton's §Evidence and §Tests tables cite this reference in their heading.
+- CI (`.github/workflows/ci.yml`) runs `node scripts/spec-evidence.mjs --check --diff <base>...HEAD` on non-release PRs touching `.development/investigations/*spec*.md`.
+- The plan-critic template (`.pi/brl-subagent/templates/plan-critique.md`) and preset (`.pi/brl-subagent/presets/project-plan-critic.md`) run `node scripts/spec-evidence.mjs --plan <spec>` first, then audit the five rules above.
