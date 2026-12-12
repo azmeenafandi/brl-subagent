@@ -47,6 +47,20 @@ export const BUMP_STEP = 100;
 
 export const USAGE = "usage: check-readme-test-count.mjs <vitest-json-report> [--strict | --bump]";
 
+export const CLI_SPEC = Object.freeze({
+	name: "check-readme-test-count.mjs",
+	usage: USAGE,
+	modes: [
+		{
+			name: "check",
+			optional: ["--strict", "--bump"],
+			exclusive: [["--strict", "--bump"]],
+			valueFlags: [],
+			positional: { min: 1, max: 1 },
+		},
+	],
+});
+
 /**
  * The claim as the README states it: the value, the matched text and its offset (the bump's anchor),
  * or `null` when the README holds no greppable claim.

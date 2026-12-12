@@ -52,6 +52,20 @@ export const USAGE = `usage: loop-state.mjs [--root <repo>] [--scratch-root <dir
   its declared prose (labelled unverified).
   exit 0 complete · 2 usage, or incomplete/truncated sources (the report still prints)`;
 
+export const CLI_SPEC = Object.freeze({
+	name: "loop-state.mjs",
+	usage: USAGE,
+	helpFlags: ["--help", "-h"],
+	modes: [
+		{
+			name: "report",
+			optional: ["--root", "--scratch-root"],
+			valueFlags: ["--root", "--scratch-root"],
+			positional: { min: 0, max: 0 },
+		},
+	],
+});
+
 /** The base every PR in this repository targets; a PR to another base is not this tree's work. */
 export const PR_BASE = "dev";
 /** GitHub CLI's own `pr list` default is 30 — request more and SAY when the request was filled exactly. */

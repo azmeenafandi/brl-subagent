@@ -65,6 +65,21 @@ export const USAGE = `usage: require-executed -- <vitest args…>
   --verbose   pass vitest's own output through (default: one summary line)
   exit 0 ok · 1 the suite/selection failed · 2 usage or a broken harness`;
 
+export const CLI_SPEC = Object.freeze({
+	name: "require-executed.mjs",
+	usage: USAGE,
+	modes: [
+		{
+			name: "run",
+			optional: ["--verbose"],
+			valueFlags: [],
+			positional: { min: 0, max: 0 },
+			allowPassthrough: true,
+			requirePassthrough: true,
+		},
+	],
+});
+
 /** `{ ok: true, options }` or `{ ok: false, message }` — never throws, never exits. */
 export function parseArgs(argv) {
 	const options = { verbose: false, extra: [] };

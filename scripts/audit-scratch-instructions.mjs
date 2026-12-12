@@ -291,6 +291,19 @@ export const USAGE = `usage: audit-scratch-instructions.mjs [--root <dir>]
 
 exit 0 clean · 1 a hit in any corpus directory · 2 usage, or a corpus that is missing or empty`;
 
+export const CLI_SPEC = Object.freeze({
+	name: "audit-scratch-instructions.mjs",
+	usage: USAGE,
+	modes: [
+		{
+			name: "audit",
+			optional: ["--root"],
+			valueFlags: ["--root"],
+			positional: { min: 0, max: 0 },
+		},
+	],
+});
+
 /** Run the audit. Returns the exit code; `io.out`/`io.err` are the only sinks. */
 export function main(argv = process.argv.slice(2), io = {}) {
 	const out = io.out ?? console.log;
