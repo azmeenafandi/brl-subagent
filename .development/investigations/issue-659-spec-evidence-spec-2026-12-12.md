@@ -224,3 +224,13 @@ Flow rule: `allowance = 120 + 2 × max(Δsource, 0)` per surface (`src`, `script
 2. Both `#655` failure shapes (vacuous `-E` `\|` pattern and claimed `= 0` vs actual `31` hits) are caught mechanically and pinned by regression tests + measured mutants.
 3. `.github/workflows/ci.yml` runs `spec-evidence --check --diff` on PR-touched spec files (non-release PRs), and this unit's own spec passes it (`dogfood`).
 4. Full suite, `check-test-budget` (`scripts 20/20`, flow `within`), `check-imports`, `check-vocabulary`, `audit-scratch-instructions`, `check-contract-tracking`, and `check-changelog` are green at `HEAD`.
+
+### Live dogfood evidence (verified by `spec-evidence --check`)
+
+<!-- spec-evidence:begin -->
+id: drop-dangling-spec-skeleton
+base: 47686cc2de6132862e4bc17d63e186f7132b9db2
+grep: -nF 'spec skeleton' -- .pi/skills/worktree/references/spec-evidence.md
+base-hits: 1
+expect: 0
+<!-- spec-evidence:end -->
