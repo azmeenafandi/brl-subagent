@@ -116,6 +116,41 @@ export const VERIFY_USAGE = "usage: review-record.mjs --verify <record> [--json]
 
 export const BREAK_USAGE = "usage: review-record.mjs --break-lock <record> [--yes]";
 
+export const CLI_SPEC = Object.freeze({
+	name: "review-record.mjs",
+	usage: [USAGE, CHECK_USAGE, VERIFY_USAGE, BREAK_USAGE].join("\n"),
+	modes: [
+		{
+			name: "write",
+			required: ["--pr", "--verdict", "--head", "--risk", "--findings"],
+			optional: ["--conductor-verified", "--out", "--new-head"],
+			valueFlags: ["--pr", "--verdict", "--head", "--risk", "--findings", "--conductor-verified", "--out"],
+			positional: { min: 0, max: 0 },
+		},
+		{
+			name: "check",
+			modeFlag: "--check",
+			optional: ["--pr", "--head"],
+			valueFlags: ["--pr", "--head"],
+			positional: { min: 1, max: 1 },
+		},
+		{
+			name: "verify",
+			modeFlag: "--verify",
+			optional: ["--json"],
+			valueFlags: [],
+			positional: { min: 1, max: 1 },
+		},
+		{
+			name: "break-lock",
+			modeFlag: "--break-lock",
+			optional: ["--yes"],
+			valueFlags: [],
+			positional: { min: 1, max: 1 },
+		},
+	],
+});
+
 /** Exit codes, named so the docs and the tests cannot drift from the script. */
 export const EXIT = Object.freeze({ WRITTEN: 0, REFUSED: 1, USAGE: 2 });
 

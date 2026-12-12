@@ -131,6 +131,42 @@ export const USAGE =
 	"usage: check-test-budget.mjs <vitest-json-report> | --report <vitest-json-report> | " +
 	"--flow [--base <ref>] [--head <sha>] [--json] | --declaration [<pr-body-file>]";
 
+export const CLI_SPEC = Object.freeze({
+	name: "check-test-budget.mjs",
+	usage: USAGE,
+	modes: [
+		{
+			name: "report",
+			optional: [],
+			valueFlags: [],
+			positional: { min: 1, max: 1 },
+		},
+		{
+			name: "report-flag",
+			modeFlag: "--report",
+			modeFlagTakesValue: true,
+			optional: [],
+			valueFlags: ["--report"],
+			positional: { min: 0, max: 0 },
+		},
+		{
+			name: "flow",
+			modeFlag: "--flow",
+			required: ["--head"],
+			optional: ["--base", "--json"],
+			valueFlags: ["--base", "--head"],
+			positional: { min: 0, max: 0 },
+		},
+		{
+			name: "declaration",
+			modeFlag: "--declaration",
+			optional: [],
+			valueFlags: [],
+			positional: { min: 0, max: 1 },
+		},
+	],
+});
+
 /**
  * The floor's constants. The corpus is every non-test source module on every surface; the roots are
  * the `*.test.ts` files; the edges are runtime import specifiers (no re-exports, no type-only forms).

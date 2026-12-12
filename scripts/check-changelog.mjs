@@ -23,6 +23,19 @@ import { checkChangelog, parseSections } from "./lib/changelog.mjs";
 export const USAGE =
 	"usage: check-changelog.mjs [--branch <name>] [--changelog <path>] [--package <path>]";
 
+export const CLI_SPEC = Object.freeze({
+	name: "check-changelog.mjs",
+	usage: USAGE,
+	modes: [
+		{
+			name: "check",
+			optional: ["--branch", "--changelog", "--package"],
+			valueFlags: ["--branch", "--changelog", "--package"],
+			positional: { min: 0, max: 0 },
+		},
+	],
+});
+
 /** Parse CLI arguments. Returns `{ ok: true, opts }` or `{ ok: false, message }`. */
 export function parseArgs(argv) {
 	const opts = {

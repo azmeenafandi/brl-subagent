@@ -517,6 +517,20 @@ Boundaries:
 
 Exit: 0 clean · 1 violations · 2 usage error, unreadable directory, empty corpus.`;
 
+export const CLI_SPEC = Object.freeze({
+	name: "check-imports.mjs",
+	usage: USAGE,
+	helpFlags: ["--help", "-h"],
+	modes: [
+		{
+			name: "check",
+			optional: ["--dir"],
+			valueFlags: ["--dir"],
+			positional: { min: 0, max: 0 },
+		},
+	],
+});
+
 /**
  * @param {string} message
  * @returns {never}

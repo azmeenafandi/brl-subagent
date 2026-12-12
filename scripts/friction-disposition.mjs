@@ -112,6 +112,40 @@ export const USAGE =
 	"       friction-disposition.mjs --render --cycle <name> [--ledger <p>] [--states <file>]\n" +
 	"       friction-disposition.mjs --history --cycle <name> [--ledger <p>] [--log <p>] [--states <file>]";
 
+export const CLI_SPEC = Object.freeze({
+	name: "friction-disposition.mjs",
+	usage: USAGE,
+	helpFlags: ["--help", "-h"],
+	modes: [
+		{
+			name: "check",
+			modeFlag: "--check",
+			required: ["--cycle"],
+			optional: ["--close", "--ledger", "--log", "--states", "--candidates", "--source-root"],
+			valueFlags: ["--cycle", "--ledger", "--log", "--states", "--candidates", "--source-root"],
+			repeatable: ["--source-root"],
+			positional: { min: 0, max: 0 },
+		},
+		{
+			name: "render",
+			modeFlag: "--render",
+			required: ["--cycle"],
+			optional: ["--ledger", "--states"],
+			valueFlags: ["--cycle", "--ledger", "--states"],
+			positional: { min: 0, max: 0 },
+		},
+		{
+			name: "history",
+			modeFlag: "--history",
+			required: ["--cycle"],
+			optional: ["--ledger", "--log", "--states", "--candidates", "--source-root"],
+			valueFlags: ["--cycle", "--ledger", "--log", "--states", "--candidates", "--source-root"],
+			repeatable: ["--source-root"],
+			positional: { min: 0, max: 0 },
+		},
+	],
+});
+
 /** Exit codes, named so the docs, the tests and the ledger header cannot drift from the script. */
 export const EXIT = Object.freeze({ OK: 0, LEDGER: 1, CANNOT_CHECK: 2 });
 

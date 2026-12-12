@@ -45,6 +45,19 @@ export const CONTRACT_DIR = join(".pi", "brl-subagent");
 
 export const EXIT = Object.freeze({ OK: 0, DRIFT: 1, USAGE: 2 });
 
+export const CLI_SPEC = Object.freeze({
+	name: "check-contract-tracking.mjs",
+	usage: "usage: check-contract-tracking.mjs",
+	modes: [
+		{
+			name: "check",
+			optional: [],
+			valueFlags: [],
+			positional: { min: 0, max: 0 },
+		},
+	],
+});
+
 /** The fix each untracked file carries — commit it, or move it to the tier that is nobody else's. */
 const UNTRACKED_HINT = "commit it (or move it to ~/.pi/agent/brl-subagent/ for a personal variant)";
 

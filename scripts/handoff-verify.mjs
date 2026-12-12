@@ -115,6 +115,19 @@ export const METRICS = "METRICS.md";
 export const USAGE =
 	"usage: handoff-verify.mjs [--root <path>] [--file <handoff-index>] [--report <vitest-json-report>] [--report-dir <dir>] [--issues <gh-issue-list.json>] [--no-network] [--json] [--close]";
 
+export const CLI_SPEC = Object.freeze({
+	name: "handoff-verify.mjs",
+	usage: USAGE,
+	modes: [
+		{
+			name: "verify",
+			optional: ["--root", "--file", "--report", "--report-dir", "--issues", "--no-network", "--json", "--close"],
+			valueFlags: ["--root", "--file", "--report", "--report-dir", "--issues"],
+			positional: { min: 0, max: 0 },
+		},
+	],
+});
+
 /**
  * The claims this tool refuses to check, printed with every verdict: a scope nobody states is a scope the
  * reader fills in with their own guess. One sentence, and the reason — the index is checked for SHAPE, and
