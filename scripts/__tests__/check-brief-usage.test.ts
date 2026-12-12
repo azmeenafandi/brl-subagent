@@ -96,6 +96,27 @@ describe("issue #653 acceptance — row 246 refusal, negative control, required 
 		},
 	);
 
+	it("allows omitting --findings on review-record.mjs --new-head while still requiring the other fields (#660)", async () => {
+		const ok = await runMain(
+			["--stdin"],
+			"node scripts/review-record.mjs --pr 660 --verdict approve-with-nits --head abcdef1 --risk C1 --new-head",
+		);
+		expect(ok.code).toBe(EXIT.OK);
+
+		const withOverride = await runMain(
+			["--stdin"],
+			"node scripts/review-record.mjs --pr 660 --verdict approve --head abcdef1 --risk C1 --findings - --new-head",
+		);
+		expect(withOverride.code).toBe(EXIT.OK);
+
+		const missingRisk = await runMain(
+			["--stdin"],
+			"node scripts/review-record.mjs --pr 660 --verdict approve --head abcdef1 --new-head",
+		);
+		expect(missingRisk.code).toBe(EXIT.VIOLATIONS);
+		expect(missingRisk.stderr).toContain("missing required flag: --risk");
+	});
+
 	it("exits 2 when a brief names an unknown script (cannot answer, never 0)", async () => {
 		const res = await runMain(["--stdin"], "node scripts/nonexistent-tool.mjs --pr 1");
 		expect(res.code).toBe(EXIT.CANNOT_CHECK);

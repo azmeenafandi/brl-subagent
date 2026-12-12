@@ -123,7 +123,15 @@ export const CLI_SPEC = Object.freeze({
 		{
 			name: "write",
 			required: ["--pr", "--verdict", "--head", "--risk", "--findings"],
-			optional: ["--conductor-verified", "--out", "--new-head"],
+			optional: ["--conductor-verified", "--out"],
+			valueFlags: ["--pr", "--verdict", "--head", "--risk", "--findings", "--conductor-verified", "--out"],
+			positional: { min: 0, max: 0 },
+		},
+		{
+			name: "supersede",
+			modeFlag: "--new-head",
+			required: ["--pr", "--verdict", "--head", "--risk"],
+			optional: ["--findings", "--conductor-verified", "--out"],
 			valueFlags: ["--pr", "--verdict", "--head", "--risk", "--findings", "--conductor-verified", "--out"],
 			positional: { min: 0, max: 0 },
 		},
