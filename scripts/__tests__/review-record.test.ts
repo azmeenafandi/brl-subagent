@@ -35,7 +35,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { checkRecord, parseRecord, recordLines, renderRecord, verifyRendered } from "../lib/record-fields.mjs";
+import { checkRecord, extractFindingsBody, parseRecord, recordLines, renderRecord, verifyRendered } from "../lib/record-fields.mjs";
 import { acquireLock, lockPath, recordPath, TMPFS_MAGIC } from "../lib/scratch-root.mjs";
 import { EXIT, recordBreakLock, recordCheck, recordVerify, writeRecord } from "../review-record.mjs";
 
@@ -526,7 +526,7 @@ describe("review-record — --verify: the record file is the proof (#503)", () =
 
 	it("counts findings from the one definition: rows, not the table header; the empty sentinel is zero", () => {
 		const none = scratch("verify-none.md");
-		write(argvFor({ findings: "" }, none));
+		expect(write(argvFor({ verdict: "approve", findings: "" }, none)).code).toBe(EXIT.WRITTEN);
 		expect(verify([none]).stdout).toContain("findings 0");
 		// Same definition, other reader: the count comes off parseRecord, not a second implementation.
 		expect(parseRecord(readFileSync(none, "utf8")).findings).toBe(0);
@@ -900,3 +900,151 @@ describe("review-record — every write path takes the lock (#512)", () => {
 		expect(cliRun(["--check", residue]).status).toBe(EXIT.REFUSED);
 	});
 });
+
+// ---------------------------------------------------------------------------
+// #660 — --new-head carries prior findings forward; empty findings refused on nits/changes-requested
+// ---------------------------------------------------------------------------
+
+describe("review-record — findings carry-forward and empty-findings refusal (#660)", () => {
+	function argvNoFindings(overrides: Record<string, unknown> = {}, out?: string, extra: string[] = []): string[] {
+		const value = spec(overrides);
+		return [
+			"--pr",
+			String(value.pr),
+			"--verdict",
+			String(value.verdict),
+			"--head",
+			String(value.head),
+			"--risk",
+			String(value.risk),
+			...(out ? ["--out", out] : []),
+			...extra,
+		];
+	}
+
+	it("carries the prior findings body forward byte-identically on --new-head (including nested headings and idempotent reruns)", () => {
+		const out = scratch("carry-forward.md");
+		const richFindings = [
+			FINDINGS,
+			"",
+			"```markdown",
+			"## Findings",
+			"",
+			"No findings recorded.",
+			"```",
+			"",
+			"### Findings",
+			"",
+			"- trailing detail preserved verbatim",
+		].join("\n");
+		expect(write(argvFor({ findings: richFindings }, out)).code).toBe(EXIT.WRITTEN);
+		const priorBody = readFileSync(out, "utf8").split("## Findings\n\n")[1];
+
+		const superseded = write(argvNoFindings({ head: NEXT }, out, ["--new-head"]));
+		expect(superseded.code, superseded.stderr).toBe(EXIT.WRITTEN);
+		const afterFirst = readFileSync(out, "utf8");
+		expect(afterFirst).toContain(`Reviewed head: ${NEXT}\nSuperseded head: ${HEAD}\n`);
+		expect(afterFirst.split("## Findings\n\n")[1]).toBe(priorBody);
+		expect(extractFindingsBody(afterFirst)).toBe(richFindings);
+		expect(verify([out]).code).toBe(EXIT.WRITTEN);
+
+		// Idempotent rerun with the same --new-head (no --findings): byte-identical, no extra blank line.
+		const rerun = write(argvNoFindings({ head: NEXT }, out, ["--new-head"]));
+		expect(rerun.code, rerun.stderr).toBe(EXIT.WRITTEN);
+		expect(readFileSync(out, "utf8")).toBe(afterFirst);
+		expect(parseRecord(readFileSync(out, "utf8")).supersededHeads).toEqual([HEAD]);
+	});
+
+	it("still overrides the findings body when --findings <path|-> is passed explicitly on --new-head", () => {
+		const out = scratch("carry-override.md");
+		expect(write(argvFor({}, out)).code).toBe(EXIT.WRITTEN);
+		const replacement = "- nit: replaced body on supersede";
+		const res = write(argvFor({ head: NEXT, findings: "-" }, out, ["--new-head"]), replacement);
+		expect(res.code, res.stderr).toBe(EXIT.WRITTEN);
+		expect(extractFindingsBody(readFileSync(out, "utf8"))).toBe(replacement);
+		expect(parseRecord(readFileSync(out, "utf8")).supersededHeads).toEqual([HEAD]);
+	});
+
+	it("exits 2 naming --findings on --new-head when no prior body exists, without creating directories or files", () => {
+		// 1. Default root with no prior PR directory: exits 2 and creates nothing under root.
+		const root = scratchDir("no-prior-root");
+		const noDir = write(argvNoFindings({ pr: "6601", head: NEXT }, undefined, ["--new-head"]), "", { root });
+		expect(noDir.code).toBe(EXIT.USAGE);
+		expect(noDir.stderr).toContain("--findings");
+		expect(list(root)).toEqual([]);
+
+		// 2. Explicit --out whose file does not exist yet: exits 2, leaves dir empty (lock released).
+		const dir = scratchDir("no-prior-file");
+		const missing = join(dir, "REVIEW_6602.md");
+		const noFile = write(argvNoFindings({ pr: "6602", head: NEXT }, missing, ["--new-head"]));
+		expect(noFile.code).toBe(EXIT.USAGE);
+		expect(noFile.stderr).toContain("--findings");
+		expect(list(dir)).toEqual([]);
+
+		// 3. Prior file exists with no `## Findings` section or a blank one: exits 2, prior file untouched.
+		const noSection = join(dir, "REVIEW_6603.md");
+		const barePrior = `# Review record — PR #6603\n\nReviewed head: ${HEAD}\nVerdict: approve-with-nits\nRisk class: C1\n`;
+		writeFileSync(noSection, barePrior);
+		const missingBody = write(argvNoFindings({ pr: "6603", head: NEXT }, noSection, ["--new-head"]));
+		expect(missingBody.code).toBe(EXIT.USAGE);
+		expect(missingBody.stderr).toContain("--findings");
+		expect(readFileSync(noSection, "utf8")).toBe(barePrior);
+
+		// 4. Explicit empty --findings "" is still a usage error even on --new-head.
+		const emptyArg = write(argvNoFindings({ pr: "6603", head: NEXT }, noSection, ["--new-head", "--findings", ""]));
+		expect(emptyArg.code).toBe(EXIT.USAGE);
+		expect(emptyArg.stderr).toContain("--findings");
+	});
+
+	it("refuses empty findings under approve-with-nits and changes-requested (exit 1, empty-findings)", () => {
+		const root = scratchDir("empty-refusal-root");
+		const emptyBodies = [
+			"",
+			"   \n\t\n",
+			"No findings recorded.",
+			"| Severity | Smell |\n|---|---|\n",
+			"## Notes\n\nconductor-verified: abcdef1 — only a marker",
+		];
+		for (const verdict of ["approve-with-nits", "changes-requested"]) {
+			for (const body of emptyBodies) {
+				const res = write(argvDefault({ pr: "6604", verdict, findings: "-" }), body, { root });
+				expect(res.code, `${verdict}: ${JSON.stringify(body)}`).toBe(EXIT.REFUSED);
+				expect(res.stderr).toContain("empty-findings");
+				expect(res.stdout).toBe("");
+			}
+		}
+		// Intrinsic refusal fires before resolveDestination: nothing created on disk.
+		expect(list(root)).toEqual([]);
+
+		// Explicit empty override on --new-head must not wipe an existing record's findings either.
+		const out = scratch("no-wipe.md");
+		expect(write(argvFor({}, out)).code).toBe(EXIT.WRITTEN);
+		const before = readFileSync(out, "utf8");
+		const wiped = write(argvFor({ head: NEXT, findings: "-" }, out, ["--new-head"]), "");
+		expect(wiped.code).toBe(EXIT.REFUSED);
+		expect(wiped.stderr).toContain("empty-findings");
+		expect(readFileSync(out, "utf8")).toBe(before);
+	});
+
+	it("permits empty findings on approve, carries No findings recorded. forward on approve, and refuses upgrading it to approve-with-nits", () => {
+		const out = scratch("approve-empty.md");
+		const first = write(argvFor({ verdict: "approve", findings: "-" }, out), "  \n");
+		expect(first.code, first.stderr).toBe(EXIT.WRITTEN);
+		expect(readFileSync(out, "utf8")).toContain("## Findings\n\nNo findings recorded.\n");
+
+		// Superseding with approve (no --findings) carries "No findings recorded." forward cleanly.
+		const sameVerdict = write(argvNoFindings({ verdict: "approve", head: NEXT }, out, ["--new-head"]));
+		expect(sameVerdict.code, sameVerdict.stderr).toBe(EXIT.WRITTEN);
+		const afterApprove = readFileSync(out, "utf8");
+		expect(afterApprove).toContain(`Reviewed head: ${NEXT}\nSuperseded head: ${HEAD}\n`);
+		expect(afterApprove).toContain("## Findings\n\nNo findings recorded.\n");
+
+		// Superseding that zero-finding record to approve-with-nits without new findings is refused.
+		const thirdHead = "1234567890abcdef1234567890abcdef12345678";
+		const upgraded = write(argvNoFindings({ verdict: "approve-with-nits", head: thirdHead }, out, ["--new-head"]));
+		expect(upgraded.code).toBe(EXIT.REFUSED);
+		expect(upgraded.stderr).toContain("empty-findings");
+		expect(readFileSync(out, "utf8")).toBe(afterApprove);
+	});
+});
+

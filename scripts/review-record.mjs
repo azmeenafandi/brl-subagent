@@ -43,9 +43,14 @@
 //               field; re-running the same command is a no-op on disk.
 //   refuses     a record that already covers a DIFFERENT head (exit 1) — a retry must not silently
 //               mint a newer record. `--new-head` supersedes it, keeping the old head on a
-//               `Superseded head:` line so the review chain stays readable.
+//               `Superseded head:` line so the review chain stays readable; when `--findings` is
+//               omitted on `--new-head`, the prior record's findings body is carried forward
+//               verbatim under the lock (exits 2 naming `--findings` if no prior body exists; an
+//               explicit `--findings <path|->` still overrides) (#660).
 //   refuses     a findings body carrying its own line-start `Verdict:` / `Risk class:` /
 //               `Reviewed head:` line (exit 1) — the gate would read the body, not the record.
+//   refuses     empty findings under `approve-with-nits` or `changes-requested` (exit 1,
+//               `empty-findings`) — a verdict asserting findings must never ship with zero (#660).
 //   refuses     a lock another writer holds (exit 1, `lock-held`) after a bounded poll, naming the
 //               holder's pid, boot id and start time. A stale lock is never auto-removed.
 //
@@ -87,9 +92,11 @@ import {
 	MERGEABLE_VERDICTS,
 	checkHeadShape,
 	checkRecord,
+	extractFindingsBody,
 	parseRecord,
 	renderRecord,
 	validateSpec,
+	verdictRequiresFindings,
 	verifyRendered,
 } from "./lib/record-fields.mjs";
 import {
@@ -101,6 +108,7 @@ import {
 	ensureRoot,
 	readRegular,
 	recordPath,
+	validateDir,
 	validateWriteDir,
 } from "./lib/scratch-root.mjs";
 
@@ -150,7 +158,7 @@ export function parseArgs(argv) {
 		verdict: "",
 		head: "",
 		risk: "",
-		findings: "",
+		findings: null,
 		conductorVerified: "",
 		out: "",
 	};
@@ -169,6 +177,9 @@ export function parseArgs(argv) {
 		index += 1;
 	}
 	if (spec.findings === "") {
+		return { ok: false, message: "--findings needs a path or `-`" };
+	}
+	if (spec.findings === null && !newHead) {
 		return { ok: false, message: "--findings <path|-> is required: the record states its findings or says it has none" };
 	}
 	// `spec.out === ""` means "the private default" — the path is resolved (and the root created and
@@ -211,33 +222,40 @@ function sameCommit(left, right) {
 	return shorter.length >= 7 && longer.startsWith(shorter);
 }
 
-/** The head and the supersede chain already on disk, or `null` when there is no record yet. */
+/** The head, supersede chain and raw findings body already on disk, or `null` when there is no record yet. */
 function readPrior(file, { root }) {
 	const read = readRegular(file, { root });
 	if (!read.ok) {
 		if (read.code === "missing") return null;
 		throw new Error(read.message);
 	}
-	const facts = parseRecord(read.bytes.toString("utf8"));
-	return { head: facts.head, supersededHeads: facts.supersededHeads };
+	const text = read.bytes.toString("utf8");
+	const facts = parseRecord(text);
+	return { head: facts.head, supersededHeads: facts.supersededHeads, findings: extractFindingsBody(text) };
 }
 
 /**
  * Where this record will be written: `{ ok: true, path, dir }` or a named refusal.
  *
  * The default is `<root>/review-<pr>/REVIEW_<pr>.md` in the private root, whose chain is created at
- * 0700 if it is missing and validated if it is not. An explicit `--out` keeps its meaning, but its
- * DIRECTORY must pass the ownership and write-authority clauses: `/tmp` is `ancestor-writable`
- * (group/other write there is rename authority over the record), a symlinked component is
- * `symlink-component`, a foreign owner is `untrusted-owner` — and every refusal names the private
- * default, because the reviewer's next move is to drop `--out`, not to pick another shared directory.
- * The mount clause is the one that softens: a destination on a `tmpfs` is accepted, and its success
- * result carries a `warning` the caller prints (#518).
+ * 0700 if it is missing and validated if it is not (when `create: false`, validated without creating
+ * so a `--new-head` call with no prior record leaves nothing on disk). An explicit `--out` keeps its
+ * meaning, but its DIRECTORY must pass the ownership and write-authority clauses: `/tmp` is
+ * `ancestor-writable` (group/other write there is rename authority over the record), a symlinked
+ * component is `symlink-component`, a foreign owner is `untrusted-owner` — and every refusal names
+ * the private default, because the reviewer's next move is to drop `--out`, not to pick another
+ * shared directory. The mount clause is the one that softens: a destination on a `tmpfs` is
+ * accepted, and its success result carries a `warning` the caller prints (#518).
  */
 export function resolveDestination(spec, options = {}) {
-	const { root = defaultRoot(), ...seams } = options;
+	const { root = defaultRoot(), create = true, ...seams } = options;
 	const fallback = recordPath(spec.pr, { root });
 	if (spec.out === "") {
+		if (!create) {
+			const dirCheck = validateDir(dirname(fallback), { root, ...seams });
+			if (!dirCheck.ok) return dirCheck;
+			return { ok: true, path: fallback, dir: dirCheck.dir };
+		}
 		const rootCheck = ensureRoot(root, seams);
 		if (!rootCheck.ok) return rootCheck;
 		const dirCheck = ensureDir(dirname(fallback), { root: rootCheck.root, ...seams });
@@ -405,16 +423,30 @@ export function writeRecord(
 		if (item.kind !== "usage") return refuse(err, item.code, item.message);
 	}
 
-	let findings;
-	try {
-		findings = spec.findings === "-" ? readStdin() : readFileSync(spec.findings, "utf8");
-	} catch (error) {
-		err(`review-record: cannot read the findings (${describe(error)})`);
-		return EXIT.USAGE;
+	const findingsSupplied = spec.findings !== null;
+	let findings = "";
+	if (findingsSupplied) {
+		try {
+			findings = spec.findings === "-" ? readStdin() : readFileSync(spec.findings, "utf8");
+		} catch (error) {
+			err(`review-record: cannot read the findings (${describe(error)})`);
+			return EXIT.USAGE;
+		}
+		const emptyProblem = verdictRequiresFindings(spec.verdict, findings);
+		if (emptyProblem !== null) return refuse(err, emptyProblem.code, emptyProblem.message);
 	}
 
-	const destination = resolveDestination(spec, { root, ...seams });
-	if (!destination.ok) return refuse(err, destination.code, destination.message);
+	const destination = resolveDestination(spec, { root, create: findingsSupplied, ...seams });
+	if (!destination.ok) {
+		if (!findingsSupplied && destination.code === "not-directory" && destination.message.includes("does not exist")) {
+			const target = spec.out === "" ? recordPath(spec.pr, { root }) : resolve(spec.out);
+			err(
+				`review-record: ${USAGE}\n--findings <path|-> is required: ${target} has no prior findings body to carry forward`,
+			);
+			return EXIT.USAGE;
+		}
+		return refuse(err, destination.code, destination.message);
+	}
 	const file = destination.path;
 	const dir = destination.dir;
 
@@ -423,14 +455,26 @@ export function writeRecord(
 		return refuse(err, held.code, held.message ?? `${file} is locked by another writer (${held.code})`);
 	}
 	try {
-		// Under the lock, always: the head refusal and the supersede chain are decided on the bytes
-		// that are on disk NOW, not on the ones a delayed writer saw before another run committed.
+		// Under the lock, always: the head refusal, the supersede chain and any carried-forward
+		// findings body are decided on the bytes that are on disk NOW, not on the ones a delayed
+		// writer saw before another run committed.
 		let prior;
 		try {
 			prior = readPrior(file, { root: dir });
 		} catch (error) {
 			err(`review-record: cannot read the existing record ${file} (${describe(error)})`);
 			return EXIT.USAGE;
+		}
+		if (!findingsSupplied) {
+			if (prior === null || prior.findings === null) {
+				err(
+					`review-record: ${USAGE}\n--findings <path|-> is required: ${file} has no prior findings body to carry forward`,
+				);
+				return EXIT.USAGE;
+			}
+			findings = prior.findings;
+			const emptyProblem = verdictRequiresFindings(spec.verdict, findings);
+			if (emptyProblem !== null) return refuse(err, emptyProblem.code, emptyProblem.message);
 		}
 		const supersededHeads = prior === null ? [] : [...prior.supersededHeads];
 		if (prior !== null && prior.head !== "" && !sameCommit(prior.head, spec.head)) {
