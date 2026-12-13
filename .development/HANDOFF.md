@@ -6,7 +6,7 @@
 ## STATE
 Verified: d06a0ad (2026-12-13)
 In flight: nothing — #668–#671 merged; their carried nits live in the review records, unfiled
-Next action: none
+Next action: #672 (open) — correct Rule 8's auto-close claim for dev-targeted PRs
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
