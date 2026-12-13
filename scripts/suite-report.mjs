@@ -75,6 +75,28 @@ export const USAGE = `usage: suite-report.mjs --capture [--label <text>] [--root
   --root <valid root>, or copy the report under <root>/reports and mark it there.
   exit 0 ok · 1 a named refusal · 2 usage`;
 
+export const CLI_SPEC = Object.freeze({
+	name: "suite-report.mjs",
+	usage: USAGE,
+	modes: [
+		{
+			name: "capture",
+			modeFlag: "--capture",
+			optional: ["--label", "--root"],
+			valueFlags: ["--label", "--root"],
+			positional: { min: 0, max: 0 },
+			allowPassthrough: true,
+		},
+		{
+			name: "mark",
+			modeFlag: "--mark",
+			optional: ["--root"],
+			valueFlags: ["--root"],
+			positional: { min: 1, max: 1 },
+		},
+	],
+});
+
 function describe(error) {
 	return error instanceof Error ? error.message : String(error);
 }

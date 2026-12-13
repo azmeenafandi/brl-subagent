@@ -74,6 +74,11 @@ jobs:
       # project's contract) or moved to ~/.pi/agent/brl-subagent/ (a personal variant); an untracked file and
       # a tracked-but-missing file both fail, one line each, because the two fixes are different.
       - run: node scripts/check-contract-tracking.mjs
+      # Tool CLI interface check (issue #653, row 246): every `node scripts/<tool>.mjs …` invocation
+      # in the tracked dispatch corpus (`.pi/skills`, `.pi/brl-subagent/{presets,templates}`) must
+      # match that tool's exported `CLI_SPEC`. Unknown flags, missing required flags, unknown tools
+      # or missing specs fail CI instead of blocking a dispatched reviewer at runtime.
+      - run: node scripts/check-brief-usage.mjs
       # The factory vocabulary (#606): `.development/VOCABULARY.md` names the concepts delegated work already
       # uses — dispatch, spawn, run, subagent — and the one enforced synonym (`worker` → `subagent`). The data
       # file is validated first (a duplicate concept, a bad status or an empty canonical is its own
