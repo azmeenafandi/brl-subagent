@@ -54,10 +54,12 @@ Hunt in this order — the first four are where plans usually break:
 5. **Scope** — creep, missing non-goals, optional-as-required.
 6. **Actor & surface** — per step: who executes, which surface carries the
    instruction, and can that surface ship?
-7. **Evidence that cannot fail** (the #557 rules, `references/spec-evidence.md`): every evidence row
-   names a command AND its assertion; every test row names its negative control; every mutant names a
-   measured killer; every probe has a pass and a fail state; provisional numbers are labelled and
-   re-measured at the head. A row that would pass with the feature broken is a Major finding.
+7. **Evidence that cannot fail** (the #557 / #659 rules, `references/spec-evidence.md`): when the
+   plan is a spec file on disk, run `node scripts/spec-evidence.mjs --plan <spec>` first (any Layer 1
+   or base-control finding is a Major finding). Then audit the five rules: every evidence row names a
+   command AND its assertion; every test row names its negative control; every mutant names a measured
+   killer; every probe has a pass and a fail state; provisional numbers are labelled and re-measured at
+   the head. A row that would pass with the feature broken is a Major finding.
 8. **Constraint contradictions** — read-only actors asked to write; debris left
    where the plan assumes clean.
 9. **Provenance** — which tree/commit do generated artifacts describe? If unstated,
