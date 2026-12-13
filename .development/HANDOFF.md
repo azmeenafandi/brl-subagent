@@ -4,8 +4,8 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 5a45c21 (2026-12-07)
-In flight: nothing — #658 delivered outside the repo (`send.mjs` + its shim); running install is npm 2.9.3
+Verified: d06a0ad (2026-12-13)
+In flight: nothing — #668–#671 merged; their carried nits live in the review records, unfiled
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
