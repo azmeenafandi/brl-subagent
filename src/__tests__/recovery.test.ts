@@ -37,6 +37,7 @@ import {
 	dedupeRunEntriesById,
 	pidAlive,
 	pidGone,
+	pidHasMarker,
 	readStartToken,
 	findByMarker,
 	groupHasMembers,
@@ -2007,13 +2008,35 @@ describe("#299 review A2: group-empty grace window", () => {
 			}),
 		);
 		const leaderPid = await waitForSpawn(leader);
-		const { deps } = recordingDeps({ graceMs: 1000, pollMs: 20 });
+		// #665: spawn() returns child.pid when execve closes libuv's O_CLOEXEC pipe,
+		// before create_elf_tables() sets mm->env_start..env_end. Wait for the marker
+		// to be readable in /proc/<pid>/environ so SignalGuard does not refuse both
+		// SIGTERMs on a transient 0-byte read and force a full-grace SIGKILL fallback.
+		await waitUntil(() => pidHasMarker(leaderPid, marker), 5000);
+		const groupObservations: Array<boolean | undefined> = [];
+		const { deps, killCalls, groupCalls } = recordingDeps({
+			graceMs: 1000,
+			pollMs: 20,
+			groupHasMembers: (pgid) => {
+				const hasMembers = groupHasMembers(pgid);
+				groupObservations.push(hasMembers);
+				return hasMembers;
+			},
+		});
 		const started = Date.now();
 		const survivors = await reapPids([leaderPid], deps, () => marker);
 		const elapsed = Date.now() - started;
 		expect(survivors).toEqual([]);
-		expect(elapsed).toBeLessThan(500);
-		console.log(`#299-A2 fastpath leader=${leaderPid} elapsedMs=${elapsed}`);
+		// Path assertions (#665): SIGTERM was allowed by the guard, the live scan
+		// positively observed the group empty, and Phase A direct SIGKILL never ran.
+		expect(groupCalls).toContainEqual([leaderPid, "SIGTERM"]);
+		expect(groupObservations).toContain(false);
+		expect(killCalls).not.toContainEqual([leaderPid, "SIGKILL"]);
+		// Generous liveness bound (< graceMs), matching the sibling test above.
+		expect(elapsed).toBeLessThan(1000);
+		console.log(
+			`#299-A2 fastpath leader=${leaderPid} elapsedMs=${elapsed} polls=${groupObservations.length} groupCalls=${JSON.stringify(groupCalls)} killCalls=${JSON.stringify(killCalls)}`,
+		);
 	}, 20000);
 });
 
