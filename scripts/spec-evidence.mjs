@@ -41,6 +41,41 @@ export const USAGE =
 	"  --plan  (<spec-file>… | --diff <base>...<head>) [--json]\n" +
 	"  --check (<spec-file>… | --diff <base>...<head>) [--json]";
 
+/**
+ * The CLI surface `check-brief-usage.mjs` validates references against (#653). Every mode the usage
+ * text advertises is declared here; the `--emit` git-grep arguments are passthrough, not flags.
+ */
+export const CLI_SPEC = Object.freeze({
+	name: "spec-evidence.mjs",
+	usage: USAGE,
+	modes: [
+		{
+			name: "emit",
+			modeFlag: "--emit",
+			required: ["--id", "--expect"],
+			optional: ["--base", "--buckets", "--preserve"],
+			valueFlags: ["--id", "--expect", "--base", "--buckets", "--preserve"],
+			positional: { min: 0, max: 0 },
+			allowPassthrough: true,
+			requirePassthrough: true,
+		},
+		{
+			name: "plan",
+			modeFlag: "--plan",
+			optional: ["--diff", "--json"],
+			valueFlags: ["--diff"],
+			positional: { min: 0, max: Number.POSITIVE_INFINITY },
+		},
+		{
+			name: "check",
+			modeFlag: "--check",
+			optional: ["--diff", "--json"],
+			valueFlags: ["--diff"],
+			positional: { min: 0, max: Number.POSITIVE_INFINITY },
+		},
+	],
+});
+
 export { CODES, EXIT, SCOPE };
 
 function describeError(error) {
