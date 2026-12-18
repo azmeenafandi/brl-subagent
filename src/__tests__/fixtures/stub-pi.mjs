@@ -3,7 +3,8 @@
  * Tier-2 e2e fixture: a deterministic, model-free stand-in for the real `pi`
  * binary (issue #271).
  *
- * The Tier-2 harness (e2e-subprocess.test.ts) spawns a synthetic node process
+ * The Tier-2 harness (fixtures/e2e-subprocess-harness.ts, used by the split
+ * e2e-subprocess*.test.ts files) spawns a synthetic node process
  * that loads the extension via jiti. That process is NOT pi, so its argv[1] is
  * the harness script — without an explicit override the runner would "spawn
  * pi" by re-running the harness (and the tests would pass without ever
@@ -16,7 +17,7 @@
  *
  * Side channel: append start/end invocation records to
  * `<cwd>/stub-pi-invocations.jsonl`. The runner spawns subagents with `cwd` =
- * the harness's TMP_SCRIPT_DIR, so the harness reads the same path. The log
+ * the harness's per-file temp script dir, so the harness reads the same path. The log
  * path is deliberately NOT passed via env: `getSafeEnv` (F2) is an allowlist,
  * so BRL_* vars set by the harness never reach the child — the same isolation
  * that stops BRL_PI_BIN from leaking (issue #271).
