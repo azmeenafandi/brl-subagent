@@ -80,9 +80,18 @@ never re-type their logic by hand. Full design:
    this?" — if yes, delegate it. Exceptions: tiny ritual/doc edits in repo
    docs/tools (this skill, `.development/`), and tasks where the conductor
    already holds irreplaceable context (e.g. mid-review steering).
-8. **"Fixes #N" in commit + PR bodies.** GitHub only auto-closes issues on the
-   magic keyword. "issue #N" or "part of #N" does NOT close. Every commit/PR
-   that fully resolves an issue uses `Fixes #N` (or `Closes #N`) in the body.
+8. **Issue closure is branch-aware (Rule 8).** GitHub auto-closes an issue
+   from a closing keyword (`Fixes #N`, `Closes #N`) **only against the default
+   branch (`main`)**. Every task PR here targets `dev`, so a `dev`-targeted PR
+   never closes its issue — the keyword registers as a plain reference and the
+   issue stays open. "issue #N" or "part of #N" does not close either. Every
+   commit/PR that fully resolves an issue still names it with `Fixes #N` (or
+   `Closes #N`) in the body, but closure happens through one of:
+   - `Closes #N` in the `dev → main` release PR body, or in the release merge
+     commit body pushed to `main`;
+   - `Fixes #N` in a commit message that lands on `main`;
+   - a manual `gh issue close <n> --reason completed` with a receipt naming the
+     merge commit and the gate evidence.
 9. **Verify outputs, not existence (Rule 9).** After any process/tooling
    change, verify what the mechanism actually PRODUCES, not just that it runs —
    run the probe, check the output, and verify at the POINT OF USE. Mandatory
