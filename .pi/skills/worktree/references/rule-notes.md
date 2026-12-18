@@ -11,7 +11,7 @@ dates, and historical framing. The binding rules (with their numbers) live in
 - [Rule 5 — ALL code changes go through a branch + worktree](#rule-5)
 - [Rule 6 — Release checkpoint for extension-code changes](#rule-6)
 - [Rule 7 — Delegation threshold](#rule-7)
-- [Rule 8 — "Fixes #N" in commit + PR bodies](#rule-8)
+- [Rule 8 — issue closure is branch-aware](#rule-8)
 - [Rule 9 — Verify outputs, not existence](#rule-9)
 - [Rule 11 — Recurrence escalation](#rule-11)
 - [Rule 12 — Environment before theory](#rule-12)
@@ -106,10 +106,19 @@ dates, and historical framing. The binding rules (with their numbers) live in
 
 ## Rule 8
 
-8. **"Fixes #N" in commit + PR bodies.** GitHub only auto-closes issues on
-   the magic keyword. "issue #N" or "part of #N" does NOT close — stale
-   issues are how drift starts. Every commit/PR that fully resolves an issue
-   uses `Fixes #N` (or `Closes #N`) in the body.
+8. **Issue closure is branch-aware (Rule 8).** GitHub auto-closes an issue
+   from a closing keyword (`Fixes #N`, `Closes #N`) **only against the default
+   branch (`main`)**. Every task PR here targets `dev`, so a `dev`-targeted PR
+   never closes its issue — the keyword registers as a plain reference and the
+   issue stays open (stale issues are how drift starts). "issue #N" or
+   "part of #N" does not close either. Every commit/PR that fully resolves an
+   issue still names it with `Fixes #N` (or `Closes #N`) in the body, but
+   closure happens through one of:
+   - `Closes #N` in the `dev → main` release PR body, or in the release merge
+     commit body pushed to `main`;
+   - `Fixes #N` in a commit message that lands on `main`;
+   - a manual `gh issue close <n> --reason completed` with a receipt naming the
+     merge commit and the gate evidence.
 
 ## Rule 9
 
