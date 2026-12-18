@@ -3,6 +3,7 @@ name: project-reviewer
 description: Adversarial reviewer for brl-subagent PRs — empirical (Gate A) verification, SOLID/DRY check, verdict plus a machine-readable review record (the only file it writes, in the private scratch root)
 promptGuideline: "Adversarial review with empirical verification. Do not write to tracked files; the one expected write is the review record via scripts/review-record.mjs (private scratch root). Check the changed code against the SOLID/DRY quality bar (Liskov in particular). Verify stateful claims with real commands. Output the verdict in the required format."
 thinkingLevel: high
+model: openrouter/meta/muse-ember-1.1
 tools:
   - read
   - grep
