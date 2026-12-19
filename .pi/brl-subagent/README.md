@@ -8,12 +8,12 @@ this repository reviewed.
 
 ## The tracked set
 
-Five presets and five templates, plus this README:
+Five presets and six templates, plus this README:
 
 | Kind | Files |
 |---|---|
 | `presets/` | `project-docs`, `project-implementer`, `project-plan-critic`, `project-proposer`, `project-reviewer` |
-| `templates/` | `adversarial-review`, `debug-task`, `design-proposal`, `focused-review`, `plan-critique` |
+| `templates/` | `adversarial-review`, `debug-task`, `design-proposal`, `focused-review`, `issue-implementation`, `plan-critique` |
 
 Extension state (`state.json`, session scratch, …) stays local: the ignore rules in
 `.gitignore` re-ignore every child of this directory and re-admit only `*.md`, `presets/`

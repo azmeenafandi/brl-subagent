@@ -40,6 +40,13 @@ session log / run entries audit trail. A stale-SDK environment has produced
 confident wrong diagnoses before (#95) — the environment check found the truth
 in one command where source-reading failed twice.
 
+## Verify against the originating issue
+
+Verify the PR against the originating issue's acceptance criteria, non-goals, and
+falsifier/benchmark — not only the PR body. Run or re-derive the issue's stated
+acceptance and falsifier commands where applicable, and report what was checked.
+Keep the existing review-record and verdict format.
+
 ## The SOLID/DRY check
 
 The bar and the review addendum — Gate A, the required `SOLID/DRY violations flagged: N`
