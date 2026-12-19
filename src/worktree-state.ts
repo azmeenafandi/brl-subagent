@@ -154,7 +154,11 @@ function readStateFile(file: string): WorktreeStateRead {
 	}
 	try {
 		const parsed: unknown = JSON.parse(text);
-		return isWorktreeRecord(parsed) ? { state: "ok", record: parsed } : { state: "corrupt" };
+		if (!isWorktreeRecord(parsed)) return { state: "corrupt" };
+		// Filename stem must match `record.runId` so a mismatched file can never
+		// clear or operate on a different run's durable record.
+		if (basename(file, ".json") !== parsed.runId) return { state: "corrupt" };
+		return { state: "ok", record: parsed };
 	} catch {
 		return { state: "corrupt" };
 	}
@@ -246,7 +250,18 @@ function cleanupWorktreeRecord(
 	repoRoot: string,
 	deps: WorktreeCleanupDeps,
 ): { status: "cleaned"; workBranch: string; committed: boolean; removed: boolean } | { status: "failed"; workBranch: string; error: string } {
-	if (!deps.pathExists(record.worktreePath)) {
+	let exists: boolean;
+	try {
+		exists = deps.pathExists(record.worktreePath);
+	} catch (err) {
+		return {
+			status: "failed",
+			workBranch: record.workBranch,
+			error: err instanceof Error ? err.message : String(err),
+		};
+	}
+
+	if (!exists) {
 		try {
 			deps.pruneWorktrees(repoRoot);
 		} catch {
@@ -256,10 +271,18 @@ function cleanupWorktreeRecord(
 		return { status: "cleaned", workBranch: record.workBranch, committed: false, removed: false };
 	}
 
-	try {
-		deps.unlinkSharedLinks(record.worktreePath, record.sharedLinks);
-	} catch {
-		// Best-effort symlink cleanup; proceed so dirty edits can still be preserved.
+	if (record.sharedLinks.length > 0) {
+		try {
+			deps.unlinkSharedLinks(record.worktreePath, record.sharedLinks);
+		} catch (err) {
+			// Fail closed: never run `commitAll` while shared symlinks may still be
+			// present (would commit `120000` symlink entries onto `workBranch`).
+			return {
+				status: "failed",
+				workBranch: record.workBranch,
+				error: err instanceof Error ? err.message : String(err),
+			};
+		}
 	}
 
 	let committed = false;
@@ -280,7 +303,16 @@ function cleanupWorktreeRecord(
 		};
 	}
 
-	const removed = deps.removeWorktree(repoRoot, record.worktreePath);
+	let removed: { ok: true } | { ok: false; error: string };
+	try {
+		removed = deps.removeWorktree(repoRoot, record.worktreePath);
+	} catch (err) {
+		return {
+			status: "failed",
+			workBranch: record.workBranch,
+			error: err instanceof Error ? err.message : String(err),
+		};
+	}
 	if (!removed.ok) {
 		return { status: "failed", workBranch: record.workBranch, error: removed.error };
 	}
@@ -320,9 +352,9 @@ export interface WorktreeStateDeps extends WorktreeCleanupDeps {
 	isRunInterrupted(runId: string): boolean;
 }
 
-/** The 6 boot reconciliation verdicts. */
+/** Boot reconciliation verdicts (6 primary policy rows + explicit `cleanup-failed`). */
 export type WorktreeStateVerdict =
-	/** Unparseable/unversioned JSON: no git command runs, record kept. */
+	/** Unparseable/unversioned/mismatched JSON: no git command runs, record kept. */
 	| "skip-record"
 	/** Owning process is live or unknown: untouched. */
 	| "skip-owner"
@@ -333,7 +365,9 @@ export type WorktreeStateVerdict =
 	/** Owner dead + run is Interrupted in registry: kept intact for inspection/abandon. */
 	| "retained-interrupted"
 	/** Owner dead + run is terminal: preserved dirty edits onto branch, removed dir, kept branch. */
-	| "cleaned-terminal";
+	| "cleaned-terminal"
+	/** Row-6 cleanup or path inspection failed: worktree and record kept intact for next boot / human review. */
+	| "cleanup-failed";
 
 /** Boot decision for one worktree state entry. */
 export interface WorktreeStateOutcome {
@@ -347,7 +381,7 @@ export interface WorktreeStateOutcome {
 }
 
 function reconcileEntry(entry: WorktreeStateEntry, deps: WorktreeStateDeps): WorktreeStateOutcome {
-	// 1. Corrupt/unversioned record -> leave untouched on disk.
+	// 1. Corrupt/unversioned/mismatched record -> leave untouched on disk.
 	if (entry.read.state !== "ok") {
 		return { verdict: "skip-record", detail: entry.file };
 	}
@@ -371,7 +405,17 @@ function reconcileEntry(entry: WorktreeStateEntry, deps: WorktreeStateDeps): Wor
 	}
 
 	// 4. Owner dead + worktree directory already gone -> prune + clear record.
-	if (!deps.pathExists(record.worktreePath)) {
+	let exists: boolean;
+	try {
+		exists = deps.pathExists(record.worktreePath);
+	} catch (err) {
+		return {
+			...identity,
+			verdict: "cleanup-failed",
+			detail: err instanceof Error ? err.message : String(err),
+		};
+	}
+	if (!exists) {
 		try {
 			deps.pruneWorktrees(repoRoot);
 		} catch {
@@ -390,20 +434,29 @@ function reconcileEntry(entry: WorktreeStateEntry, deps: WorktreeStateDeps): Wor
 	//    removeWorktree --force + pruneWorktrees -> clear record (never delete branch).
 	const cleaned = cleanupWorktreeRecord(record, repoRoot, deps);
 	if (cleaned.status === "failed") {
-		return { ...identity, verdict: "cleaned-terminal", detail: cleaned.error };
+		return { ...identity, verdict: "cleanup-failed", detail: cleaned.error };
 	}
 	return { ...identity, verdict: "cleaned-terminal", committed: cleaned.committed };
 }
 
-/** Run the 6-verdict policy table over every worktree record in the store. */
+/** Run the boot policy table over every worktree record in the store. */
 export function reconcileWorktreeStates(deps: WorktreeStateDeps): WorktreeStateOutcome[] {
 	const outcomes: WorktreeStateOutcome[] = [];
 	for (const entry of listWorktreeStateEntries()) {
 		try {
 			outcomes.push(reconcileEntry(entry, deps));
 		} catch (err) {
+			const record = entry.read.state === "ok" ? entry.read.record : undefined;
 			outcomes.push({
-				verdict: "skip-record",
+				...(record
+					? {
+							runId: record.runId,
+							repoRoot: record.repoRoot,
+							worktreePath: record.worktreePath,
+							workBranch: record.workBranch,
+						}
+					: {}),
+				verdict: "cleanup-failed",
 				detail: err instanceof Error ? err.message : String(err),
 			});
 		}
@@ -426,13 +479,12 @@ function describeOutcome(outcome: WorktreeStateOutcome): string[] {
 	const id8 = outcome.runId ? outcome.runId.slice(0, 8) : "unknown";
 	switch (outcome.verdict) {
 		case "cleaned-terminal":
-			if (outcome.detail) {
-				return [
-					`  \u2022 ${repo} (${id8}) \u00b7 CLEANUP FAILED \u00b7 kept worktree and record (${outcome.detail}).`,
-				];
-			}
 			return [
 				`  \u2022 ${repo} (${id8}) \u00b7 CLEANED \u00b7 removed stale worktree and kept ${branch}${outcome.committed ? " (uncommitted edits committed)" : ""}.`,
+			];
+		case "cleanup-failed":
+			return [
+				`  \u2022 ${repo} (${id8}) \u00b7 CLEANUP FAILED \u00b7 kept worktree and record (${outcome.detail ?? "unknown reason"}).`,
 			];
 		case "retained-interrupted":
 			return [

@@ -139,4 +139,17 @@ describe.skipIf(!GIT_OK)("real-git worktree primitives & F3 symlink safety (#684
 
 		expect(removeWorktree(repoDir, wtPath).ok).toBe(true);
 	});
+
+	it("preserves trailing spaces in worktree paths when parsing git worktree list --porcelain", () => {
+		const wtPath = path.join(wtRoot, "run-trailing-space ");
+		const baseSha = getHeadState(repoDir).sha;
+		expect(addWorktree(repoDir, wtPath, "brl-subagent-sp000001", baseSha).ok).toBe(true);
+
+		const entries = listWorktrees(repoDir);
+		const realWtPath = fs.realpathSync(wtPath);
+		expect(entries.some((e) => e.branch === "brl-subagent-sp000001" && fs.realpathSync(e.path) === realWtPath)).toBe(
+			true,
+		);
+		expect(removeWorktree(repoDir, wtPath).ok).toBe(true);
+	});
 });

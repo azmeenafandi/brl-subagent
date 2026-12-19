@@ -345,8 +345,7 @@ export function pruneWorktrees(
 function parseWorktreeListPorcelain(output: string): WorktreeListEntry[] {
 	const entries: WorktreeListEntry[] = [];
 	let current: WorktreeListEntry | undefined;
-	for (const rawLine of output.split(/\r?\n/)) {
-		const line = rawLine.trimEnd();
+	for (const line of output.split(/\r?\n/)) {
 		if (line === "") {
 			if (current) {
 				entries.push(current);

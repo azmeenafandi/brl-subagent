@@ -833,14 +833,18 @@ function ensureChainAndBelow(
 	return { ok: true, root: base, created };
 }
 
-export function ensureRunDir(root: string, runId: string, options: { platform?: NodeJS.Platform } = {}): EnsureRunDirResult {
+function checkRunId(runId: string): ScratchRootError | undefined {
 	const defect = runIdDefect(runId);
-	if (defect !== undefined) {
-		return fail(
-			"bad-run-id",
-			`refusing the run id: ${defect} — a run id is one path segment joined onto the root, so it must not be able to name anything outside it`,
-		);
-	}
+	if (defect === undefined) return undefined;
+	return fail(
+		"bad-run-id",
+		`refusing the run id: ${defect} — a run id is one path segment joined onto the root, so it must not be able to name anything outside it`,
+	);
+}
+
+export function ensureRunDir(root: string, runId: string, options: { platform?: NodeJS.Platform } = {}): EnsureRunDirResult {
+	const badId = checkRunId(runId);
+	if (badId !== undefined) return badId;
 	const ensured = ensureChainAndBelow(
 		root,
 		(base) => [join(base, RUNS_DIR), join(base, RUNS_DIR, runId)],
@@ -855,13 +859,8 @@ export function ensureRunDir(root: string, runId: string, options: { platform?: 
  * Does not touch the filesystem: `git worktree add` owns creating the leaf `<runId>` directory.
  */
 export function worktreeDirPath(root: string, runId: string): WorktreeDirPathResult {
-	const defect = runIdDefect(runId);
-	if (defect !== undefined) {
-		return fail(
-			"bad-run-id",
-			`refusing the run id: ${defect} — a run id is one path segment joined onto the root, so it must not be able to name anything outside it`,
-		);
-	}
+	const badId = checkRunId(runId);
+	if (badId !== undefined) return badId;
 	return { ok: true, path: join(resolve(root), WORKTREES_DIR, runId) };
 }
 

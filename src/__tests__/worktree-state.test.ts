@@ -182,6 +182,88 @@ describe("worktree-state store, boot reconciliation & cleanup (#684)", () => {
 		expect(readWorktreeState("dirty-fail").state).toBe("ok");
 	});
 
+	it("fails closed without calling commitAll when unlinkSharedLinks throws and reports cleanup-failed", () => {
+		writeWorktreeState(makeRecord({ runId: "unlink-fail", worktreePath: "/wt/uf", sharedLinks: ["node_modules"] }));
+		const { deps } = makeDeps({
+			hasUncommittedChanges: vi.fn(() => true),
+			unlinkSharedLinks: vi.fn(() => {
+				throw new Error("EACCES: unlink denied");
+			}),
+		});
+
+		const res = cleanupRecordedWorktree("unlink-fail", deps);
+		expect(res).toEqual({ status: "failed", workBranch: "brl-subagent-11223344", error: "EACCES: unlink denied" });
+		expect(deps.commitAll).not.toHaveBeenCalled();
+		expect(deps.removeWorktree).not.toHaveBeenCalled();
+		expect(readWorktreeState("unlink-fail").state).toBe("ok");
+
+		const outcomes = reconcileWorktreeStates(deps);
+		expect(outcomes).toEqual([
+			expect.objectContaining({
+				verdict: "cleanup-failed",
+				runId: "unlink-fail",
+				repoRoot: "/repo/host",
+				workBranch: "brl-subagent-11223344",
+				detail: "EACCES: unlink denied",
+			}),
+		]);
+		expect(buildWorktreeStateNotice(outcomes)?.content).toContain("CLEANUP FAILED");
+	});
+
+	it("catches throws from removeWorktree and pathExists and reports cleanup-failed with record identity", () => {
+		writeWorktreeState(makeRecord({ runId: "rm-throw", worktreePath: "/wt/rm" }));
+		const rmDeps = makeDeps({
+			removeWorktree: vi.fn(() => {
+				throw new Error("git crashed");
+			}),
+		}).deps;
+		expect(cleanupRecordedWorktree("rm-throw", rmDeps)).toEqual({
+			status: "failed",
+			workBranch: "brl-subagent-11223344",
+			error: "git crashed",
+		});
+		expect(reconcileWorktreeStates(rmDeps)).toEqual([
+			expect.objectContaining({
+				verdict: "cleanup-failed",
+				runId: "rm-throw",
+				repoRoot: "/repo/host",
+				workBranch: "brl-subagent-11223344",
+				detail: "git crashed",
+			}),
+		]);
+
+		const existsDeps = makeDeps({
+			pathExists: vi.fn(() => {
+				throw new Error("stat EIO");
+			}),
+		}).deps;
+		expect(cleanupRecordedWorktree("rm-throw", existsDeps)).toEqual({
+			status: "failed",
+			workBranch: "brl-subagent-11223344",
+			error: "stat EIO",
+		});
+		expect(reconcileWorktreeStates(existsDeps)).toEqual([
+			expect.objectContaining({
+				verdict: "cleanup-failed",
+				runId: "rm-throw",
+				detail: "stat EIO",
+			}),
+		]);
+	});
+
+	it("treats filename vs record.runId mismatch as corrupt so it cannot clear another run", () => {
+		const real = makeRecord({ runId: "real-run" });
+		writeWorktreeState(real);
+		fs.writeFileSync(path.join(stateDir, "spoofed.json"), JSON.stringify(real));
+
+		expect(readWorktreeState("spoofed")).toEqual({ state: "corrupt" });
+		const { deps } = makeDeps({ pathExists: vi.fn(() => false), isRunInterrupted: vi.fn(() => true) });
+		// real-run is retained; spoofed.json must be skip-record and never clear real-run.
+		const outcomes = reconcileWorktreeStates({ ...deps, pathExists: vi.fn(() => true) });
+		expect(outcomes.find((o) => o.verdict === "skip-record")?.detail).toContain("spoofed.json");
+		expect(readWorktreeState("real-run").state).toBe("ok");
+	});
+
 	it("sweeps only >30-day records for gone repos (and old corrupt files), never live repos", () => {
 		const now = Date.parse("2026-06-01T00:00:00.000Z");
 		const oldIso = new Date(now - WORKTREE_STATE_SWEEP_AGE_MS - 10_000).toISOString();
