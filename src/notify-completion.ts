@@ -228,23 +228,18 @@ export function buildCompletionMessage(
 		const budgetLine = formatBudgetLine(agent, status, run);
 		if (budgetLine) parts.push(budgetLine);
 	}
-	const gitBranch = agent.result?.gitBranch;
 	const worktreeOutcome = agent.result?.worktreeOutcome;
+	const gitBranch = worktreeOutcome ? agent.result?.gitBranch : undefined;
 	if (headline) parts.push(headline);
 	if (tail) parts.push(tail);
-	// Surface worktree branch/outcome in completed wakes (non-completed worktree
-	// wakes already receive `formatWorktreeTeardownSummary` from terminal-notifier,
-	// so avoid duplicating the branch/outcome block there).
-	if (status === "completed") {
-		if (gitBranch && worktreeOutcome) {
-			parts.push(`Worktree branch: ${gitBranch} (${worktreeOutcome})`);
-		} else if (worktreeOutcome) {
-			parts.push(`Worktree: ${worktreeOutcome}`);
-		} else if (gitBranch) {
-			parts.push(`Git branch: ${gitBranch}`);
-		}
-	} else if (gitBranch && !worktreeOutcome) {
-		parts.push(`Git branch: ${gitBranch}`);
+	// Surface worktree branch/outcome in completed wakes only when worktreeOutcome
+	// is present (non-worktree `gitMode: "branch"` runs stay byte-identical;
+	// non-completed worktree wakes already receive `formatWorktreeTeardownSummary`
+	// from terminal-notifier, avoiding duplication).
+	if (status === "completed" && worktreeOutcome) {
+		parts.push(
+			gitBranch ? `Worktree branch: ${gitBranch} (${worktreeOutcome})` : `Worktree: ${worktreeOutcome}`,
+		);
 	}
 	parts.push(COMPLETION_DIRECTIVE);
 	const content = parts.join("\n\n");

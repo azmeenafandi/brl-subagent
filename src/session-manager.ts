@@ -1597,6 +1597,33 @@ export function setAgentFinalOutput(id: string, output: string): BackgroundAgent
 }
 
 /**
+ * Update a background agent's worktree branch/outcome metadata (e.g. when a
+ * failed transport auto-retry retires attempt 1's retained worktree) and
+ * persist the updated record so `get_subagent_result` reflects the final state.
+ */
+export function updateAgentWorktreeResult(
+  id: string,
+  info: { gitBranch?: string; worktreeOutcome: string },
+): BackgroundAgent | null {
+  const agent = getAgent(id);
+  if (!agent) return null;
+
+  agent.result = {
+    ...(agent.result ?? {}),
+    exitCode: agent.result?.exitCode ?? (agent.status === 'completed' ? 0 : 1),
+    messages: agent.result?.messages ?? [],
+    stderr: agent.result?.stderr ?? '',
+    usage: agent.result?.usage ?? EMPTY_USAGE,
+    ...(info.gitBranch ? { gitBranch: info.gitBranch } : {}),
+    worktreeOutcome: info.worktreeOutcome,
+  };
+
+  agents.set(id, agent);
+  persistAgent(agent);
+  return agent;
+}
+
+/**
  * Stop a running agent — REAL abort (PR #28 W1).
  *
  * Probe contract (sdk-abort-contract.test.ts): session.prompt() RESOLVES on
