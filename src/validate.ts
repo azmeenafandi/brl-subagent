@@ -249,7 +249,7 @@ export function diagnoseFailure(config: DiagnoseConfig): string[] {
 	const gitPatterns = /\b(commit|push|merge|branch)\b/i;
 	if (gitPatterns.test(taskText) && config.gitMode === 'none') {
 		suggestions.push(
-			"Set gitMode to 'branch' or 'auto' to enable git operations",
+			"Set gitMode to 'worktree' or 'branch' to enable git isolation",
 		);
 	}
 

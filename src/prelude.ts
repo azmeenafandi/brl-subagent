@@ -51,7 +51,9 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	approvalBlocksBackground,
 	isThinkingLevel,
+	isWorktreePolicy,
 	THINKING_LEVELS,
+	WORKTREE_POLICIES,
 	type ApprovalMode,
 	type GitMode,
 	type SubagentPreset,
@@ -59,6 +61,7 @@ import {
 	type ThinkingLevel,
 	type ToolResult,
 } from "./types";
+import { getHeadBranch, getRepoRoot } from "./git";
 import { validateCwd, validateOutputFile } from "./sanitize";
 import { validatePreTask, type ValidateConfig } from "./validate";
 import { modelIsAvailable, parseModelString } from "./model-availability";
@@ -153,6 +156,107 @@ export function invalidThinkingLevelRejection(
 			`Valid levels: ${THINKING_LEVELS.join(", ")} — matched exactly, so "High" and " high" are rejected too. ` +
 			`Omit thinkingLevel, or pass "", to use the configured maximum.`,
 	);
+}
+
+// ── Gate 0b: worktree mode & policy guards ──────────────────────────────
+
+/** Modes that reject `gitMode: "worktree"`. */
+export type UnsupportedWorktreeMode = "chain" | "graph" | "parallel" | "background-fan-out";
+
+/** Reject `gitMode: "worktree"` in modes that do not support it. */
+export function rejectWorktreeInUnsupportedMode(
+	mode: UnsupportedWorktreeMode,
+	gitMode: GitMode,
+): ToolResult<undefined> | undefined {
+	if (gitMode !== "worktree") return undefined;
+	if (mode === "chain" || mode === "graph") {
+		return rejection(
+			`gitMode 'worktree' is not supported with ${mode} mode. ` +
+				`Use gitMode 'none' or 'branch', or dispatch independent tasks in single mode.`,
+		);
+	}
+	const label = mode === "background-fan-out" ? "background fan-out" : "parallel";
+	return rejection(
+		`gitMode 'worktree' is not yet supported with ${label} mode. ` +
+			`Use single-task mode or gitMode 'none'.`,
+	);
+}
+
+/**
+ * Runtime guard for `worktreePolicy` (mirroring `invalidThinkingLevelRejection`).
+ * Rejects any non-omitted value outside `WORKTREE_POLICIES` (including `""`).
+ */
+export function invalidWorktreePolicyRejection(
+	raw: unknown,
+	prefix?: string,
+): ToolResult<undefined> | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	if (isWorktreePolicy(raw)) return undefined;
+	return rejection(
+		`${prefix ? `${prefix}: ` : ""}Invalid worktreePolicy ${renderDeclaredThinkingLevel(raw)}. ` +
+			`Valid policies: ${WORKTREE_POLICIES.join(", ")}.`,
+	);
+}
+
+/** Injected git probes for `validateWorktreePreflight` (tests may supply stubs). */
+export interface WorktreePreflightDeps {
+	getRepoRoot(cwd: string): string | undefined;
+	getHeadBranch(cwd: string): { branch: string | undefined; unborn: boolean };
+}
+
+export type WorktreePreflightOutcome =
+	| { ok: true; effectiveGitMode: "worktree"; repoRoot: string }
+	| { ok: true; effectiveGitMode: "none" }
+	| { ok: false; error: ToolResult<undefined> };
+
+/**
+ * Pre-registration worktree preflight: verifies `cwd` is inside a git repository
+ * with a committed (non-unborn) HEAD before any run record is registered.
+ *
+ * Explicit `params.gitMode === "worktree"` fails closed; a global config default
+ * warns and falls back to `"none"`.
+ */
+export function validateWorktreePreflight(
+	cwd: string,
+	gitModeExplicit: boolean,
+	log: Logger,
+	deps: WorktreePreflightDeps = { getRepoRoot, getHeadBranch },
+): WorktreePreflightOutcome {
+	const repoRoot = deps.getRepoRoot(cwd);
+	if (!repoRoot) {
+		if (gitModeExplicit) {
+			return {
+				ok: false,
+				error: rejection(
+					"gitMode 'worktree' requires a git repository, but the working directory is not inside a git repository.",
+				),
+			};
+		}
+		log.warn("gitMode 'worktree' configured globally, but cwd is not a git repository — falling back to 'none'", {
+			cwd,
+		});
+		return { ok: true, effectiveGitMode: "none" };
+	}
+
+	const head = deps.getHeadBranch(cwd);
+	if (head.unborn) {
+		if (gitModeExplicit) {
+			return {
+				ok: false,
+				error: rejection(
+					"gitMode 'worktree' cannot start on an unborn HEAD (repository has no commits yet). " +
+						"Create an initial commit first or use gitMode 'none'.",
+				),
+			};
+		}
+		log.warn("gitMode 'worktree' configured globally, but repository has an unborn HEAD — falling back to 'none'", {
+			cwd,
+			repoRoot,
+		});
+		return { ok: true, effectiveGitMode: "none" };
+	}
+
+	return { ok: true, effectiveGitMode: "worktree", repoRoot };
 }
 
 // ── Gate 1: session cost ────────────────────────────────────────────────

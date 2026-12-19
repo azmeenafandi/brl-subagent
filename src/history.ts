@@ -18,6 +18,7 @@ import {
 	DEFAULT_OUTPUT_CAP_BYTES,
 	type SubagentRun,
 	type SubagentResult,
+	type WorktreePolicy,
 } from "./types";
 import { isOutputTruncated } from "./sanitize";
 import { markSettled } from "./scratch-spawn";
@@ -195,6 +196,7 @@ export function resolveRetryParams(
 		retryOnTimeout?: boolean;
 		background?: boolean;
 		gitMode?: string;
+		worktreePolicy?: WorktreePolicy;
 		approvalMode?: string;
 		force?: boolean;
 	},
@@ -219,6 +221,7 @@ export function resolveRetryParams(
 		retryOnTimeout: params.retryOnTimeout,
 		background: params.background ?? orig?.background,
 		gitMode: params.gitMode ?? orig?.gitMode,
+		worktreePolicy: params.worktreePolicy ?? orig?.worktreePolicy,
 		approvalMode: params.approvalMode ?? orig?.approvalMode,
 		force: params.force ?? orig?.force,
 	};
