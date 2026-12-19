@@ -37,7 +37,7 @@ import { join } from "node:path";
  * A third field is a new mechanism, and a new mechanism needs its own ADR and
  * its own line in this whitelist (the ratchet enforces both directions).
  */
-export const PROCESS_CHECK_KEYS = ["processChecks", "backgroundGuard"] as const;
+export const PROCESS_CHECK_KEYS = ["processChecks", "backgroundGuard", "worktreeShare"] as const;
 
 /**
  * Whether the project at `cwd` opted into our process checks. Fail-open in
@@ -83,6 +83,39 @@ export function readBackgroundGuard(cwd: string | undefined): string | null {
 		return trimmed === "" ? null : trimmed;
 	} catch {
 		return null;
+	}
+}
+
+/**
+ * Opt-in repo-relative paths the project wants symlinked from the host
+ * repository into ephemeral worktrees (`{"brl-subagent": {"worktreeShare": ["node_modules"]}}`).
+ *
+ * Fail-open like `readProcessChecks` and `readBackgroundGuard`: missing,
+ * unreadable, or malformed manifests, non-object sections, or non-array fields
+ * all return `[]`. Non-string and blank entries are dropped; surviving entries
+ * are trimmed and deduplicated in order. Path containment validation belongs to
+ * `worktree-provision.ts` (one reader, one job).
+ */
+export function readWorktreeShare(cwd: string | undefined): string[] {
+	if (cwd === undefined || cwd === "") return [];
+	try {
+		const manifest = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as {
+			"brl-subagent"?: { worktreeShare?: unknown };
+		};
+		const raw = manifest?.["brl-subagent"]?.worktreeShare;
+		if (!Array.isArray(raw)) return [];
+		const seen = new Set<string>();
+		const out: string[] = [];
+		for (const item of raw) {
+			if (typeof item !== "string") continue;
+			const trimmed = item.trim();
+			if (trimmed === "" || seen.has(trimmed)) continue;
+			seen.add(trimmed);
+			out.push(trimmed);
+		}
+		return out;
+	} catch {
+		return [];
 	}
 }
 
