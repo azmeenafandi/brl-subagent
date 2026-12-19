@@ -153,6 +153,8 @@ export default function (pi: ExtensionAPI) {
 		performBootRecovery,
 		reconcileHeadStatesAtBoot,
 		maybeSendHeadStateNotice,
+		reconcileWorktreeStatesAtBoot,
+		maybeSendWorktreeStateNotice,
 		maybeSendRecoveryNotice,
 		abandonProductionRun,
 		visibleRunsFor,
@@ -313,6 +315,7 @@ export default function (pi: ExtensionAPI) {
 		// the ONE step allowed to move git at boot, and only for a record whose
 		// owner it has proved dead.
 		const headStateOutcomes = reconcileHeadStatesAtBoot();
+		const worktreeStateOutcomes = reconcileWorktreeStatesAtBoot();
 
 		// Option B U3 (D2): after the scan, surface every unresolved interrupted
 		// run ONCE, at the next turn boundary (never mid-turn).
@@ -320,6 +323,7 @@ export default function (pi: ExtensionAPI) {
 
 		// Issue #466: the head-state verdicts ride the same nextTurn channel.
 		maybeSendHeadStateNotice(headStateOutcomes);
+		maybeSendWorktreeStateNotice(worktreeStateOutcomes);
 
 		// Issue #356: boot is a config-paint edge — route it through the same
 		// chokepoint as every other footer repaint. With no runs in flight the

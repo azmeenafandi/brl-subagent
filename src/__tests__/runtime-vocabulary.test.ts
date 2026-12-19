@@ -58,7 +58,10 @@ const FORBIDDEN_TERMS: ReadonlyArray<{ term: string; pattern: RegExp }> = [
 	{ term: "retry taxonomy", pattern: /retry taxonomy/i },
 	{ term: "friction log", pattern: /friction log/i },
 	{ term: "handoff", pattern: /handoff/i },
-	{ term: "worktree", pattern: /worktree/i },
+	// Narrowed from `/worktree/i` per #684 / ADR 0031: `"worktree"` is now a
+	// shipped public API term (`gitMode: "worktree"`, `worktreePolicy`,
+	// `worktreeShare`), while internal process names stay forbidden.
+	{ term: "worktree-guard / worktree-prep", pattern: /worktree-guard|worktree-prep/i },
 	{ term: "E<nn>", pattern: /\bE\d{1,2}\b/ },
 	{ term: "issue #<n>", pattern: /issue #(?:\d+|\u0000)/i },
 ];
@@ -69,52 +72,7 @@ const FORBIDDEN_TERMS: ReadonlyArray<{ term: string; pattern: RegExp }> = [
  *
  * Empty by design — verified on the tree this ratchet landed against.
  */
-const VOCABULARY_ALLOWLIST = new Map<string, string>([
-	[
-		"src/engineering-bar.ts|worktree",
-		"ENGINEERING_BAR_PATH is a FILESYSTEM LOCATION, not prose: it names the tracked " +
-			"reference the spawn-seam injection reads (issue #421). The string is never rendered — " +
-			"when the file is missing the log entry names the path on disk, and the section itself " +
-			"only exists in a project that opted into processChecks (ADR 0019).",
-	],
-	[
-		"src/worktree-report.ts|worktree",
-		"The failure block's heading is issue #474's own contract wording — " +
-			"`Worktree state (git, at failure):` — and it is READ by a conductor whose dispatch " +
-			"just failed. `worktree` here is git's name for the (working) tree, the thing the block " +
-			"reports on; it is not this repo's process vocabulary, and the block states counts only.",
-	],
-	[
-		"src/index.ts|worktree",
-		"Module specifier only (./worktree-report): a specifier is resolved by the loader and is " +
-			"never rendered, so it cannot leak process vocabulary to a user. The same reason covers " +
-			"the three entries below.",
-	],
-	[
-		"src/mode-runners.ts|worktree",
-		"Module specifier only (./worktree-report) — resolved by the loader, never rendered.",
-	],
-	[
-		"src/delegate-handler.ts|worktree",
-		"Module specifier only (./worktree-report) — resolved by the loader, never rendered. " +
-			"Added by ADR 0027 S5: the failure block's call site moved here with the " +
-			"foreground run path.",
-	],
-	[
-		"src/sanitize.ts|worktree",
-		"Module specifier only (./worktree-report) — resolved by the loader, never rendered.",
-	],
-	[
-		"src/unit-run.ts|worktree",
-		"Module specifier only (./worktree-report) — resolved by the loader, never rendered.",
-	],
-	[
-		"src/terminal-notifier.ts|worktree",
-		"Module specifier only (./worktree-report) — resolved by the loader, never rendered. " +
-			"Re-pointed by ADR 0027 S4: the failure block's builder moved here with " +
-			"`deliverCompletionAlert`.",
-	],
-]);
+const VOCABULARY_ALLOWLIST = new Map<string, string>();
 
 // ---------------------------------------------------------------------------
 // Scanner
@@ -286,8 +244,8 @@ describe("scanner coverage — every runtime literal form is seen (#183)", () =>
 	});
 
 	it("catches a leak inside one fragment of a longer concatenation", () => {
-		const source = `const a = "prefix " + "worktree" + " suffix";`;
-		expect(scanFixture(source).map((h) => h.term)).toEqual(["worktree"]);
+		const source = `const a = "prefix " + "worktree-guard" + " suffix";`;
+		expect(scanFixture(source).map((h) => h.term)).toEqual(["worktree-guard / worktree-prep"]);
 	});
 
 	it("reports the offending file and line", () => {
@@ -303,7 +261,8 @@ describe("scanner coverage — every runtime literal form is seen (#183)", () =>
 			["retry taxonomy", "the retry taxonomy"],
 			["friction log", "friction log"],
 			["handoff", "handoff"],
-			["worktree", "worktree"],
+			["worktree-guard / worktree-prep", "worktree-guard"],
+			["worktree-guard / worktree-prep", "worktree-prep"],
 			["E<nn>", "E10"],
 			["issue #<n>", "issue #183"],
 		];

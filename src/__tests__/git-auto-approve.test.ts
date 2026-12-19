@@ -63,7 +63,8 @@ const gitMocks = vi.hoisted(() => ({
 	mergeWorkBranch: vi.fn(),
 }));
 
-vi.mock("../git", () => ({
+vi.mock("../git", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../git")>()),
 	hasUncommittedChanges: gitMocks.hasUncommittedChanges,
 	createWorkBranch: gitMocks.createWorkBranch,
 	newWorkBranchName: gitMocks.newWorkBranchName,

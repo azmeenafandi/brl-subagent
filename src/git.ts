@@ -279,6 +279,141 @@ export function deleteBranch(
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Managed worktree primitives (Issue #684)
+// ---------------------------------------------------------------------------
+
+/** One entry parsed from `git worktree list --porcelain`. */
+export interface WorktreeListEntry {
+	path: string;
+	head?: string;
+	branch?: string;
+	bare?: boolean;
+	detached?: boolean;
+	prunable?: boolean;
+}
+
+/**
+ * Create a linked worktree on a new branch starting at `baseSha`.
+ * Runs `git worktree add -b <branch> <worktreePath> <baseSha>` without touching
+ * the host checkout's HEAD, index, or working tree.
+ */
+export function addWorktree(
+	repoRoot: string,
+	worktreePath: string,
+	branch: string,
+	baseSha: string,
+): { ok: true; path: string; branch: string } | { ok: false; error: string } {
+	try {
+		execFileSync("git", ["worktree", "add", "-b", branch, worktreePath, baseSha], gitOpts(repoRoot));
+		return { ok: true, path: worktreePath, branch };
+	} catch (err) {
+		return { ok: false, error: (err as Error).message };
+	}
+}
+
+/**
+ * Force-remove a linked worktree (`git worktree remove --force <worktreePath>`).
+ * Callers must unlink any provisioned shared symlinks and preserve dirty edits
+ * onto the work branch before calling this.
+ */
+export function removeWorktree(
+	repoRoot: string,
+	worktreePath: string,
+): { ok: true } | { ok: false; error: string } {
+	try {
+		execFileSync("git", ["worktree", "remove", "--force", worktreePath], gitOpts(repoRoot));
+		return { ok: true };
+	} catch (err) {
+		return { ok: false, error: (err as Error).message };
+	}
+}
+
+/** Prune stale worktree administrative metadata (`git worktree prune`). */
+export function pruneWorktrees(
+	repoRoot: string,
+): { ok: true } | { ok: false; error: string } {
+	try {
+		execFileSync("git", ["worktree", "prune"], gitOpts(repoRoot));
+		return { ok: true };
+	} catch (err) {
+		return { ok: false, error: (err as Error).message };
+	}
+}
+
+/** Parse `git worktree list --porcelain` stanzas into structured entries. */
+function parseWorktreeListPorcelain(output: string): WorktreeListEntry[] {
+	const entries: WorktreeListEntry[] = [];
+	let current: WorktreeListEntry | undefined;
+	for (const line of output.split(/\r?\n/)) {
+		if (line === "") {
+			if (current) {
+				entries.push(current);
+				current = undefined;
+			}
+			continue;
+		}
+		if (line.startsWith("worktree ")) {
+			if (current) entries.push(current);
+			current = { path: line.slice("worktree ".length) };
+			continue;
+		}
+		if (!current) continue;
+		if (line.startsWith("HEAD ")) {
+			current.head = line.slice("HEAD ".length);
+		} else if (line.startsWith("branch ")) {
+			const ref = line.slice("branch ".length);
+			current.branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+		} else if (line === "bare") {
+			current.bare = true;
+		} else if (line === "detached") {
+			current.detached = true;
+		} else if (line === "prunable" || line.startsWith("prunable ")) {
+			current.prunable = true;
+		}
+	}
+	if (current) entries.push(current);
+	return entries;
+}
+
+/** List all worktrees registered for `repoRoot` (`git worktree list --porcelain`). */
+export function listWorktrees(repoRoot: string): WorktreeListEntry[] {
+	const output = execFileSync("git", ["worktree", "list", "--porcelain"], gitOpts(repoRoot));
+	return parseWorktreeListPorcelain(output);
+}
+
+/**
+ * Merge `branch` into the currently checked-out branch of `repoRoot`
+ * (`git merge --no-edit <branch>`). On any failure or conflict, runs
+ * `git merge --abort` best-effort so the host checkout is never left with
+ * conflict markers or an in-progress merge state.
+ */
+export function mergeBranchIntoRepo(
+	repoRoot: string,
+	branch: string,
+): { ok: true } | { ok: false; error: string; conflicted?: boolean } {
+	try {
+		execFileSync("git", ["merge", "--no-edit", branch], gitOpts(repoRoot));
+		return { ok: true };
+	} catch (err) {
+		let aborted = false;
+		try {
+			execFileSync("git", ["merge", "--abort"], gitOpts(repoRoot));
+			aborted = true;
+		} catch {
+			// No merge in progress (e.g. pre-merge refusal on dirty tree or bad ref).
+		}
+		const e = err as { message?: string; stdout?: string | Buffer; stderr?: string | Buffer };
+		const combined = `${e.stdout ?? ""}\n${e.stderr ?? ""}\n${e.message ?? ""}`;
+		const conflicted = aborted || /\bCONFLICT\b/.test(combined);
+		return {
+			ok: false,
+			error: err instanceof Error ? err.message : String(err),
+			...(conflicted ? { conflicted: true } : {}),
+		};
+	}
+}
+
 /**
  * Stage and commit ALL changes (tracked + untracked) on the current branch.
  * Used by background gitMode=branch teardown: the agent's work is committed to

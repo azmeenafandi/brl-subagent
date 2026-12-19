@@ -90,6 +90,9 @@ import { dirname, join, resolve } from "node:path";
 /** The one directory below the root that holds per-run scratch directories. */
 export const RUNS_DIR = "runs";
 
+/** The directory below the root that holds ephemeral per-run git worktrees. */
+export const WORKTREES_DIR = "worktrees";
+
 /** The progress-bank filename inside a run directory. One name, so the producer and the reader agree. */
 export const BANK_FILENAME = "bank.md";
 
@@ -169,6 +172,14 @@ export type ResolveRootResult =
 /** `ensureRunDir`: the run's own directory, and what this call had to create to get there. */
 export type EnsureRunDirResult =
 	| { ok: true; root: string; runDir: string; created: string[] }
+	| ScratchRootError;
+
+/** `worktreeDirPath`: the validated path for one run's linked worktree (not created on disk). */
+export type WorktreeDirPathResult = { ok: true; path: string } | ScratchRootError;
+
+/** `ensureWorktreeParent`: `<root>/worktrees` created at `0700`, leaving leaf `<runId>` for git. */
+export type EnsureWorktreeParentResult =
+	| { ok: true; root: string; worktreesDir: string; created: string[] }
 	| ScratchRootError;
 
 /** `markRunDone`: the marker that was written. */
@@ -572,11 +583,12 @@ function validateChain(root: string, uid: number | null): ChainWalk {
 }
 
 /**
- * `<root>/runs` and `<root>/runs/<runId>`, re-read after creation. One of the three deliberately-repeated
- * walks (see the ladder note above `checkTargetAncestors`); fixed paths, in this order, zone `below`.
+ * Re-read each `below` path after creation (e.g. `<root>/runs` and `<root>/runs/<runId>`, or
+ * `<root>/worktrees`). One of the three deliberately-repeated walks (see the ladder note above
+ * `checkTargetAncestors`); fixed paths, in order, zone `below`.
  */
-function validateBelow(root: string, runId: string, uid: number | null): ScratchRootError | undefined {
-	for (const path of [join(root, RUNS_DIR), join(root, RUNS_DIR, runId)]) {
+function validateBelowPaths(paths: readonly string[], uid: number | null): ScratchRootError | undefined {
+	for (const path of paths) {
 		const found = inspect(path);
 		if (found.kind === "missing") return fail("create-failed", `${path} does not exist after creation`);
 		if (found.kind === "unreadable") {
@@ -793,16 +805,12 @@ function createComponent(path: string, zone: Zone, uid: number | null, created: 
  * writable ancestor is therefore not re-derived here — the chain is validated for SAFETY, and the
  * sentence was already emitted by the call that resolved the root.
  */
-export function ensureRunDir(root: string, runId: string, options: { platform?: NodeJS.Platform } = {}): EnsureRunDirResult {
-	const defect = runIdDefect(runId);
-	if (defect !== undefined) {
-		return fail(
-			"bad-run-id",
-			`refusing the run id: ${defect} — a run id is one path segment joined onto the root, so it must not be able to name anything outside it`,
-		);
-	}
+function ensureChainAndBelow(
+	root: string,
+	belowPaths: (base: string) => string[],
+	platform: NodeJS.Platform,
+): { ok: true; root: string; created: string[] } | ScratchRootError {
 	const base = resolve(root);
-	const platform = options.platform ?? process.platform;
 	const uid = currentUid(platform);
 	const before = validateChain(base, uid);
 	if (!before.ok) return before;
@@ -813,16 +821,65 @@ export function ensureRunDir(root: string, runId: string, options: { platform?: 
 		const verdict = createComponent(chain[index], index === chain.length - 1 ? "root" : "ancestor", uid, created);
 		if (!verdict.ok) return rollback(created, verdict);
 	}
-	const runDir = join(base, RUNS_DIR, runId);
-	for (const path of [join(base, RUNS_DIR), runDir]) {
+	const below = belowPaths(base);
+	for (const path of below) {
 		const verdict = createComponent(path, "below", uid, created);
 		if (!verdict.ok) return rollback(created, verdict);
 	}
 
 	const revalidated = validateChain(base, uid);
-	const after = revalidated.ok ? validateBelow(base, runId, uid) : revalidated;
+	const after = revalidated.ok ? validateBelowPaths(below, uid) : revalidated;
 	if (after !== undefined) return rollback(created, after);
-	return { ok: true, root: base, runDir, created };
+	return { ok: true, root: base, created };
+}
+
+function checkRunId(runId: string): ScratchRootError | undefined {
+	const defect = runIdDefect(runId);
+	if (defect === undefined) return undefined;
+	return fail(
+		"bad-run-id",
+		`refusing the run id: ${defect} — a run id is one path segment joined onto the root, so it must not be able to name anything outside it`,
+	);
+}
+
+export function ensureRunDir(root: string, runId: string, options: { platform?: NodeJS.Platform } = {}): EnsureRunDirResult {
+	const badId = checkRunId(runId);
+	if (badId !== undefined) return badId;
+	const ensured = ensureChainAndBelow(
+		root,
+		(base) => [join(base, RUNS_DIR), join(base, RUNS_DIR, runId)],
+		options.platform ?? process.platform,
+	);
+	if (!ensured.ok) return ensured;
+	return { ok: true, root: ensured.root, runDir: join(ensured.root, RUNS_DIR, runId), created: ensured.created };
+}
+
+/**
+ * Compute `<root>/worktrees/<runId>` after validating `runId` as one safe path segment.
+ * Does not touch the filesystem: `git worktree add` owns creating the leaf `<runId>` directory.
+ */
+export function worktreeDirPath(root: string, runId: string): WorktreeDirPathResult {
+	const badId = checkRunId(runId);
+	if (badId !== undefined) return badId;
+	return { ok: true, path: join(resolve(root), WORKTREES_DIR, runId) };
+}
+
+/**
+ * Create `<root>` and `<root>/worktrees` at `0700` (umask-independent), validating the chain
+ * before and after. Intentionally does NOT pre-create any `<runId>` leaf directory so
+ * `git worktree add` creates and owns the worktree leaf itself.
+ */
+export function ensureWorktreeParent(
+	root: string,
+	options: { platform?: NodeJS.Platform } = {},
+): EnsureWorktreeParentResult {
+	const ensured = ensureChainAndBelow(
+		root,
+		(base) => [join(base, WORKTREES_DIR)],
+		options.platform ?? process.platform,
+	);
+	if (!ensured.ok) return ensured;
+	return { ok: true, root: ensured.root, worktreesDir: join(ensured.root, WORKTREES_DIR), created: ensured.created };
 }
 
 /**

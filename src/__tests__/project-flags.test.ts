@@ -25,6 +25,7 @@ import {
 	isProcessChecksEnabled,
 	readBackgroundGuard,
 	readProcessChecks,
+	readWorktreeShare,
 } from "../project-flags";
 import { validatePreTask } from "../validate";
 
@@ -154,6 +155,26 @@ describe("readBackgroundGuard — the guard a background delegation must carry (
 	});
 });
 
+describe("readWorktreeShare — opt-in worktree share entries (#684)", () => {
+	it("returns trimmed, non-empty, deduplicated strings in order", () => {
+		const dir = tempProject({
+			"brl-subagent": {
+				worktreeShare: [" node_modules ", "", "   ", "node_modules", ".venv", 42, null, ".venv"],
+			},
+		});
+		expect(readWorktreeShare(dir)).toEqual(["node_modules", ".venv"]);
+	});
+
+	it("fails open to [] on missing, malformed, or non-array manifests", () => {
+		expect(readWorktreeShare(undefined)).toEqual([]);
+		expect(readWorktreeShare("")).toEqual([]);
+		expect(readWorktreeShare(OPTED_OUT)).toEqual([]);
+		expect(readWorktreeShare(path.join(os.tmpdir(), "brl-worktree-share-nope"))).toEqual([]);
+		expect(readWorktreeShare(tempProject(null, "{not json"))).toEqual([]);
+		expect(readWorktreeShare(tempProject({ "brl-subagent": { worktreeShare: "node_modules" } }))).toEqual([]);
+	});
+});
+
 // ---------------------------------------------------------------------------
 // Ratchet — one reader, one field
 // ---------------------------------------------------------------------------
@@ -212,10 +233,10 @@ describe("ratchet — only src/project-flags.ts reads the brl-subagent manifest 
 		expect(offenders).toEqual([]);
 	});
 
-	it("the field whitelist is exactly the umbrella flag and the background guard", () => {
-		// #620: `backgroundGuard` is the second (and only other) field. A third is a new
-		// mechanism, and needs its own ADR and its own line here.
-		expect([...PROCESS_CHECK_KEYS]).toEqual(["processChecks", "backgroundGuard"]);
+	it("the field whitelist is exactly the umbrella flag, background guard, and worktreeShare", () => {
+		// #620 added `backgroundGuard`; #684 added `worktreeShare`. Any further field
+		// needs its own ADR and its own line here.
+		expect([...PROCESS_CHECK_KEYS]).toEqual(["processChecks", "backgroundGuard", "worktreeShare"]);
 	});
 
 	it("the reader accesses ONLY whitelisted fields (a third field fails)", () => {
