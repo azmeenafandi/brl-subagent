@@ -39,6 +39,7 @@
 
 import type { BatchGuardContext } from "./mode-runners";
 import type { RuntimeContext } from "./runtime";
+import type { WorktreeRecord } from "./worktree-state";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { repaintStatus } from "./concurrency";
 import { resolveRetryParams } from "./history";
@@ -48,10 +49,13 @@ import {
 	formatValidationWarnings,
 	gateSessionCost,
 	invalidThinkingLevelRejection,
+	invalidWorktreePolicyRejection,
 	rejectApprovalAlwaysInBackground,
+	rejectWorktreeInUnsupportedMode,
 	resolveSubagentModelPrecedence,
 	runPreTaskValidation,
 	validateDelegationTargets,
+	validateWorktreePreflight,
 } from "./prelude";
 import { formatPresetRestriction, formatToolRestriction } from "./presets";
 import { buildSubagentPrompt } from "./prompt";
@@ -73,8 +77,10 @@ import {
 	type SubTaskParams,
 	type ThinkingLevel,
 	type ToolResult,
+	type WorktreePolicy,
 } from "./types";
 import { displayTaskName, mergeSubTaskParams, type MergedSubTaskParams } from "./unit-params";
+import { retireSupersededWorktree } from "./worktree-lifecycle";
 
 /**
  * The session-manager lifecycle mutators `startBackgroundAgent` needs, named
@@ -134,6 +140,11 @@ interface BackgroundAgentSpawnRequest {
 	toolOptions?: SubagentToolOptions;
 	timeout?: number;
 	gitMode: GitMode;
+	worktreePolicy?: WorktreePolicy;
+	worktreeRepoRoot?: string;
+	outputFile?: string;
+	buildSystemPrompt?: (outputFile: string | undefined) => string;
+	reuseWorktree?: WorktreeRecord;
 	originalParams?: SubagentRun["originalParams"];
 	/** cwd used to redact paths from crash notifications. */
 	sanitizeCwd: string;
@@ -180,6 +191,8 @@ interface BackgroundPipeline {
 		 * Omitted for a fresh dispatch. Never derived from the source record.
 		 */
 		retryCause?: RetryCause,
+		/** Retained attempt-1 WorktreeRecord handed off to attempt 2 on transport auto-retry. */
+		reuseWorktree?: WorktreeRecord,
 	) => Promise<ToolResult<undefined>>;
 }
 
@@ -283,6 +296,8 @@ export function createBackgroundPipeline(
 				isError: true,
 			};
 		}
+		const fanOutWorktreeErr = rejectWorktreeInUnsupportedMode("background-fan-out", globalParams.resolvedGitMode);
+		if (fanOutWorktreeErr) return fanOutWorktreeErr;
 
 		// Per-task pre-pass: resolve + validate EVERYTHING before any spawn, so a
 		// single bad task rejects the whole batch with nothing started.
@@ -520,6 +535,11 @@ export function createBackgroundPipeline(
 			// caller passes the budget only — no ownership flag, no timer of its own.
 			timeout: spawn.timeout,
 			gitMode: spawn.gitMode,
+			worktreePolicy: spawn.worktreePolicy,
+			worktreeRepoRoot: spawn.worktreeRepoRoot,
+			outputFile: spawn.outputFile,
+			buildSystemPrompt: spawn.buildSystemPrompt,
+			reuseWorktree: spawn.reuseWorktree,
 			// Issue #98/#108: snapshotOriginalParams is the single source of truth
 			// for the caller params a later retry restores.
 			originalParams: spawn.originalParams,
@@ -851,6 +871,8 @@ export function createBackgroundPipeline(
 		 *  inferred. `"transport"` from `scheduleTransportRetry`, `"manual"` from a
 		 *  caller-driven retry; omitted for a fresh dispatch. */
 		retryCause?: RetryCause,
+		/** Retained attempt-1 WorktreeRecord handed off to attempt 2 on transport auto-retry. */
+		reuseWorktree?: WorktreeRecord,
 	): Promise<ToolResult<undefined>> {
 		// Issue #443: the DECLARED level, guarded before `bgResolved` clamps it.
 		// This is the seam for the TRANSPORT auto-retry (`scheduleTransportRetry`
@@ -864,6 +886,9 @@ export function createBackgroundPipeline(
 		);
 		const bgDeclaredThinkingError = invalidThinkingLevelRejection(bgDeclaredThinkingLevel);
 		if (bgDeclaredThinkingError) return bgDeclaredThinkingError;
+
+		const bgPolicyError = invalidWorktreePolicyRejection(params.worktreePolicy);
+		if (bgPolicyError) return bgPolicyError;
 
 		// Phase 6.5: Background execution — spawn session and return ID immediately.
 		// Resolve the preset and its model BEFORE the background branch so the
@@ -924,6 +949,26 @@ export function createBackgroundPipeline(
 			if (!targets.ok) return targets.error;
 			const bgResolvedOutputFile = targets.outputFile;
 
+			// Managed worktree preflight — before any agent/run record is registered.
+			let effectiveBgGitMode: GitMode = bgResolved.resolvedGitMode;
+			let worktreeRepoRoot: string | undefined;
+			if (effectiveBgGitMode === "worktree") {
+				if (reuseWorktree) {
+					worktreeRepoRoot = reuseWorktree.repoRoot;
+				} else {
+					const wtPreflight = validateWorktreePreflight(
+						targets.cwd,
+						bgResolved.gitModeExplicit,
+						log,
+					);
+					if (!wtPreflight.ok) return wtPreflight.error;
+					effectiveBgGitMode = wtPreflight.effectiveGitMode;
+					if (wtPreflight.effectiveGitMode === "worktree") {
+						worktreeRepoRoot = wtPreflight.repoRoot;
+					}
+				}
+			}
+
 			// C: H1 validation for background mode — reject capability blocks and
 			// outputFile-vs-write conflicts before spawning (same as single mode;
 			// `force` honors the same override foreground does).
@@ -934,7 +979,7 @@ export function createBackgroundPipeline(
 					task: singleTask,
 					toolOptions: bgResolved.toolOptions,
 					thinkingLevel: bgResolved.thinkingLevel,
-					gitMode: bgResolved.resolvedGitMode,
+					gitMode: effectiveBgGitMode,
 					outputFile: bgResolvedOutputFile,
 					force: params.force,
 					cwd: targets.cwd,
@@ -944,14 +989,16 @@ export function createBackgroundPipeline(
 
 			// Build the full prompt the same way foreground single mode does:
 			// base prompt (optionally inherited) + custom prompt + preset guidance.
-			const bgPrompt = buildSubagentPrompt(
-				ctx.getSystemPrompt(),
-				bgResolved.inheritSP,
-				bgResolved.customSP,
-				bgResolvedOutputFile,
-				bgResolved.toolOptions?.tools,
-				bgResolvedPreset?.promptGuideline,
-			);
+			const buildBgPrompt = (outputFile: string | undefined): string =>
+				buildSubagentPrompt(
+					ctx.getSystemPrompt(),
+					bgResolved.inheritSP,
+					bgResolved.customSP,
+					outputFile,
+					bgResolved.toolOptions?.tools,
+					bgResolvedPreset?.promptGuideline,
+				);
+			const bgPrompt = buildBgPrompt(bgResolvedOutputFile);
 
 			// Option B U1: durability identity (retry inherits the original dispatch).
 			const bgIdentity = newDispatchIdentity(retrySourceRun, retryCause);
@@ -971,7 +1018,16 @@ export function createBackgroundPipeline(
 				cwd: targets.cwd,
 				toolOptions: bgResolved.toolOptions,
 				timeout: bgResolved.timeout,
-				gitMode: bgResolved.resolvedGitMode,
+				gitMode: effectiveBgGitMode,
+				...(effectiveBgGitMode === "worktree"
+					? {
+							worktreePolicy: bgResolved.resolvedWorktreePolicy,
+							worktreeRepoRoot,
+							outputFile: bgResolvedOutputFile,
+							buildSystemPrompt: buildBgPrompt,
+							reuseWorktree,
+						}
+					: {}),
 				originalParams: attemptContext
 					? { ...snapshotOriginalParams(params), task: singleTask }
 					: snapshotOriginalParams(params),
@@ -986,8 +1042,14 @@ export function createBackgroundPipeline(
 			// Retire-on-retry (O3 fold, decision 2026-10-11): the source interrupted
 			// registry entry is superseded once the new background run is actually
 			// spawned (a throwing spawn is caught below and leaves the source intact
-			// and retryable).
-			if (retrySourceRun) clearInflightRun(retrySourceRun.id);
+			// and retryable). When manually retrying an interrupted worktree run,
+			// also retire its superseded worktree (preserving dirty edits on branch).
+			if (retrySourceRun) {
+				clearInflightRun(retrySourceRun.id);
+				if (!reuseWorktree) {
+					retireSupersededWorktree(retrySourceRun.id, undefined, log);
+				}
+			}
 
 			// B2: Surface auto-route decisions in background spawn result too —
 			// preset name + matched-keyword evidence + restriction, derived from

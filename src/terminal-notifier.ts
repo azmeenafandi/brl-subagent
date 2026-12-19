@@ -63,7 +63,9 @@ import {
 import { bankPath, resolveRoot, RUNS_DIR, type RootOptions } from "./scratch-root";
 import { armRetry, clearArmedRetry } from "./retry-armed";
 import { isTransportRetryable, TRANSPORT_RETRY_TOAST } from "./transport-retry";
+import { formatWorktreeTeardownSummary, retireSupersededWorktree } from "./worktree-lifecycle";
 import { describeWorktreeState } from "./worktree-report";
+import { readWorktreeState, type WorktreeRecord } from "./worktree-state";
 
 /**
  * The capabilities the moved bodies cannot reach from this module. Function fields
@@ -89,6 +91,7 @@ interface TerminalNotifierDeps {
 		retrySourceRun?: SubagentRun,
 		attemptContext?: string,
 		retryCause?: RetryCause,
+		reuseWorktree?: WorktreeRecord,
 	) => Promise<ToolResult<undefined>>;
 }
 
@@ -333,8 +336,21 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 				attempt: sourceAttempt + 1,
 			});
 		}
+		// Check for a retained attempt-1 worktree record to hand off to attempt 2.
+		// Overriding gitMode and worktreePolicy from the durable record guarantees
+		// fan-out retries (whose originalParams omit gitMode) never lose isolation.
+		const wtRead = readWorktreeState(run.id);
+		const heldWorktree = wtRead.state === "ok" ? wtRead.record : undefined;
+		const cleanupHeldWorktreeOnFailure = (): void => {
+			if (!heldWorktree) return;
+			retireSupersededWorktree(run.id, undefined, log);
+		};
 		try {
 			const retryParams = resolveRetryParams({}, run);
+			if (heldWorktree) {
+				retryParams.gitMode = "worktree";
+				retryParams.worktreePolicy = heldWorktree.worktreePolicy;
+			}
 			// Issue #404: point at the retained session ONLY when it is really
 			// there. Resolve this conductor-side: the child may run in another cwd.
 			// An invalid id cannot have a session dir (and `backgroundSessionDir`
@@ -357,8 +373,10 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 				// Issue #616: the mint site states the cause — this IS the automatic
 				// transport retry, and nothing else may claim it.
 				"transport",
+				heldWorktree,
 			);
 			if (result.isError) {
+				cleanupHeldWorktreeOnFailure();
 				log.warn("Transport auto-retry spawn rejected — surfacing the original failure", {
 					sourceId: run.id,
 					attempt: sourceAttempt,
@@ -367,6 +385,7 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 				return false;
 			}
 		} catch (err) {
+			cleanupHeldWorktreeOnFailure();
 			log.warn("Transport auto-retry spawn failed — surfacing the original failure", {
 				sourceId: run.id,
 				attempt: sourceAttempt,
@@ -453,7 +472,9 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 					? advisedMessage
 					: withWorktreeState(
 							advisedMessage,
-							describeWorktreeState(agent.cwd ?? run?.originalParams?.cwd),
+							agent.result?.worktreeOutcome
+								? formatWorktreeTeardownSummary(agent.result)
+								: describeWorktreeState(agent.cwd ?? run?.originalParams?.cwd),
 						);
 			// Issue #179 (D2): resolve delivery from the CLASSIFIED notification
 			// status, not the raw agent status — otherwise a run whose completion

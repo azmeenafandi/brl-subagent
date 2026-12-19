@@ -1,4 +1,5 @@
 // Purpose: Background execution: SDK sessions (`createAgentSession`), agent records, timeouts, steering, and settle paths.
+import type { WorktreeRecord } from './worktree-state';
 import { randomUUID } from 'crypto';
 import { basename, dirname, join, resolve } from 'path';
 import { writeFileSync, readFileSync, readdirSync, existsSync, rmSync, statSync, unlinkSync, type Dirent } from 'fs';
@@ -26,6 +27,7 @@ import {
 	type UsageStats,
 	type ErrorCategory,
 	type AssistantEvidence,
+	type WorktreePolicy,
 } from './types';
 import { sumUsageGroups, usageGroupsFromSession } from './runner';
 import * as eventBus from './event-bus';
@@ -67,6 +69,14 @@ import { buildEngineeringBarSection } from './engineering-bar';
 import { prepareRunScratch, markSettled } from './scratch-spawn';
 import { readRequiredGuard, resolveGuardPath, verifyGuardLoaded } from './background-guard';
 import { clearArmedRetry, isRetryCancelRequested } from './retry-armed';
+import {
+	attachExistingWorktree,
+	prepareWorktreeRun,
+	reanchorOutputFile,
+	settleWorktreeRun,
+	settleWorktreeRunSync,
+	type WorktreeHandle,
+} from './worktree-lifecycle';
 
 const log = createLogger('brl-subagent');
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
@@ -1744,8 +1754,18 @@ export async function spawnBackgroundSession(
     toolOptions?: SubagentToolOptions;
     /** Per-agent deadline in ms — the session is aborted when exceeded (issue #28 W3). */
     timeout?: number;
-    /** Git isolation for the background run — "branch" creates a work branch (issue #28 W4). */
+    /** Git isolation for the background run — "branch" creates a work branch, "worktree" creates a linked worktree. */
     gitMode?: GitMode;
+    /** Teardown policy for gitMode "worktree" (defaults to "keep-branch" in background). */
+    worktreePolicy?: WorktreePolicy;
+    /** Pre-validated repository root for gitMode "worktree". */
+    worktreeRepoRoot?: string;
+    /** Validated host outputFile path — re-anchored inside the worktree when gitMode is "worktree". */
+    outputFile?: string;
+    /** Rebuilds the system prompt with a re-anchored outputFile for gitMode "worktree". */
+    buildSystemPrompt?: (outputFile: string | undefined) => string;
+    /** Retained attempt-1 WorktreeRecord handed off to attempt 2 on transport auto-retry. */
+    reuseWorktree?: WorktreeRecord;
     /** Issue #98: snapshot of the caller's raw params — lets retryRunId restore
      *  the original model/thinkingLevel/preset for background runs (mirrors the
      *  foreground run-record creation in index.ts). */
@@ -1809,6 +1829,7 @@ export async function spawnBackgroundSession(
   const guardName = readRequiredGuard(ctx.cwd);
   const guardPath = guardName === null ? null : resolveGuardPath(ctx.cwd, guardName);
   const effectiveCwd = params.cwd ?? ctx.cwd;
+  const owner = currentProcessOwner();
   // Dynamic import — static import fails under concurrent jiti loads
   const { getAgentDir, createAgentSession, SessionManager, SettingsManager, DefaultResourceLoader } = await import('@earendil-works/pi-coding-agent');
   const agentDir = getAgentDir();
@@ -1826,156 +1847,283 @@ export async function spawnBackgroundSession(
       resolvedModel = ctx.modelRegistry.find(provider, modelId);
     }
   }
-  
-  // Create the session manager for this background agent. U2 (D1): an explicit
-  // per-run sessionDir is REQUIRED — `inMemory` persists nothing (no post-hoc
-  // inspection, no U4 resume) and the SDK default (`~/.pi/agent/sessions/<cwd-key>/`,
-  // passed as `undefined`) would scatter our runs into the global store. The
-  // directory lives beside the agent record: `.pi/subagents/sessions/<id>/`.
-  //
-  // Issue #408: create the sessions root owner-only BEFORE the SDK sees it —
-  // its `mkdirSync` (and ours) applies `mode` only on CREATE, so a pre-existing
-  // 0o755 root would otherwise stay traversable.
-  ensureSessionsRoot();
-  const sessionManager = SessionManager.create(effectiveCwd, backgroundSessionDir(id));
-  // Capture the exact path the SDK will write. The settle path derives the
-  // prune target from THIS (not from a freshly-computed STORAGE_DIR path) so a
-  // change of STORAGE_DIR between spawn and settle cannot mis-target the delete.
-  const sessionFile: string | undefined = sessionManager.getSessionFile();
-  const settingsManager = SettingsManager.create(effectiveCwd);
 
-  // E20: Inject the subagent prompt into the session's system prompt.
-  // The SDK has no systemPrompt option on createAgentSession — the sanctioned
-  // injection point is the resource loader's appendSystemPrompt (the same
-  // mechanism pi uses for --append-system-prompt).
-  //
-  // F26: resolvePromptInput (resource-loader.js:16) checks existsSync(input)
-  // and readFileSync's the string if it matches a real path — a raw prompt
-  // value like ".env" or "package.json" would be silently REPLACED by that
-  // file's contents (arbitrary-file-read-into-prompt).
-  //
-  // The defense is NOT "newlines are invalid in filenames" (false on POSIX —
-  // filenames can contain \n). The actual mechanism:
-  //   1. The "/" in "</system-prompt>" forces a multi-component RELATIVE path
-  //      (never absolute — leading \n guarantees no "/" prefix), so the
-  //      wrapped value can never equal a single-component name like ".env".
-  //   2. buildSubagentPrompt ALWAYS appends SUBAGENT_INSTRUCTIONS (measured
-  //      1644 bytes, no "/"), so one contiguous path component exceeds
-  //      NAME_MAX=255 on mainstream filesystems → the path can never be
-  //      created → existsSync is always false.
-  //   3. Windows: \n, <, > are illegal in filenames — impossible outright.
-  //
-  // Residual (theoretical): a filesystem with component limit > ~1663 bytes,
-  // cwd write access, AND byte-exact prediction of the full prompt could
-  // plant a newline-named dir + symlink leaf. Not exploitable realistically;
-  // do not "simplify" the frame (e.g. dropping the "/" marker) without
-  // re-verifying this property.
-  // Issue #411: the appendSystemPrompt entries are built as an ordered array —
-  // <system-prompt> first, then <resume-context> — so an auto-retry's resume
-  // preamble rides the system-prompt side and never the <task> fence.
-  const sections: string[] = [];
-  if (params.systemPrompt?.trim()) {
-    sections.push(`\n<system-prompt>\n${params.systemPrompt}\n</system-prompt>\n`);
-  }
-  if (params.resumeContext?.trim()) {
-    sections.push(`\n<resume-context>\n${params.resumeContext.trim()}\n</resume-context>\n`);
-  }
-  // Issue #421: the project's engineering bar is the LAST section, so a retry's
-  // resume preamble stays adjacent to the system prompt it qualifies. It is
-  // injected here — not chosen by the conductor — so no preset selection can
-  // drop it. Gated by the project flag (ADR 0019); `engineering-bar.ts` owns the
-  // read, the failure warning and the framing, so this builder still
-  // interpolates only the two caller fields pinned by the neutralization ratchet
-  // in session-manager.test.ts.
-  const barSection = buildEngineeringBarSection(effectiveCwd, log);
-  if (barSection) sections.push(barSection);
-  //
-  // F25: ALWAYS build our own loader (even without a systemPrompt). If
-  // resourceLoader is undefined, createAgentSession constructs its own
-  // DefaultResourceLoader({ cwd, agentDir, settingsManager }) and reload()s it
-  // — importing extension/skill code from the LLM-controlled target cwd into
-  // THIS process (RCE; background mode has no trust prompt).
-  //
-  // noExtensions + noSkills are BLANKET (they also disable user-global
-  // extensions/skills from agentDir, e.g. ~/.pi/agent/skills). This is a
-  // deliberate security choice: background sessions have no trust prompt, so
-  // nothing is imported from anywhere — the prompt is fully specified by the
-  // caller. Users needing skills/extensions should use foreground delegation.
-  //
-  // Issue #620 is the ONE exception, and it is not a discovery path: the
-  // conductor's project NAMED a guard in its own manifest, `resolveGuardPath`
-  // turned that name into one absolute, contained, realpathed file, and no key
-  // at all is added otherwise. F5: a relative entry would resolve against the
-  // loader's cwd — the CHILD's — so the entry is absolute by construction.
-  const loader = new DefaultResourceLoader({
-    cwd: effectiveCwd,
-    agentDir,
-    settingsManager,
-    ...(sections.length ? { appendSystemPrompt: sections } : {}),
-    noExtensions: true,
-    noSkills: true,
-    ...(guardPath === null ? {} : { additionalExtensionPaths: [guardPath] }),
-  });
-  await loader.reload();
-  // Issue #620: loading is not registration (F9: `reload()` never throws). The
-  // named guard is verified BEFORE createAgentSession, so an absent, errored or
-  // handler-less guard refuses the spawn rather than producing a run that looks
-  // guarded and is not. A refusal here throws before any agent record.
-  if (guardPath !== null) {
-    verifyGuardLoaded(loader, guardPath);
-    log.info("Background guard verified", {
-      agentId: id,
-      guard: guardName,
-      path: guardPath,
-      handlers: ["tool_call", "before_agent_start"],
+  let worktreeHandle: WorktreeHandle | undefined;
+  let sessionCwd = effectiveCwd;
+  let effectiveSystemPrompt = params.systemPrompt;
+  let scratch: ReturnType<typeof prepareRunScratch> | undefined;
+
+  const rollbackPreRecordWorktree = (): void => {
+    if (!worktreeHandle || worktreeHandle.settled) return;
+    try {
+      settleWorktreeRunSync(worktreeHandle, {
+        policy: params.reuseWorktree
+          ? (worktreeHandle.worktreePolicy ?? params.worktreePolicy ?? 'keep-branch')
+          : 'diff-and-discard',
+        failed: true,
+        commitMessage: `brl-subagent ${id}: pre-record worktree rollback`,
+        log,
+      });
+    } catch (rbErr) {
+      safeLog(() => log.warn(`spawnBackgroundSession: pre-record worktree rollback failed for ${id}`, {
+        error: thrownMessage(rbErr),
+      }));
+    }
+  };
+
+  let sessionFile: string | undefined;
+  let session!: Awaited<ReturnType<typeof createAgentSession>>['session'];
+
+  if (params.gitMode === 'worktree') {
+    // Worktree isolation bypasses gitBranchLocks completely. Prepare scratch
+    // and the worktree BEFORE SessionManager / SettingsManager / ResourceLoader /
+    // createAgentSession so every SDK component targets the worktree directory
+    // and re-anchored outputFile, rolling back cleanly on any pre-record throw.
+    const wtScratch = prepareRunScratch(id, { log });
+    if (!wtScratch.ok) {
+      throw new Error(`scratch root unavailable (${wtScratch.code}): ${wtScratch.message}`);
+    }
+    scratch = wtScratch;
+
+    if (params.reuseWorktree) {
+      worktreeHandle = attachExistingWorktree(params.reuseWorktree, id, owner);
+    } else {
+      const repoRoot = params.worktreeRepoRoot ?? getRepoRoot(effectiveCwd);
+      if (!repoRoot) {
+        throw new Error("gitMode 'worktree' requires a git repository.");
+      }
+      worktreeHandle = prepareWorktreeRun({
+        runId: id,
+        repoRoot,
+        hostCwd: effectiveCwd,
+        kind: 'background',
+        worktreePolicy: params.worktreePolicy,
+        owner,
+        log,
+      });
+    }
+
+    try {
+      sessionCwd = worktreeHandle.effectiveCwd;
+      const reanchoredOutput = reanchorOutputFile(effectiveCwd, params.outputFile, sessionCwd);
+      if (reanchoredOutput !== params.outputFile) {
+        effectiveSystemPrompt = params.buildSystemPrompt
+          ? params.buildSystemPrompt(reanchoredOutput)
+          : params.systemPrompt?.replaceAll(params.outputFile!, reanchoredOutput!);
+      }
+
+      ensureSessionsRoot();
+      const sessionManager = SessionManager.create(sessionCwd, backgroundSessionDir(id));
+      sessionFile = sessionManager.getSessionFile();
+      const settingsManager = SettingsManager.create(sessionCwd);
+
+      const sections: string[] = [];
+      if (effectiveSystemPrompt?.trim()) {
+        sections.push(`\n<system-prompt>\n${effectiveSystemPrompt}\n</system-prompt>\n`);
+      }
+      if (params.resumeContext?.trim()) {
+        sections.push(`\n<resume-context>\n${params.resumeContext.trim()}\n</resume-context>\n`);
+      }
+      const barSection = buildEngineeringBarSection(effectiveCwd, log);
+      if (barSection) sections.push(barSection);
+
+      const loader = new DefaultResourceLoader({
+        cwd: sessionCwd,
+        agentDir,
+        settingsManager,
+        ...(sections.length ? { appendSystemPrompt: sections } : {}),
+        noExtensions: true,
+        noSkills: true,
+        ...(guardPath === null ? {} : { additionalExtensionPaths: [guardPath] }),
+      });
+      await loader.reload();
+      if (guardPath !== null) {
+        verifyGuardLoaded(loader, guardPath);
+        log.info("Background guard verified", {
+          agentId: id,
+          guard: guardName,
+          path: guardPath,
+          handlers: ["tool_call", "before_agent_start"],
+        });
+      }
+
+      const bgTools = params.toolOptions?.tools;
+      const bgExcludeTools = params.toolOptions?.excludeTools;
+      ({ session } = await createAgentSession({
+        cwd: sessionCwd,
+        agentDir,
+        sessionManager,
+        settingsManager,
+        resourceLoader: loader,
+        model: resolvedModel,
+        thinkingLevel: params.thinkingLevel,
+        tools: bgTools ?? ['read', 'bash', 'grep', 'find', 'ls', 'write', 'edit'],
+        ...(bgExcludeTools ? { excludeTools: bgExcludeTools } : {}),
+        ...(params.toolOptions?.noBuiltinTools ? { noTools: 'builtin' as const } : {}),
+      }));
+    } catch (err) {
+      rollbackPreRecordWorktree();
+      if (scratch.ok) {
+        try {
+          rmSync(scratch.runDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort scratch dir cleanup on pre-record refusal.
+        }
+      }
+      throw err;
+    }
+  } else {
+    // Create the session manager for this background agent. U2 (D1): an explicit
+    // per-run sessionDir is REQUIRED — `inMemory` persists nothing (no post-hoc
+    // inspection, no U4 resume) and the SDK default (`~/.pi/agent/sessions/<cwd-key>/`,
+    // passed as `undefined`) would scatter our runs into the global store. The
+    // directory lives beside the agent record: `.pi/subagents/sessions/<id>/`.
+    //
+    // Issue #408: create the sessions root owner-only BEFORE the SDK sees it —
+    // its `mkdirSync` (and ours) applies `mode` only on CREATE, so a pre-existing
+    // 0o755 root would otherwise stay traversable.
+    ensureSessionsRoot();
+    const sessionManager = SessionManager.create(effectiveCwd, backgroundSessionDir(id));
+    // Capture the exact path the SDK will write. The settle path derives the
+    // prune target from THIS (not from a freshly-computed STORAGE_DIR path) so a
+    // change of STORAGE_DIR between spawn and settle cannot mis-target the delete.
+    sessionFile = sessionManager.getSessionFile();
+    const settingsManager = SettingsManager.create(effectiveCwd);
+
+    // E20: Inject the subagent prompt into the session's system prompt.
+    // The SDK has no systemPrompt option on createAgentSession — the sanctioned
+    // injection point is the resource loader's appendSystemPrompt (the same
+    // mechanism pi uses for --append-system-prompt).
+    //
+    // F26: resolvePromptInput (resource-loader.js:16) checks existsSync(input)
+    // and readFileSync's the string if it matches a real path — a raw prompt
+    // value like ".env" or "package.json" would be silently REPLACED by that
+    // file's contents (arbitrary-file-read-into-prompt).
+    //
+    // The defense is NOT "newlines are invalid in filenames" (false on POSIX —
+    // filenames can contain \n). The actual mechanism:
+    //   1. The "/" in "</system-prompt>" forces a multi-component RELATIVE path
+    //      (never absolute — leading \n guarantees no "/" prefix), so the
+    //      wrapped value can never equal a single-component name like ".env".
+    //   2. buildSubagentPrompt ALWAYS appends SUBAGENT_INSTRUCTIONS (measured
+    //      1644 bytes, no "/"), so one contiguous path component exceeds
+    //      NAME_MAX=255 on mainstream filesystems → the path can never be
+    //      created → existsSync is always false.
+    //   3. Windows: \n, <, > are illegal in filenames — impossible outright.
+    //
+    // Residual (theoretical): a filesystem with component limit > ~1663 bytes,
+    // cwd write access, AND byte-exact prediction of the full prompt could
+    // plant a newline-named dir + symlink leaf. Not exploitable realistically;
+    // do not "simplify" the frame (e.g. dropping the "/" marker) without
+    // re-verifying this property.
+    // Issue #411: the appendSystemPrompt entries are built as an ordered array —
+    // <system-prompt> first, then <resume-context> — so an auto-retry's resume
+    // preamble rides the system-prompt side and never the <task> fence.
+    const sections: string[] = [];
+    if (params.systemPrompt?.trim()) {
+      sections.push(`\n<system-prompt>\n${params.systemPrompt}\n</system-prompt>\n`);
+    }
+    if (params.resumeContext?.trim()) {
+      sections.push(`\n<resume-context>\n${params.resumeContext.trim()}\n</resume-context>\n`);
+    }
+    // Issue #421: the project's engineering bar is the LAST section, so a retry's
+    // resume preamble stays adjacent to the system prompt it qualifies. It is
+    // injected here — not chosen by the conductor — so no preset selection can
+    // drop it. Gated by the project flag (ADR 0019); `engineering-bar.ts` owns the
+    // read, the failure warning and the framing, so this builder still
+    // interpolates only the two caller fields pinned by the neutralization ratchet
+    // in session-manager.test.ts.
+    const barSection = buildEngineeringBarSection(effectiveCwd, log);
+    if (barSection) sections.push(barSection);
+    //
+    // F25: ALWAYS build our own loader (even without a systemPrompt). If
+    // resourceLoader is undefined, createAgentSession constructs its own
+    // DefaultResourceLoader({ cwd, agentDir, settingsManager }) and reload()s it
+    // — importing extension/skill code from the LLM-controlled target cwd into
+    // THIS process (RCE; background mode has no trust prompt).
+    //
+    // noExtensions + noSkills are BLANKET (they also disable user-global
+    // extensions/skills from agentDir, e.g. ~/.pi/agent/skills). This is a
+    // deliberate security choice: background sessions have no trust prompt, so
+    // nothing is imported from anywhere — the prompt is fully specified by the
+    // caller. Users needing skills/extensions should use foreground delegation.
+    //
+    // Issue #620 is the ONE exception, and it is not a discovery path: the
+    // conductor's project NAMED a guard in its own manifest, `resolveGuardPath`
+    // turned that name into one absolute, contained, realpathed file, and no key
+    // at all is added otherwise. F5: a relative entry would resolve against the
+    // loader's cwd — the CHILD's — so the entry is absolute by construction.
+    const loader = new DefaultResourceLoader({
+      cwd: effectiveCwd,
+      agentDir,
+      settingsManager,
+      ...(sections.length ? { appendSystemPrompt: sections } : {}),
+      noExtensions: true,
+      noSkills: true,
+      ...(guardPath === null ? {} : { additionalExtensionPaths: [guardPath] }),
     });
+    await loader.reload();
+    // Issue #620: loading is not registration (F9: `reload()` never throws). The
+    // named guard is verified BEFORE createAgentSession, so an absent, errored or
+    // handler-less guard refuses the spawn rather than producing a run that looks
+    // guarded and is not. A refusal here throws before any agent record.
+    if (guardPath !== null) {
+      verifyGuardLoaded(loader, guardPath);
+      log.info("Background guard verified", {
+        agentId: id,
+        guard: guardName,
+        path: guardPath,
+        handlers: ["tool_call", "before_agent_start"],
+      });
+    }
+    // Issue #511 (U2): the scratch seam for the BACKGROUND surface, reached only
+    // once the guard is verified (F3 of the PR #627 review: a refused spawn must not
+    // leave an orphan run directory). This function is the single place a background
+    // agent record and run entry are created (single, fan-out and the transport retry
+    // all pass through it), so the run's directory is resolved and created HERE —
+    // before the SDK is asked for a session, and therefore before `session.prompt()`
+    // can start the child.
+    //
+    // A refusal is PRE-SPAWN and NAMED: it throws before any record exists, and
+    // both pipeline callers translate a throw from this function into their
+    // ordinary "Failed to spawn background agent: …" result — the same shape as
+    // every other spawn failure.
+    //
+    // NOTE, stated rather than implied: a background run is an IN-PROCESS SDK
+    // session, so there is no child environment to carry `BRL_SCRATCH` (the SDK
+    // composes the shell env from `process.env` at command time, which a per-run
+    // value cannot vary without race). The directory and the record's
+    // `scratchDir` are this surface's whole carrier.
+    const stdScratch = prepareRunScratch(id, { log });
+    if (!stdScratch.ok) {
+      throw new Error(`scratch root unavailable (${stdScratch.code}): ${stdScratch.message}`);
+    }
+    scratch = stdScratch;
+    const resourceLoader: InstanceType<typeof DefaultResourceLoader> = loader;
+
+    // Create the session — honor the resolved tool restrictions so the
+    // background agent's ACTUAL toolset matches what the prompt tells it
+    // (and what H1 validation checked). Pre-PR this was a hardcoded full
+    // toolset, so an agent told "read-only" by the prompt still had write.
+    const bgTools = params.toolOptions?.tools;
+    const bgExcludeTools = params.toolOptions?.excludeTools;
+    ({ session } = await createAgentSession({
+      cwd: effectiveCwd,
+      agentDir,
+      sessionManager,
+      settingsManager,
+      // NOTE: modelRegistry is NOT part of CreateAgentSessionOptions (pi 0.84
+      // SDK surface) and the runtime never reads it — the model is passed
+      // explicitly via `model: resolvedModel` above, so this option was dead.
+      resourceLoader,
+      model: resolvedModel,
+      thinkingLevel: params.thinkingLevel,
+      tools: bgTools ?? ['read', 'bash', 'grep', 'find', 'ls', 'write', 'edit'],
+      ...(bgExcludeTools ? { excludeTools: bgExcludeTools } : {}),
+      ...(params.toolOptions?.noBuiltinTools ? { noTools: 'builtin' as const } : {}),
+    }));
   }
-  // Issue #511 (U2): the scratch seam for the BACKGROUND surface, reached only
-  // once the guard is verified (F3 of the PR #627 review: a refused spawn must not
-  // leave an orphan run directory). This function is the single place a background
-  // agent record and run entry are created (single, fan-out and the transport retry
-  // all pass through it), so the run's directory is resolved and created HERE —
-  // before the SDK is asked for a session, and therefore before `session.prompt()`
-  // can start the child.
-  //
-  // A refusal is PRE-SPAWN and NAMED: it throws before any record exists, and
-  // both pipeline callers translate a throw from this function into their
-  // ordinary "Failed to spawn background agent: …" result — the same shape as
-  // every other spawn failure.
-  //
-  // NOTE, stated rather than implied: a background run is an IN-PROCESS SDK
-  // session, so there is no child environment to carry `BRL_SCRATCH` (the SDK
-  // composes the shell env from `process.env` at command time, which a per-run
-  // value cannot vary without race). The directory and the record's
-  // `scratchDir` are this surface's whole carrier.
-  const scratch = prepareRunScratch(id, { log });
-  if (!scratch.ok) {
-    throw new Error(`scratch root unavailable (${scratch.code}): ${scratch.message}`);
-  }
-  const resourceLoader: InstanceType<typeof DefaultResourceLoader> = loader;
-  
-  // Create the session — honor the resolved tool restrictions so the
-  // background agent's ACTUAL toolset matches what the prompt tells it
-  // (and what H1 validation checked). Pre-PR this was a hardcoded full
-  // toolset, so an agent told "read-only" by the prompt still had write.
-  const bgTools = params.toolOptions?.tools;
-  const bgExcludeTools = params.toolOptions?.excludeTools;
-  const { session } = await createAgentSession({
-    cwd: effectiveCwd,
-    agentDir,
-    sessionManager,
-    settingsManager,
-    // NOTE: modelRegistry is NOT part of CreateAgentSessionOptions (pi 0.84
-    // SDK surface) and the runtime never reads it — the model is passed
-    // explicitly via `model: resolvedModel` above, so this option was dead.
-    resourceLoader,
-    model: resolvedModel,
-    thinkingLevel: params.thinkingLevel,
-    tools: bgTools ?? ['read', 'bash', 'grep', 'find', 'ls', 'write', 'edit'],
-    ...(bgExcludeTools ? { excludeTools: bgExcludeTools } : {}),
-    ...(params.toolOptions?.noBuiltinTools ? { noTools: 'builtin' as const } : {}),
-  });
-  
+
   // Issue #408: the SDK's `SessionManager.create` made the per-run dir with the
   // process default mode (0o755). THE DIR MODE IS THE CONFIDENTIALITY BOUNDARY
   // — no traversal means the session files inside are unreachable by other
@@ -1987,13 +2135,12 @@ export async function spawnBackgroundSession(
 
   // Set session name
   session.setSessionName(`background-${id.slice(0, 8)}`);
-  
+
   // Option B U1: durability identity. Background runs have no child process
   // (the session is in-process), so there is no childMarker — only the owner
   // identity that a boot scan uses to tell a live conductor from a dead one.
   const dispatchId = params.dispatchId ?? generateUUID();
   const attempt = params.attempt ?? 1;
-  const owner = currentProcessOwner();
 
   // Issue #453 (decision 5): the run's budget, computed ONCE. The record's
   // `timeoutMs` (what the monitor displays as `deadlineAt`) and the armed timer
@@ -2023,6 +2170,7 @@ export async function spawnBackgroundSession(
     // `persistAgent` strips only the live-only pointers — so this survives the
     // record and the completion wake can read it.
     cwd: effectiveCwd,
+    ...(worktreeHandle ? { workBranch: worktreeHandle.workBranch } : {}),
     dispatchId,
     resumeOf: params.resumeOf,
     attempt,
@@ -2037,7 +2185,7 @@ export async function spawnBackgroundSession(
     // U2: live-only pointer to this run's session file (stripped before persist).
     _sessionFile: sessionFile,
   };
-  
+
   agents.set(id, agent);
   persistAgent(agent);
   
@@ -2445,6 +2593,41 @@ export async function spawnBackgroundSession(
     return info;
   };
 
+  type GitTeardownInfo = { gitBranch?: string; gitDiff?: string; worktreeOutcome?: string };
+
+  const effectiveWorktreePolicy = (): WorktreePolicy =>
+    worktreeHandle?.worktreePolicy ?? params.worktreePolicy ?? 'keep-branch';
+
+  const settleWorktreeAsync = async (opts: {
+    failed?: boolean;
+    aborted?: boolean;
+    retainForTransportRetry?: boolean;
+  }): Promise<GitTeardownInfo> => {
+    if (!worktreeHandle) return {};
+    return settleWorktreeRun(worktreeHandle, {
+      policy: effectiveWorktreePolicy(),
+      failed: opts.failed,
+      aborted: opts.aborted,
+      retainForTransportRetry: opts.retainForTransportRetry,
+      commitMessage: `brl-subagent ${id}: background work`,
+      log,
+    });
+  };
+
+  const settleWorktreeSync = (opts: {
+    failed?: boolean;
+    aborted?: boolean;
+  }): GitTeardownInfo => {
+    if (!worktreeHandle) return {};
+    return settleWorktreeRunSync(worktreeHandle, {
+      policy: effectiveWorktreePolicy(),
+      failed: opts.failed,
+      aborted: opts.aborted,
+      commitMessage: `brl-subagent ${id}: background work`,
+      log,
+    });
+  };
+
   // Issue #447: the deadline handle is declared HERE, above the pre-start
   // region, so the pre-start cleanup can clear it. It is only ARMED below
   // (just before prompt()), so on the earlier throw sites clearing it is a
@@ -2573,6 +2756,7 @@ export async function spawnBackgroundSession(
     // every call site (all do `failPreStart(...); throw err`).
     try {                                      // STEP 1 — teardown (defence in depth, M18 green)
       cleanupWorkBranch();
+      settleWorktreeSync({ failed: true });
     } catch (err) {
       safeLog(() => log.error(`spawnBackgroundSession: work-branch teardown failed for ${id} — the original spawn failure is preserved`,
         { error: thrownMessage(err) }));
@@ -2597,21 +2781,34 @@ export async function spawnBackgroundSession(
    * the whole settlement, and the status is `stopped` (this is a stop, not a
    * failure).
    *
-   * ORDER: record flip → run entry → transcript, each contained separately, so a
-   * throw in one cannot suppress another and cannot escape as the spawn result.
-   * The run-entry write retires the registry entry (its status is terminal) and
-   * prunes the per-run session dir — safe here for the same reason `failPreStart`
-   * documents: the prompt was provably never issued, so nothing can be writing
-   * to that directory and no retry will be offered for this run.
-   *
-   * ACCEPTED RESIDUE (stated, not papered over): a crash between these writes
-   * leaves either a terminal record with a `running` run entry or a `running`
-   * record with a retired entry. Both are the ordinary #439/#546 residue class
-   * and neither is repairable by the boot scan — the window is three synchronous
-   * statements wide.
+   * ORDER: worktree teardown -> record flip → run entry → transcript, each contained
+   * separately, so a throw in one cannot suppress another and cannot escape as the
+   * spawn result.
    */
   const settleCancelledRetry = (): void => {
     const reason = CANCELLED_RETRY_MESSAGE;
+    try {
+      const wtInfo = settleWorktreeSync({ aborted: true });
+      if (wtInfo.gitBranch) {
+        agent.result = {
+          ...(agent.result ?? {}),
+          exitCode: 1,
+          messages: [],
+          stderr: '',
+          usage: agent.result?.usage ?? EMPTY_USAGE,
+          stopReason: 'aborted',
+          gitBranch: wtInfo.gitBranch,
+          gitDiff: wtInfo.gitDiff,
+          ...(wtInfo.worktreeOutcome ? { worktreeOutcome: wtInfo.worktreeOutcome } : {}),
+        } as SubagentResult;
+      }
+    } catch (err) {
+      safeLog(() =>
+        log.warn(`spawnBackgroundSession: cancelled-retry worktree teardown failed for ${id}`, {
+          error: thrownMessage(err),
+        }),
+      );
+    }
     try {
       // Issue #574: the KIND precedes the flip that persists it, exactly as
       // `stopAgent` does for a user stop.
@@ -2923,7 +3120,7 @@ export async function spawnBackgroundSession(
   //   - `stopReason` is caller-supplied: the .then can narrow it from the last
   //     assistant message; the .catch has no message to read.
   const finalizeAbortedRun = (
-    gitInfo: { gitBranch?: string; gitDiff?: string },
+    gitInfo: GitTeardownInfo,
     stopReason: string,
   ): void => {
     // Issue #574: FILL ONLY — never re-classify. `updateAgentStatus` already
@@ -2951,6 +3148,7 @@ export async function spawnBackgroundSession(
         stopReason: 'aborted',
         gitBranch: gitInfo.gitBranch,
         gitDiff: gitInfo.gitDiff,
+        ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
       } as SubagentResult;
       agents.set(id, agent);
       persistAgent(agent);
@@ -2990,6 +3188,7 @@ export async function spawnBackgroundSession(
       // it here too (idempotent) so a throw can never bypass branch teardown
       // and strand the work branch in the repo working tree.
       cleanupWorkBranch();
+      settleWorktreeSync({ failed: fallback !== 'completed' });
       // Issue #31 (PR #76 review): this catch-all fires when a settle handler
       // threw — either BEFORE the branch's own capture (ref still live: capture
       // now, it is the last chance to record the session's output) or AFTER it
@@ -3267,7 +3466,7 @@ export async function spawnBackgroundSession(
     }
   };
 
-  const onSettled = (): void => {
+  const onSettled = async (): Promise<void> => {
     markSettleEntry('success');                         // FIRST statement
     if (deadlineHandle) clearTimeout(deadlineHandle);   // deadline clear, second
     try {
@@ -3308,8 +3507,11 @@ export async function spawnBackgroundSession(
         }
         // W4/M1 + #98/#122/#120/#31: the same aborted settle as the .catch
         // stopped branch (issue #376/D8 — one helper, no second copy).
+        const gitInfo = worktreeHandle
+          ? await settleWorktreeAsync({ aborted: true })
+          : cleanupWorkBranch();
         finalizeAbortedRun(
-          cleanupWorkBranch(),
+          gitInfo,
           terminalStopReason && terminalStopReason !== 'stop'
             ? terminalStopReason
             : 'aborted',
@@ -3349,7 +3551,16 @@ export async function spawnBackgroundSession(
             : (providerErrorMessage ?? defaultTerminalMessage(terminalStopReason));
         const sanitizedError = sanitizeErrorMessage(failureReason, effectiveCwd);
         agent.error = sanitizedError;
-        const gitInfo = cleanupWorkBranch();
+        const retainForTransportRetry = isTransportRetryable({
+          status: 'failed',
+          errorCategory: outcome.errorCategory,
+          errorMessage: sanitizedError,
+          attempt: run.attempt,
+          originalParams: run.originalParams,
+        });
+        const gitInfo: GitTeardownInfo = worktreeHandle
+          ? await settleWorktreeAsync({ failed: true, retainForTransportRetry })
+          : cleanupWorkBranch();
         agent.result = {
           ...(agent.result ?? {}),
           exitCode: 1,
@@ -3360,7 +3571,11 @@ export async function spawnBackgroundSession(
           errorMessage: sanitizedError,
           errorCategory: outcome.errorCategory,
           ...(gitInfo.gitBranch
-            ? { gitBranch: gitInfo.gitBranch, gitDiff: gitInfo.gitDiff }
+            ? {
+                gitBranch: gitInfo.gitBranch,
+                gitDiff: gitInfo.gitDiff,
+                ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
+              }
             : {}),
         } as SubagentResult;
         // Issue #31: capture the final output while the session is still live.
@@ -3386,7 +3601,9 @@ export async function spawnBackgroundSession(
       agent.completedAt = Date.now();
       // W4: capture diff + discard the work branch; record branch info on the
       // agent so the caller can review what the background agent changed.
-      const gitInfo = cleanupWorkBranch();
+      const gitInfo: GitTeardownInfo = worktreeHandle
+        ? await settleWorktreeAsync({ failed: false, aborted: false })
+        : cleanupWorkBranch();
       if (gitInfo.gitBranch) {
         agent.result = {
           ...(agent.result ?? {}),
@@ -3397,6 +3614,7 @@ export async function spawnBackgroundSession(
           stopReason: terminalStopReason ?? 'stop',
           gitBranch: gitInfo.gitBranch,
           gitDiff: gitInfo.gitDiff,
+          ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
         } as SubagentResult;
       }
       // Issue #31: capture the final output while the session is still live,
@@ -3425,14 +3643,11 @@ export async function spawnBackgroundSession(
     }
   };
 
-  const onSettleFault = (reason: unknown): void => {
+  const onSettleFault = async (reason: unknown): Promise<void> => {
     markSettleEntry('fault');                           // FIRST statement
     if (deadlineHandle) clearTimeout(deadlineHandle);   // deadline clear, second
     try {
       const err = normalizeThrown(reason);              // D5: TOTAL, never throws
-      // W4: capture partial work + discard the work branch on failure — a failed
-      // background agent may still have produced reviewable changes.
-      const gitInfo = cleanupWorkBranch();
       // Session failed — genuine preflight/rejection errors only (auth failure,
       // model resolution, invalid task). Abort never rejects (probe contract).
       if (agent.status === 'stopped') {
@@ -3440,6 +3655,9 @@ export async function spawnBackgroundSession(
         // Issue #376 (D8): identical to the .then aborted branch — the work-branch
         // capture above is reused (cleanupWorkBranch is once-per-run) and there is
         // no last assistant message here to narrow the reason from.
+        const gitInfo = worktreeHandle
+          ? await settleWorktreeAsync({ aborted: true })
+          : cleanupWorkBranch();
         finalizeAbortedRun(gitInfo, 'aborted');
         // Issue #31: the stopped path is terminal too — its transcript note.
         transcript.completeTranscript(id, 'stopped');
@@ -3452,6 +3670,19 @@ export async function spawnBackgroundSession(
       // result errorMessage, and the subagent:failed event (DRY, PR #63 review).
       const sanitizedError = sanitizeErrorMessage(err.message, effectiveCwd);
       agent.error = sanitizedError;
+      const faultErrorCategory = classifyFailure('failed', sanitizedError);
+      const retainForTransportRetry = isTransportRetryable({
+        status: 'failed',
+        errorCategory: faultErrorCategory,
+        errorMessage: sanitizedError,
+        attempt: run.attempt,
+        originalParams: run.originalParams,
+      });
+      // W4: capture partial work + discard the work branch on failure — a failed
+      // background agent may still have produced reviewable changes.
+      const gitInfo: GitTeardownInfo = worktreeHandle
+        ? await settleWorktreeAsync({ failed: true, retainForTransportRetry })
+        : cleanupWorkBranch();
       // Issue #179: record the failure on the result UNCONDITIONALLY (not only
       // on the git-diff path) so a failed run never persists exitCode 0.
       agent.result = {
@@ -3466,7 +3697,11 @@ export async function spawnBackgroundSession(
         stopReason: 'error',
         errorMessage: sanitizedError,
         ...(gitInfo.gitBranch
-          ? { gitBranch: gitInfo.gitBranch, gitDiff: gitInfo.gitDiff }
+          ? {
+              gitBranch: gitInfo.gitBranch,
+              gitDiff: gitInfo.gitDiff,
+              ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
+            }
           : {}),
       } as SubagentResult;
       // Issue #31: capture the final output while the session is still live,

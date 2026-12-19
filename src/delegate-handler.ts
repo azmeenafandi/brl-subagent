@@ -64,6 +64,7 @@ import {
 	type SubagentToolOptions,
 	type TaskTemplate,
 	type ThinkingLevel,
+	type WorktreePolicy,
 } from "./types";
 import { resolveTemplate, loadBuiltinTemplates, extractParamNames } from "./templates";
 import { pkgPath } from "./paths";
@@ -86,8 +87,10 @@ import {
 	formatValidationWarnings,
 	gateSessionCost,
 	invalidThinkingLevelRejection,
+	invalidWorktreePolicyRejection,
 	modelNotConfiguredRejection,
 	resolveSubagentModelPrecedence,
+	validateWorktreePreflight,
 } from "./prelude";
 import { loadBuiltinPresets, formatPresetRestriction, formatToolRestriction } from "./presets";
 import { resolveTerminalRunEntry, type SessionState } from "./state";
@@ -119,6 +122,15 @@ import { acquireSlot, releaseSlot } from "./concurrency";
 import { finalizeRunRecord, resolveRetryParams } from "./history";
 import { computeSLAMetrics, computeDegradation } from "./metrics";
 import { showApprovalDialog, renderDelegateCall, renderDelegateResult } from "./tui";
+import {
+	formatWorktreeTeardownSummary,
+	prepareWorktreeRun,
+	reanchorOutputFile,
+	retireSupersededWorktree,
+	settleWorktreeRun,
+	settleWorktreeRunSync,
+	type WorktreeHandle,
+} from "./worktree-lifecycle";
 import { appendWorktreeState } from "./worktree-report";
 
 // ---------------------------------------------------------------------------
@@ -940,6 +952,8 @@ interface ForegroundPrepared {
 	thinkingLevel: ThinkingLevel;
 	toolOptions: SubagentToolOptions | undefined;
 	resolvedGitMode: GitMode;
+	resolvedWorktreePolicy: WorktreePolicy | undefined;
+	worktreeRepoRoot: string | undefined;
 	resolvedApprovalMode: ApprovalMode;
 	resolvedPreset: SubagentPreset | undefined;
 	autoRoutedPreset: SubagentPreset | undefined;
@@ -1004,6 +1018,9 @@ function prepareForeground(
 		return { ok: false, result: depthLimitRejection(currentDepth, state.config.maxSubagentDepth) };
 	}
 
+	const policyError = invalidWorktreePolicyRejection(params.worktreePolicy);
+	if (policyError) return { ok: false, result: policyError };
+
 	const {
 		task,
 		label,
@@ -1015,6 +1032,8 @@ function prepareForeground(
 		thinkingLevel,
 		toolOptions,
 		resolvedGitMode,
+		gitModeExplicit,
+		resolvedWorktreePolicy,
 		resolvedApprovalMode,
 		resolvedPreset,
 		autoRoutedPreset,
@@ -1068,13 +1087,26 @@ function prepareForeground(
 		};
 	}
 
+	// Managed worktree preflight (Seam E, before Seam F run registration so
+	// explicit non-git / unborn-HEAD rejections leave zero dangling run rows).
+	let effectiveGitMode: GitMode = resolvedGitMode;
+	let worktreeRepoRoot: string | undefined;
+	if (resolvedGitMode === "worktree") {
+		const wtPreflight = validateWorktreePreflight(resolvedCwd, gitModeExplicit, log);
+		if (!wtPreflight.ok) return { ok: false, result: wtPreflight.error };
+		effectiveGitMode = wtPreflight.effectiveGitMode;
+		if (wtPreflight.effectiveGitMode === "worktree") {
+			worktreeRepoRoot = wtPreflight.repoRoot;
+		}
+	}
+
 	// H1: Pre-task validation — deterministic check that tools/thinking match task
 	// (`force` degrades capability errors to warnings — B2's override).
 	const validation = validatePreTask({
 		task,
 		toolOptions,
 		thinkingLevel,
-		gitMode: resolvedGitMode,
+		gitMode: effectiveGitMode,
 		outputFile: resolvedOutputFile,
 		force: params.force,
 		cwd: resolvedCwd,
@@ -1129,7 +1161,9 @@ function prepareForeground(
 			timeout,
 			thinkingLevel,
 			toolOptions,
-			resolvedGitMode,
+			resolvedGitMode: effectiveGitMode,
+			resolvedWorktreePolicy,
+			worktreeRepoRoot,
 			resolvedApprovalMode,
 			resolvedPreset,
 			autoRoutedPreset,
@@ -1230,7 +1264,10 @@ async function runForeground(
 	// and retryable, while the NEW twin has already been finalized terminal
 	// by the gate (#340) — nothing dangles. `retrySourceRun` is set only on
 	// a `retryRunId` call.
-	if (retrySourceRun) clearInflightRun(retrySourceRun.id);
+	if (retrySourceRun) {
+		clearInflightRun(retrySourceRun.id);
+		retireSupersededWorktree(retrySourceRun.id, undefined, log);
+	}
 
 	// F7 (issue #65): import BEFORE the try — the crash-path catch calls
 	// completeTranscript, and block-scoped consts declared inside the try
@@ -1238,10 +1275,35 @@ async function runForeground(
 	// "completeTranscript is not defined" instead of returning the
 	// sanitized crash result).
 	const { startTranscript, completeTranscript } = await import('./transcript');
+	let worktreeHandle: WorktreeHandle | undefined;
 
 	try {
+		if (resolvedGitMode === "worktree" && prepared.worktreeRepoRoot) {
+			worktreeHandle = prepareWorktreeRun({
+				runId,
+				repoRoot: prepared.worktreeRepoRoot,
+				hostCwd: resolvedCwd,
+				kind: "foreground",
+				worktreePolicy: prepared.resolvedWorktreePolicy,
+				owner: run.owner ?? currentProcessOwner(),
+				log,
+			});
+		}
+
+		const childCwd = worktreeHandle ? worktreeHandle.effectiveCwd : resolvedCwd;
+		const effectivePrepared = worktreeHandle
+			? {
+					...prepared,
+					resolvedOutputFile: reanchorOutputFile(
+						resolvedCwd,
+						prepared.resolvedOutputFile,
+						worktreeHandle.effectiveCwd,
+					),
+				}
+			: prepared;
+
 		// Seam I: assemble the child's input (sync), then announce the start.
-		const input = buildForegroundRunInput(prepared, ctx);
+		const input = buildForegroundRunInput(effectivePrepared, ctx);
 		onUpdate?.({
 			content: [
 				{
@@ -1264,7 +1326,7 @@ async function runForeground(
 		startTranscript(runId, task);
 
 		let result = await runSubagent(
-			resolvedCwd,
+			childCwd,
 			input.subagentPrompt,
 			subagentModel,
 			thinkingLevel,
@@ -1316,7 +1378,7 @@ async function runForeground(
 			});
 
 			result = await runSubagent(
-				resolvedCwd,
+				childCwd,
 				input.subagentPrompt,
 				subagentModel,
 				thinkingLevel,
@@ -1343,6 +1405,50 @@ async function runForeground(
 
 		// Attach label for display
 		result.label = label;
+
+		// Managed worktree teardown — run before decideBranchOutcome so failed/aborted
+		// runs never prompt or auto-merge.
+		if (worktreeHandle) {
+			const runFailed = isSubagentError(result);
+			const runAborted = result.stopReason === "aborted" || result.errorCategory === "aborted";
+			let approvalChoice: "apply" | "discard" | undefined;
+			const wtSettled = await settleWorktreeRun(worktreeHandle, {
+				policy: prepared.resolvedWorktreePolicy ?? "keep-branch",
+				failed: runFailed,
+				aborted: runAborted,
+				commitMessage: `brl-subagent ${runId}: foreground work`,
+				log,
+				...(prepared.resolvedWorktreePolicy === undefined && !runFailed && !runAborted
+					? {
+							resolvePolicy: async ({ gitDiff, hasChanges, workBranch }) => {
+								const decided = decideBranchOutcome({
+									hasUI: ctx.hasUI !== false,
+									approvalMode: resolvedApprovalMode,
+									hasChanges,
+								});
+								if (decided === "prompt") {
+									const choice = await showApprovalDialog(ctx, label, gitDiff, workBranch);
+									approvalChoice = choice === "apply" ? "apply" : "discard";
+									return choice === "apply" ? "auto-merge" : "diff-and-discard";
+								}
+								if (decided === "merge") {
+									approvalChoice = "apply";
+									return "auto-merge";
+								}
+								return "diff-and-discard";
+							},
+						}
+					: {}),
+			});
+			result.gitBranch = wtSettled.gitBranch;
+			result.gitDiff = wtSettled.gitDiff;
+			result.worktreeOutcome = wtSettled.worktreeOutcome;
+			if (approvalChoice === "apply") {
+				result.approved = wtSettled.merged === true;
+			} else if (approvalChoice === "discard") {
+				result.approved = false;
+			}
+		}
 
 		// P3: Capture git diff if we created a work branch
 		if (branch.workBranchName && branch.headState) {
@@ -1500,8 +1606,16 @@ async function runForeground(
 
 		return successResult(result, finalOutput, prepared);
 	} catch (err) {
-		// P3: Clean up git branch on crash
+		// P3: Clean up git branch / worktree on crash
 		branch.cleanup();
+		if (worktreeHandle && !worktreeHandle.settled) {
+			settleWorktreeRunSync(worktreeHandle, {
+				policy: prepared.resolvedWorktreePolicy ?? "keep-branch",
+				failed: true,
+				commitMessage: `brl-subagent ${runId}: foreground crash recovery`,
+				log,
+			});
+		}
 		completeTranscript(runId, 'failed');
 
 		return finalizeCrashedRun(err, run, { state, pi, log, resolvedCwd });
@@ -2047,9 +2161,12 @@ function buildFailureReport(result: SubagentResult, deps: FailureReportDeps): st
 	// exactly when the conductor most needs the mismatch signal.
 	finalMsg += warningsNote;
 	// Issue #474: the failure path reports the tree it may have left
-	// behind. Appended LAST — the cause and its H1 warnings read
-	// first, the residue after. This is the classified-failure exit
-	// (no throw), the second foreground surface beside the crash seam.
+	// behind. For worktree runs, replace the live-cwd probe (which would
+	// inspect either a deleted worktree or an unrelated host tree) with the
+	// worktree teardown summary.
+	if (resolvedGitMode === "worktree" || result.worktreeOutcome) {
+		return `${finalMsg}\n\n${formatWorktreeTeardownSummary(result)}`;
+	}
 	return appendWorktreeState(finalMsg, resolvedCwd);
 }
 
@@ -2071,10 +2188,16 @@ function successResult(
 	const autoRouteNote = autoRoutedPreset
 		? `\n\n[auto-routed to preset '${autoRoutedPreset.name}'${autoRouteKeyword ? ` (matched keyword '${autoRouteKeyword}')` : ""} — ${toolOptions ? formatToolRestriction(toolOptions) : formatPresetRestriction(autoRoutedPreset)}]`
 		: "";
+	const worktreeNote = result.worktreeOutcome
+		? `\n\nWorktree: ${result.worktreeOutcome}${result.gitBranch ? ` (branch: ${result.gitBranch})` : ""}`
+		: "";
 
 	return {
 		content: [
-			{ type: "text" as const, text: (finalOutput || "(no output)") + autoRouteNote + warningsNote },
+			{
+				type: "text" as const,
+				text: (finalOutput || "(no output)") + worktreeNote + autoRouteNote + warningsNote,
+			},
 		],
 		details: result,
 	};
