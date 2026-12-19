@@ -52,6 +52,7 @@ import {
 	MAX_PARALLEL_TASKS,
 	declaredThinkingLevel,
 	getFinalOutput,
+	isAbortedRun,
 	isSubagentError,
 	type DelegateTaskDetails,
 	type DelegateTaskParams,
@@ -1410,7 +1411,7 @@ async function runForeground(
 		// runs never prompt or auto-merge.
 		if (worktreeHandle) {
 			const runFailed = isSubagentError(result);
-			const runAborted = result.stopReason === "aborted" || result.errorCategory === "aborted";
+			const runAborted = isAbortedRun(result);
 			let approvalChoice: "apply" | "discard" | undefined;
 			const wtSettled = await settleWorktreeRun(worktreeHandle, {
 				policy: prepared.resolvedWorktreePolicy ?? "keep-branch",
