@@ -520,6 +520,27 @@ export function resolveDispatchPreset(
 	};
 }
 
+/**
+ * Resolve effective `gitMode` from explicit per-call param, legacy preset-name
+ * fallback, and session config default.
+ *
+ * QUIRK (pre-existing, preserved from the original closure): gitMode merges
+ * from preset?.NAME, not a preset gitMode field (SubagentPreset has none).
+ * A preset literally named "branch"/"none" would silently set gitMode.
+ * Deliberately NOT changed here — altering it is a behavior change beyond
+ * issue #59's scope. Confined strictly to "branch" | "none" so a preset
+ * named "worktree" never silently enables worktree mode.
+ */
+export function resolveGitMode(
+	rawGitMode: unknown,
+	presetName: string | undefined,
+	configGitMode: GitMode,
+): GitMode {
+	if (isGitMode(rawGitMode)) return rawGitMode;
+	if (presetName === "branch" || presetName === "none") return presetName;
+	return configGitMode;
+}
+
 export function resolveSubagentParams(
 	params: ResolveInputParams,
 	state: SessionState,
@@ -574,18 +595,8 @@ export function resolveSubagentParams(
 	const mergedExcludeTools = params.excludeTools ?? preset?.excludeTools;
 	const mergedNoBuiltinTools = params.noBuiltinTools ?? preset?.noBuiltinTools;
 
-	// QUIRK (pre-existing, preserved from the original closure): gitMode merges
-	// from preset?.NAME, not a preset gitMode field (SubagentPreset has none).
-	// A preset literally named "branch"/"none" would silently set gitMode.
-	// Deliberately NOT changed here — altering it is a behavior change beyond
-	// issue #59's scope. Confined strictly to "branch" | "none" so a preset
-	// named "worktree" never silently enables worktree mode.
-	const explicitGitMode = isGitMode(params.gitMode) ? params.gitMode : undefined;
-	const legacyPresetGitMode =
-		preset?.name === "branch" || preset?.name === "none" ? preset.name : undefined;
-	const resolvedGitMode: GitMode =
-		explicitGitMode ?? legacyPresetGitMode ?? state.config.gitMode;
-	const gitModeExplicit = explicitGitMode !== undefined;
+	const resolvedGitMode = resolveGitMode(params.gitMode, preset?.name, state.config.gitMode);
+	const gitModeExplicit = isGitMode(params.gitMode);
 	const resolvedWorktreePolicy: WorktreePolicy | undefined = isWorktreePolicy(params.worktreePolicy)
 		? params.worktreePolicy
 		: undefined;

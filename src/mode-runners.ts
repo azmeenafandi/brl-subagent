@@ -33,7 +33,7 @@ import { acquireSlot, releaseSlot, repaintStatus } from "./concurrency";
 import { Intercom } from "./messaging";
 import { runModePrologue } from "./mode-prologue";
 import { modelIsAvailable, parseModelString } from "./model-availability";
-import { shouldDropUnitTimeout, THINKING_UNIT_TIMEOUT_DROP_NOTICE, type UnitShape } from "./params";
+import { resolveGitMode, shouldDropUnitTimeout, THINKING_UNIT_TIMEOUT_DROP_NOTICE, type UnitShape } from "./params";
 import { formatValidationWarnings, rejection, rejectWorktreeInUnsupportedMode, resolveModeModel, validateUnitPrePass } from "./prelude";
 import { buildSubagentPrompt, describePromptMode } from "./prompt";
 import { runSubagent } from "./runner";
@@ -46,14 +46,12 @@ import {
 	PREVIOUS_OUTPUT_PLACEHOLDER,
 	GRAPH_OUTPUT_PLACEHOLDER_RE,
 	getFinalOutput,
-	isGitMode,
 	isSubagentError,
 	countSubagentOutcomes,
 	classifyError,
 	type ChainDetails,
 	type DelegateTaskDetails,
 	type DelegateTaskParams,
-	type GitMode,
 	type GraphDetails,
 	type GraphTask,
 	type GraphWave,
@@ -341,12 +339,6 @@ function rejectedUnitResult(
 	// P1: runChainMode
 	// -------------------------------------------------------------------
 
-	function resolveModeGitMode(params: DelegateTaskParams): GitMode {
-		if (isGitMode(params.gitMode)) return params.gitMode;
-		if (params.preset === "branch" || params.preset === "none") return params.preset;
-		return state.config.gitMode;
-	}
-
 	async function runChainMode(
 		params: DelegateTaskParams,
 		signal: AbortSignal | undefined,
@@ -354,7 +346,10 @@ function rejectedUnitResult(
 		ctx: ExtensionContext,
 		guard: BatchGuardContext,
 	): Promise<ToolResult<SubagentResult | ChainDetails | undefined>> {
-		const worktreeUnsupported = rejectWorktreeInUnsupportedMode("chain", resolveModeGitMode(params));
+		const worktreeUnsupported = rejectWorktreeInUnsupportedMode(
+			"chain",
+			resolveGitMode(params.gitMode, params.preset, state.config.gitMode),
+		);
 		if (worktreeUnsupported) return worktreeUnsupported;
 
 		const chainSteps: SubTaskParams[] = params.chain!;
@@ -761,7 +756,10 @@ function rejectedUnitResult(
 		ctx: ExtensionContext,
 		guard: BatchGuardContext,
 	): Promise<ToolResult<SubagentResult | ParallelDetails | undefined>> {
-		const worktreeUnsupported = rejectWorktreeInUnsupportedMode("parallel", resolveModeGitMode(params));
+		const worktreeUnsupported = rejectWorktreeInUnsupportedMode(
+			"parallel",
+			resolveGitMode(params.gitMode, params.preset, state.config.gitMode),
+		);
 		if (worktreeUnsupported) return worktreeUnsupported;
 
 		const taskList: SubTaskParams[] = params.tasks!;
@@ -1140,7 +1138,10 @@ function rejectedUnitResult(
 		ctx: ExtensionContext,
 		guard: BatchGuardContext,
 	): Promise<ToolResult<SubagentResult | GraphDetails | undefined>> {
-		const worktreeUnsupported = rejectWorktreeInUnsupportedMode("graph", resolveModeGitMode(params));
+		const worktreeUnsupported = rejectWorktreeInUnsupportedMode(
+			"graph",
+			resolveGitMode(params.gitMode, params.preset, state.config.gitMode),
+		);
 		if (worktreeUnsupported) return worktreeUnsupported;
 
 		const graphTasks: GraphTask[] = params.graph!;
