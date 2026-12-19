@@ -108,4 +108,53 @@ describe("worktree-provision (#684)", () => {
 		expect(fs.lstatSync(path.join(worktreeDir, "shared")).isSymbolicLink()).toBe(false);
 		expect(fs.readFileSync(path.join(worktreeDir, "shared", "tracked.txt"), "utf8")).toBe("tracked");
 	});
+
+	it("blocks intermediate symlink escapes on both provision and unlink", () => {
+		// Host has packages/esc/node_modules and packages/web/node_modules.
+		fs.mkdirSync(path.join(repoRoot, "packages", "esc", "node_modules"), { recursive: true });
+		fs.mkdirSync(path.join(worktreeDir, "packages"), { recursive: true });
+		// Tracked symlink inside worktree points outside: provision MUST reject it.
+		fs.symlinkSync(outsideDir, path.join(worktreeDir, "packages", "esc"));
+
+		const prov = provisionWorktreeShares(repoRoot, worktreeDir, ["packages/esc/node_modules"]);
+		expect(prov.sharedLinks).toEqual([]);
+		expect(prov.warnings.some((w) => /symlink/i.test(w))).toBe(true);
+		expect(fs.existsSync(path.join(outsideDir, "node_modules"))).toBe(false);
+
+		// Subagent replaces packages/web with a symlink to outsideDir holding a symlink `node_modules`.
+		const outsideTarget = path.join(outsideDir, "target-dir");
+		fs.mkdirSync(outsideTarget, { recursive: true });
+		const outsideLink = path.join(outsideDir, "node_modules");
+		fs.symlinkSync(outsideTarget, outsideLink);
+		fs.symlinkSync(outsideDir, path.join(worktreeDir, "packages", "web"));
+
+		unlinkWorktreeShares(worktreeDir, ["packages/web/node_modules"]);
+		// Outside symlink MUST remain untouched!
+		expect(fs.lstatSync(outsideLink).isSymbolicLink()).toBe(true);
+	});
+
+	it("allows legitimate dot-prefixed names like ..cache inside repoRoot", () => {
+		fs.mkdirSync(path.join(repoRoot, "..cache"), { recursive: true });
+		fs.writeFileSync(path.join(repoRoot, "..cache", "data.bin"), "ok");
+
+		const res = provisionWorktreeShares(repoRoot, worktreeDir, ["..cache"]);
+		expect(res.warnings).toEqual([]);
+		expect(res.sharedLinks).toEqual(["..cache"]);
+		expect(fs.readFileSync(path.join(worktreeDir, "..cache", "data.bin"), "utf8")).toBe("ok");
+	});
+
+	it("propagates non-ENOENT unlink errors instead of silently swallowing them", () => {
+		if (process.getuid?.() === 0) return; // root bypasses POSIX directory write-bit checks
+		fs.mkdirSync(path.join(repoRoot, "sub", "deps"), { recursive: true });
+		const res = provisionWorktreeShares(repoRoot, worktreeDir, ["sub/deps"]);
+		expect(res.sharedLinks).toEqual(["sub/deps"]);
+
+		const subDir = path.join(worktreeDir, "sub");
+		fs.chmodSync(subDir, 0o500);
+		try {
+			expect(() => unlinkWorktreeShares(worktreeDir, ["sub/deps"])).toThrow();
+		} finally {
+			fs.chmodSync(subDir, 0o700);
+		}
+	});
 });

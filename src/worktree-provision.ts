@@ -8,14 +8,18 @@
  *   - rejects overlapping/nested entries (e.g. `a` and `a/b`) deterministically
  *     regardless of order;
  *   - verifies every host source exists and its `realpath` stays strictly
- *     contained inside `realpath(repoRoot)` (blocking escaping symlinks);
+ *     contained inside `realpath(repoRoot)` (blocking escaping symlinks while
+ *     permitting legitimate names like `..cache`);
+ *   - walks every existing parent segment inside `realpath(worktreePath)` with
+ *     `lstatSync` on BOTH provision and unlink, rejecting any symlink ancestor
+ *     and verifying canonical containment inside `realpath(worktreePath)`;
  *   - inspects `lstatSync(destPath)` before creating a symlink so tracked or
  *     pre-existing targets in the worktree are NEVER clobbered and NEVER added
  *     to `sharedLinks`;
  *   - `unlinkWorktreeShares` removes only symlinks recorded in `sharedLinks`
- *     before `commitAll` / `captureWorkingDiff`, preventing `120000` symlink
- *     entries from ever being committed (even when `.gitignore` uses a trailing
- *     slash like `node_modules/`).
+ *     before `commitAll` / `captureWorkingDiff`, ignoring only `ENOENT`/`ENOTDIR`
+ *     and propagating permission/IO errors so callers fail closed rather than
+ *     committing `120000` symlink entries.
  */
 
 import { lstatSync, mkdirSync, realpathSync, statSync, symlinkSync, unlinkSync } from "node:fs";
@@ -40,6 +44,26 @@ function errorCode(err: unknown): string {
 		: "";
 }
 
+function isMissingOrNotDir(err: unknown): boolean {
+	const code = errorCode(err);
+	return code === "ENOENT" || code === "ENOTDIR";
+}
+
+function isInsideRel(rel: string, allowEqual: boolean): boolean {
+	if (rel === "") return allowEqual;
+	return rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel);
+}
+
+/** True when `candidate` is strictly inside `root` (handles sibling names like `..cache`). */
+function isStrictlyInside(root: string, candidate: string): boolean {
+	return isInsideRel(relative(root, candidate), false);
+}
+
+/** True when `candidate` equals `root` or is inside `root`. */
+function isInsideOrEqual(root: string, candidate: string): boolean {
+	return isInsideRel(relative(root, candidate), true);
+}
+
 /** Validate and normalize one repo-relative share path into POSIX segments. */
 function normalizeShareEntry(
 	raw: string,
@@ -61,6 +85,58 @@ function normalizeShareEntry(
 	return { ok: true, entry: { normalized: segments.join("/"), segments } };
 }
 
+type AncestorCheck =
+	| { kind: "ok"; destPath: string; allParentsExist: boolean }
+	| { kind: "escaped"; reason: string }
+	| { kind: "not-dir"; reason: string }
+	| { kind: "io-error"; error: unknown };
+
+/**
+ * Walk every existing parent segment of `segments` inside `realWorktree` with
+ * `lstatSync`, rejecting any symlink ancestor and verifying canonical
+ * containment inside `realWorktree`. Shared by provision and unlink.
+ */
+function inspectWorktreeAncestors(realWorktree: string, segments: readonly string[]): AncestorCheck {
+	const parentSegments = segments.slice(0, -1);
+	let current = realWorktree;
+	let deepestExisting = realWorktree;
+	let allParentsExist = true;
+
+	for (const seg of parentSegments) {
+		current = join(current, seg);
+		try {
+			const st = lstatSync(current);
+			if (st.isSymbolicLink()) {
+				return { kind: "escaped", reason: `parent "${seg}" inside worktree is a symlink` };
+			}
+			if (!st.isDirectory()) {
+				return { kind: "not-dir", reason: `parent "${seg}" inside worktree is not a directory` };
+			}
+			deepestExisting = current;
+		} catch (err) {
+			if (errorCode(err) === "ENOENT") {
+				allParentsExist = false;
+				break;
+			}
+			if (errorCode(err) === "ENOTDIR") {
+				return { kind: "not-dir", reason: `parent "${seg}" inside worktree is not a directory` };
+			}
+			return { kind: "io-error", error: err };
+		}
+	}
+
+	try {
+		const resolvedParent = realpathSync(deepestExisting);
+		if (!isInsideOrEqual(realWorktree, resolvedParent)) {
+			return { kind: "escaped", reason: "parent resolves outside worktree" };
+		}
+	} catch (err) {
+		return { kind: "io-error", error: err };
+	}
+
+	return { kind: "ok", destPath: join(realWorktree, ...segments), allParentsExist };
+}
+
 /**
  * Provision opt-in `worktreeShare` entries from `repoRoot` into `worktreePath`
  * via symlinks. Best-effort per entry: invalid, overlapping, missing, escaping,
@@ -80,6 +156,14 @@ export function provisionWorktreeShares(
 		realRepoRoot = realpathSync(repoRoot);
 	} catch (err) {
 		warnings.push(`worktreeShare: cannot resolve repo root (${err instanceof Error ? err.message : String(err)})`);
+		return { sharedLinks, warnings };
+	}
+
+	let realWorktree: string;
+	try {
+		realWorktree = realpathSync(worktreePath);
+	} catch (err) {
+		warnings.push(`worktreeShare: cannot resolve worktree path (${err instanceof Error ? err.message : String(err)})`);
 		return { sharedLinks, warnings };
 	}
 
@@ -111,7 +195,7 @@ export function provisionWorktreeShares(
 		}
 	}
 
-	// Pass 3: verify host containment, non-collision in worktree, and symlink.
+	// Pass 3: verify host containment, worktree ancestor safety, non-collision, and symlink.
 	for (const entry of valid) {
 		if (overlapping.has(entry.normalized)) continue;
 		const hostSrc = join(realRepoRoot, ...entry.segments);
@@ -132,13 +216,22 @@ export function provisionWorktreeShares(
 			continue;
 		}
 
-		const relFromRoot = relative(realRepoRoot, realSrc);
-		if (relFromRoot === "" || relFromRoot.startsWith("..") || isAbsolute(relFromRoot)) {
+		if (!isStrictlyInside(realRepoRoot, realSrc)) {
 			warnings.push(`worktreeShare: rejected "${entry.normalized}" (resolves outside repository root)`);
 			continue;
 		}
 
-		const destPath = join(worktreePath, ...entry.segments);
+		const ancestors = inspectWorktreeAncestors(realWorktree, entry.segments);
+		if (ancestors.kind !== "ok") {
+			const detail =
+				ancestors.kind === "io-error"
+					? errorCode(ancestors.error) || (ancestors.error instanceof Error ? ancestors.error.message : String(ancestors.error))
+					: ancestors.reason;
+			warnings.push(`worktreeShare: rejected "${entry.normalized}" (${detail})`);
+			continue;
+		}
+
+		const { destPath } = ancestors;
 		let destExists = false;
 		try {
 			lstatSync(destPath);
@@ -157,7 +250,12 @@ export function provisionWorktreeShares(
 		}
 
 		try {
-			mkdirSync(dirname(destPath), { recursive: true });
+			const parentDir = dirname(destPath);
+			mkdirSync(parentDir, { recursive: true });
+			if (!isInsideOrEqual(realWorktree, realpathSync(parentDir))) {
+				warnings.push(`worktreeShare: rejected "${entry.normalized}" (parent resolves outside worktree)`);
+				continue;
+			}
 			const isDir = statSync(realSrc).isDirectory();
 			const linkType = process.platform === "win32" && isDir ? "junction" : isDir ? "dir" : "file";
 			symlinkSync(realSrc, destPath, linkType);
@@ -174,20 +272,47 @@ export function provisionWorktreeShares(
 
 /**
  * Unlink only symlinks recorded in `sharedLinks` inside `worktreePath`.
- * Re-validates each entry as a safe relative path and checks `lstatSync(p).isSymbolicLink()`
- * before unlinking so real files/directories or paths outside `worktreePath` are never touched.
+ * Re-validates each entry as a safe relative path, walks parent segments inside
+ * `realpath(worktreePath)` to refuse traversing any symlink ancestor, and checks
+ * `lstatSync(target).isSymbolicLink()` before unlinking.
+ *
+ * Ignores only `ENOENT`/`ENOTDIR` (already gone); propagates unexpected permission
+ * or IO errors so callers fail closed rather than committing `120000` symlinks.
  */
 export function unlinkWorktreeShares(worktreePath: string, sharedLinks: readonly string[]): void {
+	if (sharedLinks.length === 0) return;
+
+	let realWorktree: string;
+	try {
+		realWorktree = realpathSync(worktreePath);
+	} catch (err) {
+		if (isMissingOrNotDir(err)) return;
+		throw err;
+	}
+
 	for (const entry of sharedLinks) {
 		const parsed = normalizeShareEntry(entry);
 		if (!parsed.ok) continue;
-		const target = join(worktreePath, ...parsed.entry.segments);
+
+		const ancestors = inspectWorktreeAncestors(realWorktree, parsed.entry.segments);
+		if (ancestors.kind === "io-error") throw ancestors.error;
+		if (ancestors.kind !== "ok" || !ancestors.allParentsExist) continue;
+
+		const { destPath } = ancestors;
+		let isLink = false;
 		try {
-			if (lstatSync(target).isSymbolicLink()) {
-				unlinkSync(target);
-			}
-		} catch {
-			// Already gone or inaccessible — best-effort cleanup.
+			isLink = lstatSync(destPath).isSymbolicLink();
+		} catch (err) {
+			if (isMissingOrNotDir(err)) continue;
+			throw err;
+		}
+		if (!isLink) continue;
+
+		try {
+			unlinkSync(destPath);
+		} catch (err) {
+			if (isMissingOrNotDir(err)) continue;
+			throw err;
 		}
 	}
 }
