@@ -24,6 +24,7 @@ dates, and historical framing. The binding rules (with their numbers) live in
 - [Rule 19 — Coverage assertion](#rule-19)
 - [Rule 20 — Target assertion](#rule-20)
 - [Rule 21 — Claims cite their evidence](#rule-21)
+- [Rule 24 — A dispatched agent's probes must be isolated from the host](#rule-24)
 
 ## Rule 2
 
@@ -357,9 +358,9 @@ dates, and historical framing. The binding rules (with their numbers) live in
     - **State** ("nothing is in flight", "the tree is clean") → the command that showed it.
     The #204 class applied to prose: a partial or absent observation presented as complete.
 
-## Rule 23
+## Rule 24
 
-23. **A dispatched agent's probes must be isolated from the host (Rule 23 — the probe-isolation class).**
+24. **A dispatched agent's probes must be isolated from the host (Rule 24 — the probe-isolation class).**
     A scratch directory is not isolation; the *environment* is what leaks. Provenance: 2026-11-07, the #449
     plan critique inherited this harness's environment and ran a real agentic `pi` CLI against OpenRouter's
     `anthropic/claude-fable-5` — four turns, **$0.0698915** — and its shell also ran `env | grep PI_`,

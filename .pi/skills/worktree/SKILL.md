@@ -475,6 +475,19 @@ never re-type their logic by hand. Full design:
     The interview that produces the brief is `.pi/skills/grill/SKILL.md` — the frontier, one round at
     a time, and the confirmation that ends it.
 
+24. **A dispatched agent's probes must be isolated from the host (Rule 24 — the probe-isolation class).**
+    A scratch directory is not isolation; the *environment* is what leaks.
+    - **Any command that can reach a provider** runs with `env -i`, an explicit `PATH`, a scratch
+      `HOME` **and** scratch `PI_CODING_AGENT_DIR`, fake credentials, and a provider base URL that is
+      loopback-only. `env -i` + `PI_OFFLINE=1` alone is **not** enough: the SDK derives agent/auth
+      paths from `HOME`, and `PI_OFFLINE` only disables *startup* network operations.
+    - **Do not run an agentic CLI to answer a source question.** Read the code; if a probe is
+      unavoidable, it is a stub against a controlled session or a loopback fake provider — never a
+      live model turn.
+    - When a probe could reach a provider, name the scratch env in the dispatch text (`env -i`, the
+      two scratch paths, the loopback URL) and require the agent to prove it — a probe whose isolation
+      is asserted but not shown is a finding, not a formality.
+
 ## Conductor decision rules
 
 Where a check is a **chokepoint** (the verdict parser, the merge guard, the pins) it holds; where
