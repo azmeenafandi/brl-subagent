@@ -1160,7 +1160,7 @@ describe("transport auto-retry — managed worktree reuse & cleanup (#684)", () 
 			expect(readWorktreeState(runId).state).toBe("absent");
 			expect(gitRun(repo, ["branch", "--list", handle.workBranch])).toContain(handle.workBranch);
 			expect(gitRun(repo, ["show", `${handle.workBranch}:partial.txt`])).toBe("attempt 1 partial");
-			// Minor 2: wake reports retired outcome instead of stale "retained-for-retry".
+			// Wake text, structured details, and agent record all report retired outcome (not stale "retained-for-retry").
 			const completions = messagesOfType("subagent-completion");
 			expect(completions).toHaveLength(1);
 			const wakeText = String(completions[0].message.content);
@@ -1168,6 +1168,12 @@ describe("transport auto-retry — managed worktree reuse & cleanup (#684)", () 
 			expect(wakeText).toContain("kept-branch (retry failed)");
 			expect(wakeText).toContain(handle.workBranch);
 			expect(wakeText).not.toContain("retained-for-retry");
+			const details = completions[0].message.details as { gitBranch?: string; worktreeOutcome?: string };
+			expect(details.gitBranch).toBe(handle.workBranch);
+			expect(details.worktreeOutcome).toBe("kept-branch (retry failed)");
+			const updatedAgent = h.getAgent(runId) as { result?: { gitBranch?: string; worktreeOutcome?: string } } | undefined;
+			expect(updatedAgent?.result?.gitBranch).toBe(handle.workBranch);
+			expect(updatedAgent?.result?.worktreeOutcome).toBe("kept-branch (retry failed)");
 		} finally {
 			if (wtPath) fs.rmSync(wtPath, { recursive: true, force: true });
 			fs.rmSync(repo, { recursive: true, force: true });

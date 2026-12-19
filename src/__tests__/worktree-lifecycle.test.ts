@@ -740,8 +740,8 @@ describe("prelude, params, state restore & retry snapshot for gitMode: 'worktree
 		});
 	});
 
-	it("rejects worktree mode in chain/graph/parallel/background-fan-out and validates worktreePolicy", () => {
-		for (const mode of ["chain", "graph", "parallel", "background-fan-out"] as const) {
+	it("rejects worktree mode in chain/graph and validates worktreePolicy", () => {
+		for (const mode of ["chain", "graph"] as const) {
 			expect(rejectWorktreeInUnsupportedMode(mode, "worktree")?.isError).toBe(true);
 			expect(rejectWorktreeInUnsupportedMode(mode, "none")).toBeUndefined();
 		}

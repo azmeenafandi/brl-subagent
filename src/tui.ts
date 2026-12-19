@@ -2423,6 +2423,18 @@ function buildScopeLabel(
 	return "";
 }
 
+/** Format optional worktree branch/outcome metadata; empty when absent. */
+function formatWorktreeMeta(
+	info: { gitBranch?: string; worktreeOutcome?: string },
+	theme: Theme,
+): string {
+	if (!info.worktreeOutcome) return "";
+	const label = info.gitBranch
+		? `branch ${info.gitBranch} (${info.worktreeOutcome})`
+		: `worktree: ${info.worktreeOutcome}`;
+	return theme.fg("dim", label);
+}
+
 function renderExpandedResult(
 	details: SubagentResult,
 	isError: boolean,
@@ -2456,6 +2468,10 @@ function renderExpandedResult(
 	}
 	// P5: Expanded diff section
 	addExpandedDiffSection(container, details.gitDiff, theme);
+	const wtMeta = formatWorktreeMeta(details, theme);
+	if (wtMeta) {
+		container.addChild(new Text(wtMeta, 0, 0));
+	}
 	const usageStr = formatUsageStats(details.usage, details.model);
 	if (usageStr) {
 		container.addChild(new Spacer(1));
@@ -2490,6 +2506,8 @@ function renderCollapsedText(
 	// P5: Collapsed diff file summary
 	const diffSummary = renderCollapsedDiffSummary(details.gitDiff, theme);
 	if (diffSummary) text += `\n${diffSummary}`;
+	const wtMeta = formatWorktreeMeta(details, theme);
+	if (wtMeta) text += `\n${wtMeta}`;
 	const usageStr = formatUsageStats(details.usage, details.model);
 	if (usageStr) text += `\n${theme.fg("dim", usageStr)}`;
 	return text;
@@ -2521,6 +2539,8 @@ function renderCollapsedSubTask(
 	}
 	const diffSummary = renderCollapsedDiffSummary(r.gitDiff, theme);
 	if (diffSummary) text += `\n   ${diffSummary}`;
+	const wtMeta = formatWorktreeMeta(r, theme);
+	if (wtMeta) text += `\n   ${wtMeta}`;
 	return text;
 }
 
@@ -2612,6 +2632,10 @@ function addExpandedSubTask(
 
 	// P5: Expanded diff section per step/task
 	addExpandedDiffSection(container, r.gitDiff, theme);
+	const wtMeta = formatWorktreeMeta(r, theme);
+	if (wtMeta) {
+		container.addChild(new Text(wtMeta, 0, 0));
+	}
 
 	const usageStr = formatUsageStats(r.usage, r.model);
 	if (usageStr) {

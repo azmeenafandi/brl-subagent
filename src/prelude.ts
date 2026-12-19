@@ -161,7 +161,7 @@ export function invalidThinkingLevelRejection(
 // ── Gate 0b: worktree mode & policy guards ──────────────────────────────
 
 /** Modes that reject `gitMode: "worktree"`. */
-export type UnsupportedWorktreeMode = "chain" | "graph" | "parallel" | "background-fan-out";
+export type UnsupportedWorktreeMode = "chain" | "graph";
 
 /** Reject `gitMode: "worktree"` in modes that do not support it. */
 export function rejectWorktreeInUnsupportedMode(
@@ -169,16 +169,9 @@ export function rejectWorktreeInUnsupportedMode(
 	gitMode: GitMode,
 ): ToolResult<undefined> | undefined {
 	if (gitMode !== "worktree") return undefined;
-	if (mode === "chain" || mode === "graph") {
-		return rejection(
-			`gitMode 'worktree' is not supported with ${mode} mode. ` +
-				`Use gitMode 'none' or 'branch', or dispatch independent tasks in single mode.`,
-		);
-	}
-	const label = mode === "background-fan-out" ? "background fan-out" : "parallel";
 	return rejection(
-		`gitMode 'worktree' is not yet supported with ${label} mode. ` +
-			`Use single-task mode or gitMode 'none'.`,
+		`gitMode 'worktree' is not supported with ${mode} mode. ` +
+			`Use gitMode 'none' or 'branch', or dispatch independent tasks in single or tasks mode.`,
 	);
 }
 
@@ -221,19 +214,22 @@ export function validateWorktreePreflight(
 	gitModeExplicit: boolean,
 	log: Logger,
 	deps: WorktreePreflightDeps = { getRepoRoot, getHeadBranch },
+	prefix?: string,
 ): WorktreePreflightOutcome {
+	const lead = prefix ? `${prefix}: ` : "";
 	const repoRoot = deps.getRepoRoot(cwd);
 	if (!repoRoot) {
 		if (gitModeExplicit) {
 			return {
 				ok: false,
 				error: rejection(
-					"gitMode 'worktree' requires a git repository, but the working directory is not inside a git repository.",
+					`${lead}gitMode 'worktree' requires a git repository, but the working directory is not inside a git repository.`,
 				),
 			};
 		}
 		log.warn("gitMode 'worktree' configured globally, but cwd is not a git repository — falling back to 'none'", {
 			cwd,
+			...(prefix ? { unit: prefix } : {}),
 		});
 		return { ok: true, effectiveGitMode: "none" };
 	}
@@ -244,19 +240,62 @@ export function validateWorktreePreflight(
 			return {
 				ok: false,
 				error: rejection(
-					"gitMode 'worktree' cannot start on an unborn HEAD (repository has no commits yet). " +
-						"Create an initial commit first or use gitMode 'none'.",
+					`${lead}gitMode 'worktree' cannot start on an unborn HEAD (repository has no commits yet). ` +
+						`Create an initial commit first or use gitMode 'none'.`,
 				),
 			};
 		}
 		log.warn("gitMode 'worktree' configured globally, but repository has an unborn HEAD — falling back to 'none'", {
 			cwd,
 			repoRoot,
+			...(prefix ? { unit: prefix } : {}),
 		});
 		return { ok: true, effectiveGitMode: "none" };
 	}
 
 	return { ok: true, effectiveGitMode: "worktree", repoRoot };
+}
+
+export type UnitWorktreePreflightOutcome =
+	| { ok: true; effectiveGitMode: GitMode; repoRoot: string | undefined }
+	| { ok: false; error: ToolResult<undefined> };
+
+/**
+ * Per-unit worktree preflight shared by `runBackgroundFanOut` and
+ * `runParallelMode` (via `validateUnitPrePass`): validates a unit's declared
+ * `worktreePolicy`, then runs `validateWorktreePreflight` when the dispatch's
+ * resolved `gitMode` is `"worktree"`. Runs BEFORE H1 validation so a
+ * global-default non-git fallback passes effective `gitMode: "none"` to H1.
+ */
+export function resolveUnitWorktreePreflight(input: {
+	declaredWorktreePolicy: unknown;
+	gitMode: GitMode;
+	gitModeExplicit: boolean;
+	cwd: string;
+	log: Logger;
+	prefix: string;
+	deps?: WorktreePreflightDeps;
+}): UnitWorktreePreflightOutcome {
+	const policyError = invalidWorktreePolicyRejection(input.declaredWorktreePolicy, input.prefix);
+	if (policyError) return { ok: false, error: policyError };
+
+	if (input.gitMode !== "worktree") {
+		return { ok: true, effectiveGitMode: input.gitMode, repoRoot: undefined };
+	}
+
+	const preflight = validateWorktreePreflight(
+		input.cwd,
+		input.gitModeExplicit,
+		input.log,
+		input.deps,
+		input.prefix,
+	);
+	if (!preflight.ok) return { ok: false, error: preflight.error };
+	return {
+		ok: true,
+		effectiveGitMode: preflight.effectiveGitMode,
+		repoRoot: preflight.effectiveGitMode === "worktree" ? preflight.repoRoot : undefined,
+	};
 }
 
 // ── Gate 1: session cost ────────────────────────────────────────────────
@@ -435,12 +474,14 @@ export interface UnitPrePassSource {
 }
 
 /** One validated unit: the handler's unit and merged source, plus the
- * resolved cwd/outputFile that unit must spawn in. */
+ * resolved cwd/outputFile and effective gitMode/repoRoot that unit must spawn in. */
 export interface ValidatedUnit<U, M extends UnitPrePassSource> {
 	unit: U;
 	merged: M;
 	cwd: string;
 	outputFile: string | undefined;
+	gitMode: GitMode;
+	worktreeRepoRoot: string | undefined;
 }
 
 export interface UnitPrePassInput<U, M extends UnitPrePassSource> {
@@ -469,6 +510,8 @@ export interface UnitPrePassInput<U, M extends UnitPrePassSource> {
 	label: string;
 	/** Mode-level resolved git mode applied to every unit's H1. */
 	gitMode: GitMode;
+	/** Whether `params.gitMode` was explicitly set by the caller (for worktree preflight). */
+	gitModeExplicit?: boolean;
 	ctx: ExtensionContext;
 	log: Logger;
 	/** Per-unit force flag (IN10): mode entry never carries it. */
@@ -482,6 +525,8 @@ export interface UnitPrePassInput<U, M extends UnitPrePassSource> {
 	 * the global level", which `merge` applies.
 	 */
 	declaredThinkingLevel: (unit: U) => unknown;
+	/** Optional per-unit declared `worktreePolicy` reader (validated prior to H1). */
+	declaredWorktreePolicy?: (unit: U) => unknown;
 }
 
 export type UnitPrePassOutcome<U, M extends UnitPrePassSource> =
@@ -490,8 +535,8 @@ export type UnitPrePassOutcome<U, M extends UnitPrePassSource> =
 
 /**
  * The per-unit pre-pass shared by chain, parallel and graph: for EVERY unit,
- * declared-level guard → merge → validate cwd/outputFile → H1 → collect
- * `${prefix}: ${warning}`.
+ * declared-level guard → merge → validate cwd/outputFile → worktree preflight →
+ * H1 → collect `${prefix}: ${warning}`.
  *
  * This is a helper each handler CALLS at its own position; it is deliberately
  * not a hook the mode prologue invokes — the three modes run it at different
@@ -504,7 +549,19 @@ export type UnitPrePassOutcome<U, M extends UnitPrePassSource> =
 export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 	input: UnitPrePassInput<U, M>,
 ): UnitPrePassOutcome<U, M> {
-	const { units, merge, describe, label, gitMode, ctx, log, force, declaredThinkingLevel } = input;
+	const {
+		units,
+		merge,
+		describe,
+		label,
+		gitMode,
+		gitModeExplicit,
+		ctx,
+		log,
+		force,
+		declaredThinkingLevel,
+		declaredWorktreePolicy,
+	} = input;
 	const validated: Array<ValidatedUnit<U, M>> = [];
 	const warnings: string[] = [];
 
@@ -529,7 +586,25 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 			prefix: display.prefix,
 		});
 		if (!targets.ok) return { ok: false, error: targets.error };
-		validated.push({ unit, merged, cwd: targets.cwd, outputFile: targets.outputFile });
+
+		const wt = resolveUnitWorktreePreflight({
+			declaredWorktreePolicy: declaredWorktreePolicy?.(unit),
+			gitMode,
+			gitModeExplicit: gitModeExplicit ?? false,
+			cwd: targets.cwd,
+			log,
+			prefix: display.prefix,
+		});
+		if (!wt.ok) return { ok: false, error: wt.error };
+
+		validated.push({
+			unit,
+			merged,
+			cwd: targets.cwd,
+			outputFile: targets.outputFile,
+			gitMode: wt.effectiveGitMode,
+			worktreeRepoRoot: wt.repoRoot,
+		});
 
 		const validation = runPreTaskValidation({
 			log,
@@ -540,7 +615,7 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 				task: display.task ?? merged.task,
 				toolOptions: merged.toolOptions,
 				thinkingLevel: merged.thinkingLevel,
-				gitMode,
+				gitMode: wt.effectiveGitMode,
 				outputFile: merged.outputFile,
 				force,
 				cwd: targets.cwd,

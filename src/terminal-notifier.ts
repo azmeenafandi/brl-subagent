@@ -44,12 +44,20 @@
  */
 
 import type { RuntimeContext } from "./runtime";
-import type { DelegateTaskParams, RetryCause, SubagentEvent, SubagentEventListener, SubagentRun, ToolResult } from "./types";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import { isAbsolute, join } from "node:path";
 import * as eventBus from "./event-bus";
 import { resolveRetryParams } from "./history";
+import {
+	EMPTY_USAGE,
+	type DelegateTaskParams,
+	type RetryCause,
+	type SubagentEvent,
+	type SubagentEventListener,
+	type SubagentRun,
+	type ToolResult,
+} from "./types";
 import {
 	appendCompletionParagraph,
 	buildCompletionMessage,
@@ -457,7 +465,7 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 		const ctx = getSession();
 		if (!ctx) return;
 		try {
-			const { getAgent } = await import("./session-manager");
+			const { getAgent, updateAgentWorktreeResult } = await import("./session-manager");
 			const agent = getAgent(id);
 			if (!agent) return; // pruned or foreign id — nothing to notify
 			const knob = state.config.completionNotify ?? "all";
@@ -472,7 +480,24 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 				if (retryOutcome.scheduled) return;
 				retiredWorktree = retryOutcome.retiredWorktree;
 			}
-			const message = buildCompletionMessage(agent, run);
+			let effectiveAgent = agent;
+			if (retiredWorktree) {
+				const updated = updateAgentWorktreeResult(id, retiredWorktree);
+				if (updated) {
+					effectiveAgent = updated;
+				} else {
+					agent.result = {
+						...(agent.result ?? {}),
+						exitCode: agent.result?.exitCode ?? 1,
+						messages: agent.result?.messages ?? [],
+						stderr: agent.result?.stderr ?? "",
+						usage: agent.result?.usage ?? EMPTY_USAGE,
+						...(retiredWorktree.gitBranch ? { gitBranch: retiredWorktree.gitBranch } : {}),
+						worktreeOutcome: retiredWorktree.worktreeOutcome,
+					};
+				}
+			}
+			const message = buildCompletionMessage(effectiveAgent, run);
 			// Issue #556: the line between "this class of death is retried" and "a
 			// second death is not made to matter" is the change-shape rule, and the
 			// completion notice is where the conductor reads it. Appended as its own
