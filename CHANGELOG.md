@@ -2,6 +2,8 @@
 
 Release history for brl-subagent. Newest first. The full narrative for each release lives in the GitHub release notes.
 
+## Unreleased
+
 ## [2.9.4] - 2026-12-19
 
 - **For contributors — dispatch briefs and tracked references are validated against each tool's CLI (issue #653):** a new `scripts/check-brief-usage.mjs` extracts every `node scripts/<tool>.mjs …` invocation from a file, stdin or the tracked dispatch corpus (`.pi/skills`, `.pi/brl-subagent/presets`, `.pi/brl-subagent/templates`) and checks its flags, required arguments, modes and positionals against that tool's exported `CLI_SPEC`, which every CLI script now declares beside its `USAGE` with a parity test. The checker fails closed (exit 2) when it cannot answer — unknown script, missing/invalid `CLI_SPEC`, unreadable file, empty corpus — and reports violations at exit 1; CI runs it over the tracked corpus, and the project-local `tool_call` guard at `.pi/extensions/brief-usage-guard/index.ts` refuses invalid script invocations inside `delegate_task` prompts before dispatch. This closes the row-246 class where a brief restated a CLI from prose and blocked the reviewer it dispatched.
