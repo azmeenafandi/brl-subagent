@@ -103,9 +103,9 @@ function parsePorcelainZ(porcelain: string): PorcelainEntry[] {
 	const fields = porcelain.split("\0");
 	for (let i = 0; i < fields.length; i++) {
 		const field = fields[i];
-		if (field.length === 0) continue;
-		const x = field[0] ?? "";
-		const y = field[1] ?? "";
+		if (field.length < 2) continue;
+		const x = field[0];
+		const y = field[1];
 		entries.push({ x, y, path: field.slice(3) });
 		if (x === "R" || x === "C" || y === "R" || y === "C") {
 			i++;
@@ -719,21 +719,11 @@ function classifyProbeFailure(cwd: string, err: unknown): WorktreeProbe {
 function countStatusEntries(porcelain: string): { dirty: number; staged: number } {
 	let dirty = 0;
 	let staged = 0;
-	let skipNext = false;
-	for (const field of porcelain.split("\0")) {
-		if (field.length === 0) continue;
-		if (skipNext) {
-			skipNext = false;
-			continue;
-		}
-		const x = field[0];
-		const y = field[1];
-		if (x === undefined || y === undefined) continue;
+	for (const { x, y } of parsePorcelainZ(porcelain)) {
 		if (x === "?") {
 			dirty++; // untracked file (or, with -uall, every file in an untracked dir)
 			continue;
 		}
-		if (x === "R" || x === "C") skipNext = true;
 		if (y !== " ") dirty++;
 		if (x !== " ") staged++;
 	}
