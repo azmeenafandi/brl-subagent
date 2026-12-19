@@ -161,7 +161,7 @@ export function invalidThinkingLevelRejection(
 // ── Gate 0b: worktree mode & policy guards ──────────────────────────────
 
 /** Modes that reject `gitMode: "worktree"`. */
-export type UnsupportedWorktreeMode = "chain" | "graph" | "parallel" | "background-fan-out";
+export type UnsupportedWorktreeMode = "chain" | "graph";
 
 /** Reject `gitMode: "worktree"` in modes that do not support it. */
 export function rejectWorktreeInUnsupportedMode(
@@ -169,16 +169,9 @@ export function rejectWorktreeInUnsupportedMode(
 	gitMode: GitMode,
 ): ToolResult<undefined> | undefined {
 	if (gitMode !== "worktree") return undefined;
-	if (mode === "chain" || mode === "graph") {
-		return rejection(
-			`gitMode 'worktree' is not supported with ${mode} mode. ` +
-				`Use gitMode 'none' or 'branch', or dispatch independent tasks in single mode.`,
-		);
-	}
-	const label = mode === "background-fan-out" ? "background fan-out" : "parallel";
 	return rejection(
-		`gitMode 'worktree' is not yet supported with ${label} mode. ` +
-			`Use single-task mode or gitMode 'none'.`,
+		`gitMode 'worktree' is not supported with ${mode} mode. ` +
+			`Use gitMode 'none' or 'branch', or dispatch independent tasks in single or tasks mode.`,
 	);
 }
 
@@ -221,19 +214,22 @@ export function validateWorktreePreflight(
 	gitModeExplicit: boolean,
 	log: Logger,
 	deps: WorktreePreflightDeps = { getRepoRoot, getHeadBranch },
+	prefix?: string,
 ): WorktreePreflightOutcome {
+	const lead = prefix ? `${prefix}: ` : "";
 	const repoRoot = deps.getRepoRoot(cwd);
 	if (!repoRoot) {
 		if (gitModeExplicit) {
 			return {
 				ok: false,
 				error: rejection(
-					"gitMode 'worktree' requires a git repository, but the working directory is not inside a git repository.",
+					`${lead}gitMode 'worktree' requires a git repository, but the working directory is not inside a git repository.`,
 				),
 			};
 		}
 		log.warn("gitMode 'worktree' configured globally, but cwd is not a git repository — falling back to 'none'", {
 			cwd,
+			...(prefix ? { unit: prefix } : {}),
 		});
 		return { ok: true, effectiveGitMode: "none" };
 	}
@@ -244,14 +240,15 @@ export function validateWorktreePreflight(
 			return {
 				ok: false,
 				error: rejection(
-					"gitMode 'worktree' cannot start on an unborn HEAD (repository has no commits yet). " +
-						"Create an initial commit first or use gitMode 'none'.",
+					`${lead}gitMode 'worktree' cannot start on an unborn HEAD (repository has no commits yet). ` +
+						`Create an initial commit first or use gitMode 'none'.`,
 				),
 			};
 		}
 		log.warn("gitMode 'worktree' configured globally, but repository has an unborn HEAD — falling back to 'none'", {
 			cwd,
 			repoRoot,
+			...(prefix ? { unit: prefix } : {}),
 		});
 		return { ok: true, effectiveGitMode: "none" };
 	}

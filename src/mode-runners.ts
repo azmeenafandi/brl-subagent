@@ -34,11 +34,28 @@ import { Intercom } from "./messaging";
 import { runModePrologue } from "./mode-prologue";
 import { modelIsAvailable, parseModelString } from "./model-availability";
 import { resolveGitMode, shouldDropUnitTimeout, THINKING_UNIT_TIMEOUT_DROP_NOTICE, type UnitShape } from "./params";
-import { formatValidationWarnings, rejection, rejectWorktreeInUnsupportedMode, resolveModeModel, validateUnitPrePass } from "./prelude";
+import {
+	formatValidationWarnings,
+	invalidWorktreePolicyRejection,
+	rejection,
+	rejectWorktreeInUnsupportedMode,
+	resolveModeModel,
+	validateUnitPrePass,
+	validateWorktreePreflight,
+} from "./prelude";
 import { buildSubagentPrompt, describePromptMode } from "./prompt";
+import { currentProcessOwner } from "./recovery";
 import { runSubagent } from "./runner";
 import { buildCrashResult, capOutput, sanitizeErrorMessage } from "./sanitize";
 import { topologicalSort, validateGraph } from "./scheduler";
+import {
+	formatWorktreeTeardownSummary,
+	prepareWorktreeRun,
+	reanchorOutputFile,
+	settleWorktreeRun,
+	settleWorktreeRunSync,
+	type WorktreeHandle,
+} from "./worktree-lifecycle";
 import { describeWorktreeState } from "./worktree-report";
 import {
 	EMPTY_USAGE,
@@ -46,12 +63,14 @@ import {
 	PREVIOUS_OUTPUT_PLACEHOLDER,
 	GRAPH_OUTPUT_PLACEHOLDER_RE,
 	getFinalOutput,
+	isAbortedRun,
 	isSubagentError,
 	countSubagentOutcomes,
 	classifyError,
 	type ChainDetails,
 	type DelegateTaskDetails,
 	type DelegateTaskParams,
+	type GitMode,
 	type GraphDetails,
 	type GraphTask,
 	type GraphWave,
@@ -63,6 +82,7 @@ import {
 	type SubTaskResult,
 	type ThinkingLevel,
 	type ToolResult,
+	type WorktreePolicy,
 } from "./types";
 import { displayTaskName, mergeSubTaskParams, type MergedSubTaskParams } from "./unit-params";
 import { createUnitRun, finalizeUnitRun, finalizeUnitRunCrash, makeLiveOnUpdate, pruneHistoryIfNeeded, registerLiveRun } from "./unit-run";
@@ -193,6 +213,7 @@ function toSubTaskResult(
 	| "errorCategory"
 	| "gitBranch"
 	| "gitDiff"
+	| "worktreeOutcome"
 	| "worktreeState"
 > {
 	return {
@@ -208,7 +229,14 @@ function toSubTaskResult(
 		errorCategory: classifyError(result),
 		gitBranch: result.gitBranch,
 		gitDiff: result.gitDiff,
-		...(isSubagentError(result) ? { worktreeState: describeWorktreeState(cwd) } : {}),
+		...(result.worktreeOutcome ? { worktreeOutcome: result.worktreeOutcome } : {}),
+		...(isSubagentError(result)
+			? {
+					worktreeState: result.worktreeOutcome
+						? formatWorktreeTeardownSummary(result)
+						: describeWorktreeState(cwd),
+				}
+			: {}),
 	};
 }
 
@@ -227,6 +255,7 @@ function rejectedUnitResult(
 	label: string | undefined,
 	cwd: string,
 	reason: unknown,
+	worktreeCrash?: { gitBranch?: string; worktreeOutcome?: string },
 ): SubTaskResult {
 	const entry: SubTaskResult = {
 		task,
@@ -241,10 +270,33 @@ function rejectedUnitResult(
 			reason instanceof Error ? reason.message || String(reason) : String(reason),
 			cwd,
 		),
-		worktreeState: describeWorktreeState(cwd),
+		...(worktreeCrash?.gitBranch ? { gitBranch: worktreeCrash.gitBranch } : {}),
+		...(worktreeCrash?.worktreeOutcome ? { worktreeOutcome: worktreeCrash.worktreeOutcome } : {}),
+		worktreeState: worktreeCrash?.worktreeOutcome
+			? formatWorktreeTeardownSummary(worktreeCrash)
+			: describeWorktreeState(cwd),
 	};
 	entry.errorCategory = classifyError(entry);
 	return entry;
+}
+
+/**
+ * Concise worktree outcome block appended to parallel mode's text result when
+ * any unit ran in a managed worktree. Empty when no unit carries worktree
+ * metadata so non-worktree parallel results stay byte-identical.
+ */
+function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): string {
+	const lines: string[] = [];
+	for (let i = 0; i < results.length; i++) {
+		const r = results[i];
+		if (!r.worktreeOutcome && !r.gitBranch) continue;
+		const name = r.label ? `"${r.label}"` : `Task ${i + 1}`;
+		const outcome = r.worktreeOutcome ?? "unknown";
+		const branchPart = r.gitBranch ? ` (branch: ${r.gitBranch})` : "";
+		lines.push(`- ${name}: ${outcome}${branchPart}`);
+	}
+	if (lines.length === 0) return "";
+	return `\n\n[worktree outcomes]\n${lines.join("\n")}`;
 }
 	// C3: Resolve a step's model override (step.model > global resolved model).
 	// Parsed + availability-checked; falls back to the global model on failure.
@@ -756,12 +808,6 @@ function rejectedUnitResult(
 		ctx: ExtensionContext,
 		guard: BatchGuardContext,
 	): Promise<ToolResult<SubagentResult | ParallelDetails | undefined>> {
-		const worktreeUnsupported = rejectWorktreeInUnsupportedMode(
-			"parallel",
-			resolveGitMode(params.gitMode, params.preset, state.config.gitMode),
-		);
-		if (worktreeUnsupported) return worktreeUnsupported;
-
 		const taskList: SubTaskParams[] = params.tasks!;
 
 		// Mode prologue (issue #379): cost → depth → resolve → targets →
@@ -780,6 +826,9 @@ function rejectedUnitResult(
 		});
 		if (!pro.ok) return pro.error;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
+
+		const callPolicyError = invalidWorktreePolicyRejection(params.worktreePolicy);
+		if (callPolicyError) return callPolicyError;
 
 		// Per-task pre-pass (issue #220, extended by #222): validate EVERY task
 		// before any spawn, so a single bad task rejects the batch with nothing
@@ -808,9 +857,41 @@ function rejectedUnitResult(
 			}),
 		});
 		if (!taskPass.ok) return taskPass.error;
-		// Parallel index → the task's own validated cwd (issue #222).
+		// Parallel index → the task's own validated cwd/outputFile (issue #222).
 		const taskCwds = taskPass.units.map((u) => u.cwd);
+		const taskOutputFiles = taskPass.units.map((u) => u.outputFile);
 		const taskWarnings = taskPass.warnings;
+
+		// Up-front worktree validation (all-before-any-spawn): validate per-task
+		// worktreePolicy and git/HEAD preflight across every unit before any slot
+		// is acquired or any subagent starts.
+		const taskGitModes: GitMode[] = [];
+		const taskWorktreeRepoRoots: Array<string | undefined> = [];
+		for (let i = 0; i < taskPass.units.length; i++) {
+			const { unit, merged, cwd } = taskPass.units[i];
+			const taskPrefix = `Task ${i + 1} ("${displayTaskName(merged)}")`;
+			const taskPolicyError = invalidWorktreePolicyRejection(unit.worktreePolicy, taskPrefix);
+			if (taskPolicyError) return taskPolicyError;
+
+			let unitGitMode: GitMode = globalParams.resolvedGitMode;
+			let unitRepoRoot: string | undefined;
+			if (unitGitMode === "worktree") {
+				const wtPreflight = validateWorktreePreflight(
+					cwd,
+					globalParams.gitModeExplicit,
+					log,
+					undefined,
+					taskPrefix,
+				);
+				if (!wtPreflight.ok) return wtPreflight.error;
+				unitGitMode = wtPreflight.effectiveGitMode;
+				if (wtPreflight.effectiveGitMode === "worktree") {
+					unitRepoRoot = wtPreflight.repoRoot;
+				}
+			}
+			taskGitModes.push(unitGitMode);
+			taskWorktreeRepoRoots.push(unitRepoRoot);
+		}
 
 		// Mode tail (issue #379): model resolution (preset + per-call override,
 		// auto-route included in `resolvedPreset`), the empty-model rejection and
@@ -831,6 +912,7 @@ function rejectedUnitResult(
 
 		// Results array — final positions match taskList indices
 		const results: SubTaskResult[] = [];
+		const unitCrashWorktreeInfo: Array<{ gitBranch?: string; worktreeOutcome?: string } | undefined> = [];
 		let completedCount = 0;
 
 		// E10: Intercom for subagent-to-subagent messaging
@@ -841,6 +923,9 @@ function rejectedUnitResult(
 			index: number,
 			merged: MergedSubTaskParams,
 			unitCwd: string,
+			unitOutputFile: string | undefined,
+			unitGitMode: GitMode,
+			unitRepoRoot: string | undefined,
 		): Promise<boolean> => {
 
 			// Issue #434: the unit projection of the dispatch pre-flight. Applied
@@ -853,16 +938,6 @@ function rejectedUnitResult(
 
 			// C3: Resolve this step's model override (step.model > global resolved model)
 			const stepModel = resolveStepModel(ctx, merged.model, subagentModel);
-
-			// Build system prompt for this task
-			const subagentPrompt = buildSubagentPrompt(
-				basePrompt,
-				merged.inheritSP,
-				merged.customSP,
-				merged.outputFile,
-				merged.toolOptions?.tools,
-				globalParams.resolvedPreset?.promptGuideline,
-			);
 
 			// Create SubTaskResult
 			const subTaskResult: SubTaskResult = {
@@ -919,15 +994,45 @@ function rejectedUnitResult(
 			// output…" for the whole run (mirrors single mode's liveOnUpdate).
 			const taskOnUpdate = makeLiveOnUpdate(state, runId, onUpdate);
 
+			const effectivePolicy: WorktreePolicy = merged.worktreePolicy ?? "keep-branch";
+			let worktreeHandle: WorktreeHandle | undefined;
+
 			// Run subagent — the post-spawn body is crash-protected (issue #119
 			// R1, C1 fix): a throw here (e.g. runner writeToTempFile) must
 			// finalize the run entry and release the live monitor, or the entry
 			// stays 'running' forever and sweepStaleLiveSubagents cannot reclaim
 			// the live ghost (grace logic treats a 'running' record as live).
 			try {
+				if (unitGitMode === "worktree" && unitRepoRoot) {
+					worktreeHandle = prepareWorktreeRun({
+						runId,
+						repoRoot: unitRepoRoot,
+						hostCwd: unitCwd,
+						kind: "foreground",
+						worktreePolicy: effectivePolicy,
+						owner: run.owner ?? currentProcessOwner(),
+						log,
+					});
+				}
+
+				const childCwd = worktreeHandle ? worktreeHandle.effectiveCwd : unitCwd;
+				const effectiveOutputFile = worktreeHandle
+					? reanchorOutputFile(unitCwd, unitOutputFile ?? merged.outputFile, worktreeHandle.effectiveCwd)
+					: merged.outputFile;
+
+				// Build system prompt for this task (after re-anchoring outputFile into the worktree).
+				const subagentPrompt = buildSubagentPrompt(
+					basePrompt,
+					merged.inheritSP,
+					merged.customSP,
+					effectiveOutputFile,
+					merged.toolOptions?.tools,
+					globalParams.resolvedPreset?.promptGuideline,
+				);
+
 				const result = await runSubagent(
-					// Issue #222: this task's OWN validated cwd.
-					unitCwd,
+					// Issue #222: this task's OWN validated cwd (or its isolated worktree).
+					childCwd,
 					subagentPrompt,
 					stepModel,
 					merged.thinkingLevel,
@@ -946,8 +1051,21 @@ function rejectedUnitResult(
 					run.id,
 				);
 
+				if (worktreeHandle) {
+					const wtSettled = await settleWorktreeRun(worktreeHandle, {
+						policy: effectivePolicy,
+						failed: isSubagentError(result),
+						aborted: isAbortedRun(result),
+						commitMessage: `brl-subagent ${runId}: parallel work`,
+						log,
+					});
+					result.gitBranch = wtSettled.gitBranch;
+					result.gitDiff = wtSettled.gitDiff;
+					result.worktreeOutcome = wtSettled.worktreeOutcome;
+				}
+
 				// Fill SubTaskResult (one shared field mapping — issue #376/D3).
-				// Issue #474: probed at THIS task's own cwd.
+				// Issue #474: probed at THIS task's own cwd (or worktree teardown summary).
 				Object.assign(subTaskResult, toSubTaskResult(result, unitCwd));
 
 				results[index] = subTaskResult;
@@ -959,6 +1077,31 @@ function rejectedUnitResult(
 				// finalizeRunRecord expects, errorCategory included).
 				finalizeUnitRun(state, pi, ctx, run, result, log);
 			} catch (err) {
+				if (worktreeHandle && !worktreeHandle.settled) {
+					try {
+						const settled = settleWorktreeRunSync(worktreeHandle, {
+							policy: effectivePolicy,
+							failed: true,
+							commitMessage: `brl-subagent ${runId}: parallel crash recovery`,
+							log,
+						});
+						unitCrashWorktreeInfo[index] = {
+							gitBranch: settled.gitBranch,
+							worktreeOutcome: settled.worktreeOutcome,
+						};
+					} catch (wtErr) {
+						const detail = wtErr instanceof Error ? wtErr.message : String(wtErr);
+						log.error("Parallel crash worktree teardown failed — preserving original crash error", {
+							runId,
+							index,
+							error: detail,
+						});
+						unitCrashWorktreeInfo[index] = {
+							gitBranch: worktreeHandle.workBranch,
+							worktreeOutcome: `cleanup-failed (${detail})`,
+						};
+					}
+				}
 				// Issue #119 R1 (C1 fix): mirror the single-mode crash catch — a
 				// post-spawn throw must finalize the entry as failed and release
 				// the live monitor, or the persisted entry stays 'running' and
@@ -1043,7 +1186,14 @@ function rejectedUnitResult(
 			}
 			let taskSuccess = false;
 			try {
-				taskSuccess = await runTask(index, merged, taskCwds[index]);
+				taskSuccess = await runTask(
+					index,
+					merged,
+					taskCwds[index],
+					taskOutputFiles[index],
+					taskGitModes[index],
+					taskWorktreeRepoRoots[index],
+				);
 			} finally {
 				// Issue #137: release with the unit's real success — the status
 				// bar's "N failed" count reflects the true outcome.
@@ -1063,6 +1213,7 @@ function rejectedUnitResult(
 				taskList[index].label,
 				taskCwds[index],
 				settled.reason,
+				unitCrashWorktreeInfo[index],
 			);
 		});
 
@@ -1120,7 +1271,10 @@ function rejectedUnitResult(
 			content: [
 				{
 					type: "text" as const,
-					text: JSON.stringify(parallelDetails, null, 2) + formatValidationWarnings(taskWarnings),
+					text:
+						JSON.stringify(parallelDetails, null, 2) +
+						formatParallelWorktreeSummary(finalResults) +
+						formatValidationWarnings(taskWarnings),
 				},
 			],
 			details: parallelDetails,
