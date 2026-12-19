@@ -11,7 +11,7 @@
 
 import type { Logger } from "./logging";
 import type { ProcessOwner, WorktreePolicy } from "./types";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import {
 	addWorktree,
@@ -29,7 +29,12 @@ import {
 } from "./git";
 import { readWorktreeShare } from "./project-flags";
 import { prepareWorktreeParent, type PrepareScratchOptions, type WorktreeParent } from "./scratch-spawn";
-import { provisionWorktreeShares, unlinkWorktreeShares, type ProvisionWorktreeSharesResult } from "./worktree-provision";
+import {
+	inspectWorktreeAncestors,
+	provisionWorktreeShares,
+	unlinkWorktreeShares,
+	type ProvisionWorktreeSharesResult,
+} from "./worktree-provision";
 import {
 	cleanupRecordedWorktree,
 	clearWorktreeState,
@@ -130,19 +135,20 @@ export function __testResetWorktreeMergeLocks(): void {
 }
 
 async function withWorktreeMergeLock<T>(repoRoot: string, fn: () => Promise<T> | T): Promise<T> {
-	const prev = worktreeMergeLocks.get(repoRoot) ?? Promise.resolve();
+	const lockKey = canonicalOrResolve(repoRoot);
+	const prev = worktreeMergeLocks.get(lockKey) ?? Promise.resolve();
 	let release!: () => void;
 	const gate = new Promise<void>((r) => {
 		release = r;
 	});
 	const tail = prev.then(() => gate);
-	worktreeMergeLocks.set(repoRoot, tail);
+	worktreeMergeLocks.set(lockKey, tail);
 	await prev;
 	try {
 		return await fn();
 	} finally {
-		if (worktreeMergeLocks.get(repoRoot) === tail) {
-			worktreeMergeLocks.delete(repoRoot);
+		if (worktreeMergeLocks.get(lockKey) === tail) {
+			worktreeMergeLocks.delete(lockKey);
 		}
 		release();
 	}
@@ -164,10 +170,17 @@ function isEscapingRelative(rel: string): boolean {
 	return rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
 }
 
+function fsErrorCode(err: unknown): string {
+	return typeof err === "object" && err !== null && typeof (err as { code?: unknown }).code === "string"
+		? (err as { code: string }).code
+		: "";
+}
+
 /**
- * Map a validated absolute host `outputFile` to its matching relative path
- * inside `worktreeEffectiveCwd`, guarding containment so writes stay strictly
- * inside the worktree and never mutate the host checkout.
+ * Map a host `outputFile` (absolute or relative to `hostCwd`) to its matching
+ * relative path inside `worktreeEffectiveCwd`, walking existing ancestors and
+ * leaf via `inspectWorktreeAncestors` + `lstatSync` so writes cannot escape
+ * through a `worktreeShare` or tracked symlink into the host checkout.
  */
 export function reanchorOutputFile(
 	hostCwd: string,
@@ -175,11 +188,74 @@ export function reanchorOutputFile(
 	worktreeEffectiveCwd: string,
 ): string | undefined {
 	if (resolvedOutputFile === undefined) return undefined;
-	const rel = relative(resolve(hostCwd), resolve(resolvedOutputFile));
+	if (resolvedOutputFile.includes("\0")) {
+		throw new Error("outputFile contains a NUL byte and cannot be re-anchored into the worktree.");
+	}
+
+	const resolvedHost = resolve(hostCwd);
+	const absOutput = resolve(resolvedHost, resolvedOutputFile);
+	let rel = relative(resolvedHost, absOutput);
+	if (rel === "" || isEscapingRelative(rel)) {
+		const canonHost = canonicalOrResolve(resolvedHost);
+		const canonOutput = resolve(canonHost, resolvedOutputFile);
+		rel = relative(canonHost, canonOutput);
+	}
 	if (rel === "" || isEscapingRelative(rel)) {
 		throw new Error("outputFile resolves outside the host working directory and cannot be re-anchored into the worktree.");
 	}
-	const anchored = resolve(worktreeEffectiveCwd, rel);
+
+	const segments = rel.split(/[\\/]+/).filter(Boolean);
+	if (segments.length === 0 || segments.some((s) => s === "." || s === "..")) {
+		throw new Error("Re-anchored outputFile escapes the worktree directory.");
+	}
+
+	let realWorktree: string | undefined;
+	try {
+		realWorktree = realpathSync(worktreeEffectiveCwd);
+	} catch (err) {
+		if (fsErrorCode(err) !== "ENOENT") {
+			throw new Error(
+				`Cannot resolve worktree directory for outputFile: ${err instanceof Error ? err.message : String(err)}`,
+			);
+		}
+	}
+
+	if (realWorktree !== undefined) {
+		const ancestors = inspectWorktreeAncestors(realWorktree, segments);
+		if (ancestors.kind === "escaped") {
+			throw new Error(`Re-anchored outputFile escapes the worktree directory (${ancestors.reason}).`);
+		}
+		if (ancestors.kind === "not-dir") {
+			throw new Error(`Re-anchored outputFile has a non-directory parent inside the worktree (${ancestors.reason}).`);
+		}
+		if (ancestors.kind === "io-error") {
+			throw new Error(
+				`Cannot inspect outputFile path inside worktree: ${
+					ancestors.error instanceof Error ? ancestors.error.message : String(ancestors.error)
+				}`,
+			);
+		}
+
+		if (ancestors.allParentsExist) {
+			let leafStat: ReturnType<typeof lstatSync> | undefined;
+			try {
+				leafStat = lstatSync(ancestors.destPath);
+			} catch (err) {
+				if (fsErrorCode(err) !== "ENOENT") {
+					throw new Error(
+						`Cannot inspect outputFile target inside worktree: ${err instanceof Error ? err.message : String(err)}`,
+					);
+				}
+			}
+			if (leafStat?.isSymbolicLink()) {
+				throw new Error("Re-anchored outputFile targets a symlink inside the worktree.");
+			}
+		}
+
+		return ancestors.destPath;
+	}
+
+	const anchored = resolve(worktreeEffectiveCwd, ...segments);
 	const verifyRel = relative(resolve(worktreeEffectiveCwd), anchored);
 	if (verifyRel === "" || isEscapingRelative(verifyRel)) {
 		throw new Error("Re-anchored outputFile escapes the worktree directory.");
@@ -307,6 +383,12 @@ export function prepareWorktreeRun(
 	}
 
 	const effectiveCwd = relativeCwd ? join(parent.worktreePath, relativeCwd) : parent.worktreePath;
+	if (relativeCwd !== "" && !d.pathExists(effectiveCwd)) {
+		rollback(sharedLinks);
+		throw new Error(
+			`Working directory subdirectory "${relativeCwd}" does not exist in the worktree (it may be untracked in git).`,
+		);
+	}
 	return {
 		runId,
 		repoRoot,
@@ -409,6 +491,7 @@ export interface SettleWorktreeResult {
 }
 
 const settledResults = new WeakMap<WorktreeHandle, SettleWorktreeResult>();
+const inFlightSettlements = new WeakMap<WorktreeHandle, Promise<SettleWorktreeResult>>();
 
 function recordResult(handle: WorktreeHandle, result: SettleWorktreeResult): SettleWorktreeResult {
 	settledResults.set(handle, result);
@@ -565,13 +648,40 @@ function removeWorktreeAndPrune(
 	return { ok: true };
 }
 
+function failClosedOnCommitFailure(
+	handle: WorktreeHandle,
+	prep: Extract<PreparedSettle, { done: false }>,
+	opts: SettleWorktreeOptions,
+): SettleWorktreeResult {
+	opts.log?.error(
+		"Worktree settle failed closed: commitAll failed — keeping dirty worktree and state record for recovery",
+		{
+			runId: handle.runId,
+			workBranch: handle.workBranch,
+			worktreePath: handle.worktreePath,
+		},
+	);
+	return recordResult(handle, {
+		gitBranch: handle.workBranch,
+		gitDiff: prep.gitDiff,
+		worktreeOutcome: "cleanup-failed (commit failed)",
+	});
+}
+
 function finishNonMergeTeardown(
 	handle: WorktreeHandle,
 	prep: Extract<PreparedSettle, { done: false }>,
 	effectivePolicy: WorktreePolicy,
 	opts: SettleWorktreeOptions,
 	d: WorktreeLifecycleDeps,
+	keepBranchReason?: string,
 ): SettleWorktreeResult {
+	// Never force-remove a dirty worktree or clear its recovery record when
+	// commitAll failed unless the caller explicitly requested diff-and-discard.
+	if (prep.commitFailed && effectivePolicy !== "diff-and-discard") {
+		return failClosedOnCommitFailure(handle, prep, opts);
+	}
+
 	const removed = removeWorktreeAndPrune(handle, prep.worktreeExists, d, opts.log);
 	if (!removed.ok) {
 		return recordResult(handle, {
@@ -617,7 +727,7 @@ function finishNonMergeTeardown(
 	return recordResult(handle, {
 		gitBranch: handle.workBranch,
 		gitDiff: prep.gitDiff,
-		worktreeOutcome: "kept-branch",
+		worktreeOutcome: keepBranchReason ? `kept-branch (${keepBranchReason})` : "kept-branch",
 	});
 }
 
@@ -627,6 +737,11 @@ function finishAutoMergeCriticalSection(
 	opts: SettleWorktreeOptions,
 	d: WorktreeLifecycleDeps,
 ): SettleWorktreeResult {
+	// Never force-remove a dirty worktree whose edits could not be committed.
+	if (prep.commitFailed) {
+		return failClosedOnCommitFailure(handle, prep, opts);
+	}
+
 	const removed = removeWorktreeAndPrune(handle, prep.worktreeExists, d, opts.log);
 	if (!removed.ok) {
 		return recordResult(handle, {
@@ -650,7 +765,6 @@ function finishAutoMergeCriticalSection(
 		});
 	};
 
-	if (prep.commitFailed) return fallback("commit failed");
 	if (handle.base.detached) return fallback("host HEAD was detached at spawn");
 
 	let hostDirty: boolean;
@@ -672,7 +786,13 @@ function finishAutoMergeCriticalSection(
 		return fallback(`host branch moved to ${currentHead.branch}`);
 	}
 
-	const merged = d.mergeBranchIntoRepo(handle.repoRoot, handle.workBranch);
+	let merged: { ok: true } | { ok: false; error: string; conflicted?: boolean };
+	try {
+		merged = d.mergeBranchIntoRepo(handle.repoRoot, handle.workBranch);
+	} catch (err) {
+		const detail = err instanceof Error ? err.message : String(err);
+		return fallback(`merge failed: ${detail}`);
+	}
 	if (merged.ok) {
 		try {
 			d.deleteBranch(handle.repoRoot, handle.workBranch);
@@ -709,42 +829,75 @@ export function settleWorktreeRunSync(
 }
 
 /**
- * Full async settlement for a managed worktree run (idempotent — runs once per
- * handle). Serializes ONLY the `auto-merge` critical section behind the short
+ * Full async settlement for a managed worktree run (idempotent — concurrent
+ * callers share the same in-flight promise and observe the real final result).
+ * Serializes ONLY the `auto-merge` critical section behind the short
  * settle-only per-`repoRoot` mutex (`worktreeMergeLocks`).
  */
-export async function settleWorktreeRun(
+export function settleWorktreeRun(
 	handle: WorktreeHandle,
 	opts: SettleWorktreeOptions,
 	deps?: Partial<WorktreeLifecycleDeps>,
 ): Promise<SettleWorktreeResult> {
+	const existing = inFlightSettlements.get(handle);
+	if (existing) return existing;
+
 	const d = resolveLifecycleDeps(deps);
 	const prep = prepareSettle(handle, opts, d);
-	if (prep.done) return prep.result;
+	if (prep.done) return Promise.resolve(prep.result);
 
-	let effectivePolicy: WorktreePolicy = opts.policy;
-	if (!opts.failed && !opts.aborted && opts.resolvePolicy) {
-		effectivePolicy = await opts.resolvePolicy({
-			gitDiff: prep.gitDiff ?? "",
-			hasChanges: prep.hasChanges,
-			workBranch: handle.workBranch,
-		});
-	}
+	const promise = (async (): Promise<SettleWorktreeResult> => {
+		// Yield one microtask so `inFlightSettlements.set` completes synchronously
+		// before `opts.resolvePolicy` executes (guards even reentrant callers).
+		await Promise.resolve();
+		try {
+			let effectivePolicy: WorktreePolicy = opts.policy;
+			if (!opts.failed && !opts.aborted && opts.resolvePolicy) {
+				try {
+					effectivePolicy = await opts.resolvePolicy({
+						gitDiff: prep.gitDiff ?? "",
+						hasChanges: prep.hasChanges,
+						workBranch: handle.workBranch,
+					});
+				} catch (err) {
+					const detail = err instanceof Error ? err.message : String(err);
+					opts.log?.warn("Worktree resolvePolicy threw — falling back to keep-branch", {
+						runId: handle.runId,
+						workBranch: handle.workBranch,
+						error: detail,
+					});
+					return finishNonMergeTeardown(
+						handle,
+						prep,
+						"keep-branch",
+						opts,
+						d,
+						`policy resolution failed: ${detail}`,
+					);
+				}
+			}
 
-	if (
-		!prep.hasChanges ||
-		effectivePolicy === "diff-and-discard" ||
-		effectivePolicy === "keep-branch" ||
-		opts.failed ||
-		opts.aborted
-	) {
-		return finishNonMergeTeardown(handle, prep, effectivePolicy, opts, d);
-	}
+			if (
+				!prep.hasChanges ||
+				effectivePolicy === "diff-and-discard" ||
+				effectivePolicy === "keep-branch" ||
+				opts.failed ||
+				opts.aborted
+			) {
+				return finishNonMergeTeardown(handle, prep, effectivePolicy, opts, d);
+			}
 
-	// Only `auto-merge` on a succeeded non-empty run enters the short per-repoRoot mutex.
-	return withWorktreeMergeLock(handle.repoRoot, () =>
-		finishAutoMergeCriticalSection(handle, prep, opts, d),
-	);
+			// Only `auto-merge` on a succeeded non-empty run enters the short per-repoRoot mutex.
+			return withWorktreeMergeLock(handle.repoRoot, () =>
+				finishAutoMergeCriticalSection(handle, prep, opts, d),
+			);
+		} finally {
+			inFlightSettlements.delete(handle);
+		}
+	})();
+
+	inFlightSettlements.set(handle, promise);
+	return promise;
 }
 
 // ---------------------------------------------------------------------------

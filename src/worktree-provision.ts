@@ -85,7 +85,7 @@ function normalizeShareEntry(
 	return { ok: true, entry: { normalized: segments.join("/"), segments } };
 }
 
-type AncestorCheck =
+export type AncestorCheck =
 	| { kind: "ok"; destPath: string; allParentsExist: boolean }
 	| { kind: "escaped"; reason: string }
 	| { kind: "not-dir"; reason: string }
@@ -94,9 +94,10 @@ type AncestorCheck =
 /**
  * Walk every existing parent segment of `segments` inside `realWorktree` with
  * `lstatSync`, rejecting any symlink ancestor and verifying canonical
- * containment inside `realWorktree`. Shared by provision and unlink.
+ * containment inside `realWorktree`. Shared by provision, unlink, and
+ * `reanchorOutputFile`.
  */
-function inspectWorktreeAncestors(realWorktree: string, segments: readonly string[]): AncestorCheck {
+export function inspectWorktreeAncestors(realWorktree: string, segments: readonly string[]): AncestorCheck {
 	const parentSegments = segments.slice(0, -1);
 	let current = realWorktree;
 	let deepestExisting = realWorktree;

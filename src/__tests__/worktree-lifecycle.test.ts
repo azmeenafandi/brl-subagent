@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listWorktrees } from "../git";
 import { resolveRetryParams } from "../history";
 import { createLogger } from "../logging";
-import { resolveSubagentParams, snapshotOriginalParams } from "../params";
+import { resolveGitMode, resolveSubagentParams, snapshotOriginalParams } from "../params";
 import {
 	invalidWorktreePolicyRejection,
 	rejectWorktreeInUnsupportedMode,
@@ -32,6 +32,7 @@ import {
 	settleWorktreeRun,
 	settleWorktreeRunSync,
 } from "../worktree-lifecycle";
+import { provisionWorktreeShares } from "../worktree-provision";
 import { readWorktreeState, type WorktreeRecord } from "../worktree-state";
 import { createTempGitRepo, gitRun } from "./fixtures/temp-git-repo";
 import { createTempEnv } from "./fixtures/temp-lifecycle";
@@ -351,15 +352,275 @@ describe("worktree-lifecycle: policy matrix & real-git isolation", () => {
 		expect(maxConcurrent).toBe(1);
 		expect(order).toEqual(["enter:1", "exit:1", "enter:2", "exit:2"]);
 	});
+
+	it("Major 1: fails closed without removing dirty worktree or clearing record when commitAll fails (unset git identity)", async () => {
+		const repo = await makeRepo("brl-wt-noid-");
+		const handle = prepareWorktreeRun({
+			runId: "run-commit-fail",
+			repoRoot: repo,
+			hostCwd: repo,
+			kind: "background",
+			worktreePolicy: "keep-branch",
+			owner: currentProcessOwner(),
+			log,
+		});
+		// Modify tracked file so captureWorkingDiff captures a real diff even when commit fails.
+		fs.writeFileSync(path.join(handle.effectiveCwd, "base.txt"), "dirty uncommitted work\n");
+
+		// Unset repo identity + isolate from host git config so real `git commit` fails deterministically.
+		gitRun(repo, ["config", "--unset", "user.name"]);
+		gitRun(repo, ["config", "--unset", "user.email"]);
+		gitRun(repo, ["config", "user.useConfigOnly", "true"]);
+		const envBackup = {
+			GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+			GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM,
+			GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM,
+			GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME,
+			GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL,
+			GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME,
+			GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL,
+		};
+		process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+		process.env.GIT_CONFIG_SYSTEM = "/dev/null";
+		process.env.GIT_CONFIG_NOSYSTEM = "1";
+		delete process.env.GIT_AUTHOR_NAME;
+		delete process.env.GIT_AUTHOR_EMAIL;
+		delete process.env.GIT_COMMITTER_NAME;
+		delete process.env.GIT_COMMITTER_EMAIL;
+
+		try {
+			const res = await settleWorktreeRun(handle, { policy: "keep-branch", log });
+			expect(res.worktreeOutcome).toMatch(/^cleanup-failed/);
+			expect(res.gitDiff).toContain("dirty uncommitted work");
+			// Worktree directory, dirty file, and durable WorktreeRecord all survive for recovery.
+			expect(fs.existsSync(handle.worktreePath)).toBe(true);
+			expect(fs.readFileSync(path.join(handle.effectiveCwd, "base.txt"), "utf8")).toBe(
+				"dirty uncommitted work\n",
+			);
+			expect(readWorktreeState("run-commit-fail").state).toBe("ok");
+		} finally {
+			for (const [k, v] of Object.entries(envBackup)) {
+				if (v === undefined) delete process.env[k];
+				else process.env[k] = v;
+			}
+			// Restore identity so cleanup can remove worktree cleanly if needed.
+			gitRun(repo, ["config", "user.name", "Gate A"]);
+			gitRun(repo, ["config", "user.email", "gate-a@test.local"]);
+			gitRun(repo, ["worktree", "remove", "--force", handle.worktreePath]);
+		}
+	});
+
+	it("Major 2: completes teardown and clears state if resolvePolicy or mergeBranchIntoRepo throws", async () => {
+		// 1. Throwing resolvePolicy falls back to keep-branch and removes worktree + record.
+		const repo = await makeRepo("brl-wt-pol-throw-");
+		const hPol = prepareWorktreeRun({
+			runId: "run-pol-throw",
+			repoRoot: repo,
+			hostCwd: repo,
+			kind: "foreground",
+			worktreePolicy: "auto-merge",
+			owner: currentProcessOwner(),
+			log,
+		});
+		fs.writeFileSync(path.join(hPol.effectiveCwd, "pol.txt"), "keep me\n");
+
+		const rPol = await settleWorktreeRun(hPol, {
+			policy: "auto-merge",
+			log,
+			resolvePolicy: async () => {
+				throw new Error("dialog crashed");
+			},
+		});
+		expect(rPol.worktreeOutcome).toContain("kept-branch (policy resolution failed: dialog crashed)");
+		expect(fs.existsSync(hPol.worktreePath)).toBe(false);
+		expect(readWorktreeState("run-pol-throw").state).toBe("absent");
+		expect(gitRun(repo, ["branch", "--list", hPol.workBranch])).toContain(hPol.workBranch);
+
+		// 2. Throwing mergeBranchIntoRepo falls back to kept-branch (merge failed: ...) and clears state.
+		const clearWorktreeState = vi.fn();
+		const hMerge = {
+			runId: "run-merge-throw",
+			repoRoot: "/repo-merge-throw",
+			worktreePath: "/wt/run-merge-throw",
+			effectiveCwd: "/wt/run-merge-throw",
+			relativeCwd: "",
+			workBranch: "brl-subagent-mthrow",
+			base: { sha: "abc", branch: "main", detached: false },
+			sharedLinks: [],
+			settled: false,
+		};
+		const rMerge = await settleWorktreeRun(
+			hMerge,
+			{ policy: "auto-merge", log },
+			{
+				pathExists: () => true,
+				unlinkSharedLinks: () => {},
+				hasUncommittedChanges: () => false,
+				captureDiff: () => ({ ok: true as const, diff: "diff --git a/x b/x" }),
+				captureWorkingDiff: () => undefined,
+				removeWorktree: () => ({ ok: true as const }),
+				pruneWorktrees: () => ({ ok: true as const }),
+				getHeadState: () => ({ sha: "abc", branch: "main", detached: false }),
+				mergeBranchIntoRepo: () => {
+					throw new Error("unexpected git exec error");
+				},
+				clearWorktreeState,
+			},
+		);
+		expect(rMerge.worktreeOutcome).toBe("kept-branch (merge failed: unexpected git exec error)");
+		expect(clearWorktreeState).toHaveBeenCalledWith("run-merge-throw");
+	});
+
+	it("Major 3: concurrent settleWorktreeRun calls share the in-flight promise and never return already-settled mid-teardown", async () => {
+		const repo = await makeRepo("brl-wt-concurrent-");
+		const h = prepareWorktreeRun({
+			runId: "run-concurrent",
+			repoRoot: repo,
+			hostCwd: repo,
+			kind: "foreground",
+			worktreePolicy: "keep-branch",
+			owner: currentProcessOwner(),
+			log,
+		});
+		fs.writeFileSync(path.join(h.effectiveCwd, "c.txt"), "concurrent\n");
+
+		let releasePolicy!: (policy: "keep-branch") => void;
+		const policyGate = new Promise<"keep-branch">((r) => {
+			releasePolicy = r;
+		});
+
+		let secondResolved = false;
+		const p1 = settleWorktreeRun(h, {
+			policy: "keep-branch",
+			log,
+			resolvePolicy: () => policyGate,
+		});
+		const p2 = settleWorktreeRun(h, { policy: "diff-and-discard", log }).then((res) => {
+			secondResolved = true;
+			return res;
+		});
+
+		// Yield microtasks: Call 2 must still be waiting while Call 1 awaits resolvePolicy.
+		for (let i = 0; i < 6; i++) await Promise.resolve();
+		expect(secondResolved).toBe(false);
+		expect(fs.existsSync(h.worktreePath)).toBe(true);
+
+		releasePolicy("keep-branch");
+		const [r1, r2] = await Promise.all([p1, p2]);
+		expect(r1.worktreeOutcome).toBe("kept-branch");
+		expect(r2).toEqual(r1);
+		expect(fs.existsSync(h.worktreePath)).toBe(false);
+	});
+
+	it("Minor 3: serializes merge lock across symlinked repoRoot and rejects untracked subdirectory hostCwd cleanly", async () => {
+		const repo = await makeRepo("brl-wt-minor3-");
+		const symlinkRepo = path.join(path.dirname(repo), `brl-wt-symlink-${Date.now()}`);
+		fs.symlinkSync(repo, symlinkRepo, "dir");
+
+		try {
+			// 1. Untracked host subdirectory throws naming subdir and rolls back worktree + branch + record.
+			const untrackedSub = path.join(repo, "untracked-sub");
+			fs.mkdirSync(untrackedSub, { recursive: true });
+			expect(() =>
+				prepareWorktreeRun({
+					runId: "run-untracked-sub",
+					repoRoot: repo,
+					hostCwd: untrackedSub,
+					kind: "background",
+					owner: currentProcessOwner(),
+					log,
+				}),
+			).toThrow(/untracked-sub/);
+			expect(readWorktreeState("run-untracked-sub").state).toBe("absent");
+			expect(gitRun(repo, ["branch", "--list", "brl-subagent-*"])).toBe("");
+			expect(listWorktrees(repo)).toHaveLength(1);
+
+			// 2. Symlinked repoRoot and canonical repoRoot share the exact same merge lock key.
+			let inCritical = 0;
+			let maxConcurrent = 0;
+			const makeH = (runId: string, root: string) => ({
+				runId,
+				repoRoot: root,
+				worktreePath: `/wt/${runId}`,
+				effectiveCwd: `/wt/${runId}`,
+				relativeCwd: "",
+				workBranch: `brl-subagent-${runId}`,
+				base: { sha: "base", branch: "main", detached: false },
+				sharedLinks: [],
+				settled: false,
+			});
+			const deps = {
+				pathExists: () => true,
+				unlinkSharedLinks: () => {},
+				hasUncommittedChanges: () => false,
+				captureDiff: () => ({ ok: true as const, diff: "diff" }),
+				captureWorkingDiff: () => undefined,
+				removeWorktree: () => {
+					inCritical++;
+					maxConcurrent = Math.max(maxConcurrent, inCritical);
+					return { ok: true as const };
+				},
+				pruneWorktrees: () => ({ ok: true as const }),
+				getHeadState: () => ({ sha: "base", branch: "main", detached: false }),
+				mergeBranchIntoRepo: () => ({ ok: true as const }),
+				deleteBranch: () => {
+					inCritical--;
+					return { ok: true as const };
+				},
+				clearWorktreeState: () => {},
+			};
+			const [ra, rb] = await Promise.all([
+				settleWorktreeRun(makeH("sym-1", symlinkRepo), { policy: "auto-merge" }, deps),
+				settleWorktreeRun(makeH("sym-2", repo), { policy: "auto-merge" }, deps),
+			]);
+			expect(ra.worktreeOutcome).toBe("merged");
+			expect(rb.worktreeOutcome).toBe("merged");
+			expect(maxConcurrent).toBe(1);
+		} finally {
+			fs.rmSync(symlinkRepo, { force: true });
+		}
+	});
 });
 
 describe("worktree-lifecycle: reanchorOutputFile, attachExistingWorktree, retireSupersededWorktree", () => {
-	it("reanchorOutputFile maps host outputFile inside worktree and rejects escaping paths", () => {
+	it("reanchorOutputFile maps host outputFile (absolute & relative) and rejects escaping or worktreeShare symlinks", async () => {
 		expect(reanchorOutputFile("/host/repo", undefined, "/wt/run1")).toBeUndefined();
 		expect(reanchorOutputFile("/host/repo", "/host/repo/reports/out.md", "/wt/run1")).toBe(
 			path.resolve("/wt/run1", "reports/out.md"),
 		);
+		expect(reanchorOutputFile("/host/repo", "reports/out.md", "/wt/run1")).toBe(
+			path.resolve("/wt/run1", "reports/out.md"),
+		);
 		expect(() => reanchorOutputFile("/host/repo", "/outside/evil.md", "/wt/run1")).toThrow();
+		expect(() => reanchorOutputFile("/host/repo", "../evil.md", "/wt/run1")).toThrow();
+
+		// Real worktree with provisioned worktreeShare directory & file symlinks.
+		const repo = await makeRepo("brl-wt-reanchor-");
+		fs.mkdirSync(path.join(repo, "shared_dir"), { recursive: true });
+		fs.writeFileSync(path.join(repo, "shared_file.md"), "host secret\n");
+		const h = prepareWorktreeRun({
+			runId: "run-reanchor-sym",
+			repoRoot: repo,
+			hostCwd: repo,
+			kind: "foreground",
+			owner: currentProcessOwner(),
+			log,
+		});
+		const prov = provisionWorktreeShares(repo, h.worktreePath, ["shared_dir", "shared_file.md"]);
+		expect(prov.sharedLinks).toEqual(["shared_dir", "shared_file.md"]);
+
+		// Symlink ancestor (worktreeShare dir) and leaf symlink both rejected.
+		expect(() => reanchorOutputFile(repo, "shared_dir/leaked.md", h.effectiveCwd)).toThrow(/escapes|symlink/i);
+		expect(() =>
+			reanchorOutputFile(repo, path.join(repo, "shared_dir/leaked.md"), h.effectiveCwd),
+		).toThrow(/escapes|symlink/i);
+		expect(() => reanchorOutputFile(repo, "shared_file.md", h.effectiveCwd)).toThrow(/symlink/i);
+
+		// Relative normal path inside hostCwd anchors cleanly inside real worktree.
+		expect(reanchorOutputFile(repo, "reports/clean.md", h.effectiveCwd)).toBe(
+			path.join(fs.realpathSync(h.effectiveCwd), "reports", "clean.md"),
+		);
+		await settleWorktreeRun(h, { policy: "diff-and-discard", log });
 	});
 
 	it("attachExistingWorktree hands off record atomically preserving worktreePath and policy", async () => {
@@ -545,5 +806,11 @@ describe("prelude, params, state restore & retry snapshot for gitMode: 'worktree
 		);
 		expect(retried.gitMode).toBe("worktree");
 		expect(retried.worktreePolicy).toBe("auto-merge");
+
+		// Shared resolveGitMode helper (DRY #2).
+		expect(resolveGitMode("worktree", undefined, "none")).toBe("worktree");
+		expect(resolveGitMode(undefined, "worktree", "none")).toBe("none");
+		expect(resolveGitMode(undefined, "branch", "none")).toBe("branch");
+		expect(resolveGitMode(undefined, undefined, "worktree")).toBe("worktree");
 	});
 });
