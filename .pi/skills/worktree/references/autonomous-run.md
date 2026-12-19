@@ -20,8 +20,15 @@ propose a narrower grant and say why.
 
 ## 2. The loop
 
-Per unit: recon (Rule 13, `recon.sh`) → spec → plan critique → worktree →
-implementer → reviewer → gate (a)–(g) → merge commit → close → handoff.
+Per unit: recon (Rule 13, `recon.sh`) → readiness check (Rule 7: risk class +
+the issue-as-spec checklist). A ready, approved C2/C3 issue is the spec and goes
+directly to worktree prep → `project-implementer` dispatch (`issue-implementation`
+template, `brief: none — issue #<N> is the spec`) → reviewer → gate (a)–(g) →
+merge commit → close → handoff. An unready, ambiguous, C1, or multi-unit ticket
+follows the existing spec → plan critique → worktree → implementer → reviewer →
+gate (a)–(g) → merge commit → close → handoff path. Readiness never skips
+worktree preparation, review, the gate, or closure; §3's decision-rights stop
+conditions still apply (an ambiguous goal stops the run).
 
 The dispatch shapes, models and presets live in the handoff's `§STATE` — never
 restated here (that is how they drift). Non-probes: explicit `background: true`

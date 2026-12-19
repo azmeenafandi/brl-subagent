@@ -194,11 +194,14 @@ gate applies; the generator and `merge-guard.sh --check-record` both use it, so 
 script writes cannot fail the gate on a field rule. Do not re-type the fields, and do not
 "improve" the block by hand.
 - **Exit 0/1/2** — 0 written, 1 refused (a named reason: a findings body that would become a
-field the gate reads, a head change without `--new-head`, or a held lock), 2 bad invocation
-or unreadable inputs.
+field the gate reads, empty findings under `approve-with-nits`/`changes-requested`, a head
+change without `--new-head`, or a held lock), 2 bad invocation or unreadable inputs (including
+`--new-head` without `--findings` when no prior findings body exists).
 - **`--new-head`** is the only way to re-mint a record that already covers a DIFFERENT head:
 the old head is kept on a `Superseded head:` line, so a retry cannot silently mint a newer
-record.
+record. If `--findings` is omitted on `--new-head`, the prior record's findings body is carried
+forward verbatim under the lock (exits 2 naming `--findings` when no prior body exists; an
+explicit `--findings <path|->` still overrides) (#660).
 - **`--check-record <file> [--pr <n>] [--head <sha>]`** is the
 offline half of the gate — the same rules, no network and no `gh`. Run it on the generated file
 before dispatch. It reports `changes-requested` as well-formed but

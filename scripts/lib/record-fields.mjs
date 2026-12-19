@@ -37,6 +37,9 @@ export const VERDICTS = Object.freeze(["approve", "approve-with-nits", "changes-
 /** The verdicts a record may carry and still clear the gate. */
 export const MERGEABLE_VERDICTS = Object.freeze(["approve", "approve-with-nits"]);
 
+/** Verdicts that state findings exist — attaching zero findings to one is a contradiction (#660). */
+export const VERDICTS_REQUIRING_FINDINGS = Object.freeze(["approve-with-nits", "changes-requested"]);
+
 /** What `parseVerdict` returns when the last disposition names two verdicts (an echoed template). */
 export const AMBIGUOUS = "ambiguous";
 
@@ -225,27 +228,45 @@ const TABLE_RULE_RE = /^\|?[\s:|-]+\|?$/;
 const ATX_RE = /^#{1,6}(\s|$)/;
 
 /**
- * The findings body, verbatim: everything after the LAST `## Findings` heading, fences included (a
- * quoted block in the body is content, not a field), or `[]` when the record has no such heading.
+ * The findings body, verbatim: everything after the FIRST unfenced `## Findings` heading, fences
+ * included (a quoted block in the body is content, not a field, and a fenced `## Findings` or an
+ * inner `### Findings` sub-heading stays part of the body rather than truncating it), or `[]` when
+ * the record has no such heading.
  */
 export function findingsBody(text) {
 	const lines = String(text).split("\n");
-	let start = -1;
+	let inFence = false;
 	for (let index = 0; index < lines.length; index += 1) {
-		if (FINDINGS_HEADING_RE.test(lines[index].trim())) start = index;
+		const raw = lines[index];
+		if (FENCE_RE.test(raw)) {
+			inFence = !inFence;
+			continue;
+		}
+		if (!inFence && FINDINGS_HEADING_RE.test(raw.trim())) {
+			return lines.slice(index + 1);
+		}
 	}
-	return start === -1 ? [] : lines.slice(start + 1);
+	return [];
 }
 
 /**
- * Non-empty, non-header finding lines in the findings body — the ONE definition of "how many
- * findings" (#503), exposed on `parseRecord` so `--check` and `--verify` read the same number
- * instead of each counting for itself. "Header" is the table's own header: the rule row and the row
- * above it; an ATX heading in the body is not a finding either. The generator's
- * `No findings recorded.` is a stated absence and counts zero.
+ * The raw findings body for verbatim carry-forward (#660): `findingsBody(text)` with the single
+ * separator blank line `renderRecord` emits (if present) and trailing newlines stripped. Returns
+ * `null` when the record has no unfenced `## Findings` heading or its body is blank.
  */
-export function countFindings(text) {
-	const body = findingsBody(text);
+export function extractFindingsBody(text) {
+	const lines = findingsBody(text);
+	if (lines.length === 0) return null;
+	// `renderRecord` always inserts one blank line between `## Findings` and the body; strip at
+	// most that single separator so repeated `--new-head` runs stay byte-identical rather than
+	// accumulating blank lines.
+	const trimmed = lines[0] === "" ? lines.slice(1) : lines;
+	const body = trimmed.join("\n").replace(/\n+$/, "");
+	return body.trim() === "" ? null : body;
+}
+
+/** Count non-empty, non-header finding lines in a body line array — shared by `countFindings` and generation refusal. */
+function countFindingLines(body) {
 	let count = 0;
 	for (let index = 0; index < body.length; index += 1) {
 		const line = body[index].trim();
@@ -258,6 +279,33 @@ export function countFindings(text) {
 		count += 1;
 	}
 	return count;
+}
+
+/**
+ * Non-empty, non-header finding lines in the findings body — the ONE definition of "how many
+ * findings" (#503), exposed on `parseRecord` so `--check` and `--verify` read the same number
+ * instead of each counting for itself. "Header" is the table's own header: the rule row and the row
+ * above it; an ATX heading in the body is not a finding either. The generator's
+ * `No findings recorded.` is a stated absence and counts zero.
+ */
+export function countFindings(text) {
+	return countFindingLines(findingsBody(text));
+}
+
+/**
+ * Generator-side refusal (#660): `approve-with-nits` and `changes-requested` assert that findings
+ * exist, so attaching zero findings (empty input, whitespace, `No findings recorded.`, or only
+ * headers/markers) is refused with `empty-findings` instead of silently minting a contradictory
+ * record. Uses the same `countFindingLines` predicate as `--verify` so the two cannot disagree.
+ */
+export function verdictRequiresFindings(verdict, findings) {
+	const normalized = String(verdict).toLowerCase();
+	if (!VERDICTS_REQUIRING_FINDINGS.includes(normalized)) return null;
+	if (countFindingLines(String(findings ?? "").split("\n")) > 0) return null;
+	return problem(
+		"empty-findings",
+		`verdict "${normalized}" requires at least one finding, but the findings body has none — supply the findings via --findings <path|->, or use --verdict approve if there are none`,
+	);
 }
 
 /** Everything the gate can read off a record, in one pass. Deterministic, no IO. */
@@ -450,7 +498,7 @@ export function renderRecord(spec) {
 		`${FIELD.risk} ${record.risk}`,
 	];
 	if (record.conductorVerified !== "") lines.push(`${FIELD.conductorVerified} ${record.conductorVerified}`);
-	lines.push("", "## Findings", "", body === "" ? "No findings recorded." : body);
+	lines.push("", "## Findings", "", body.trim() === "" ? NO_FINDINGS : body);
 	return `${lines.join("\n")}\n`;
 }
 

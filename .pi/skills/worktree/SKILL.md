@@ -80,9 +80,42 @@ never re-type their logic by hand. Full design:
    this?" — if yes, delegate it. Exceptions: tiny ritual/doc edits in repo
    docs/tools (this skill, `.development/`), and tasks where the conductor
    already holds irreplaceable context (e.g. mid-review steering).
-8. **"Fixes #N" in commit + PR bodies.** GitHub only auto-closes issues on the
-   magic keyword. "issue #N" or "part of #N" does NOT close. Every commit/PR
-   that fully resolves an issue uses `Fixes #N` (or `Closes #N`) in the body.
+
+   **Issue-as-spec fast path (ready C2/C3 tickets).** A ready C2/C3 issue may be
+   dispatched with the issue itself as the spec (Rule 23 escape
+   `brief: none — issue #<N> is the spec`) using the
+   `.pi/brl-subagent/templates/issue-implementation.md` template and the
+   `project-implementer` preset. This is a sanctioned dispatch shape, not a
+   skipped delegation: the conductor still owns sequencing, worktree preparation,
+   verification/review, the merge gate, handoff, and closure. The ticket is ready
+   only when ALL of these hold:
+   - Risk class is **C2 or C3** (Rule 10); C1 always keeps a signed brief + plan critique.
+   - The issue has non-empty `Context/Evidence`, `Scope`, `Non-goals`, `Acceptance`,
+     and `Falsifier` sections; performance work also has a measured `Baseline` and
+     benchmark command (see `.github/ISSUE_TEMPLATE/task.yml`).
+   - Issue claims are verified against the current tree (referenced files/symbols
+     exist; evidence/measurements are current; references are symbolic, not stale
+     line numbers) — Rule 15.
+   - The issue is one dispatchable unit (multi-unit work is split or routed to a brief).
+   - There is no open design question that requires maintainer input.
+   - The issue text is unchanged since the maintainer approved it (Rule 16); the
+     conductor records the readiness check (risk class, readiness, approval status).
+
+   If unready: fix the ticket and re-present it, or write a brief + run plan
+   critique; do not prepare a worktree for an unready ticket. If C1, multi-unit,
+   or design-open: use the existing brief/spec + plan critique path.
+8. **Issue closure is branch-aware (Rule 8).** GitHub auto-closes an issue
+   from a closing keyword (`Fixes #N`, `Closes #N`) **only against the default
+   branch (`main`)**. Every task PR here targets `dev`, so a `dev`-targeted PR
+   never closes its issue — the keyword registers as a plain reference and the
+   issue stays open. "issue #N" or "part of #N" does not close either. Every
+   commit/PR that fully resolves an issue still names it with `Fixes #N` (or
+   `Closes #N`) in the body, but closure happens through one of:
+   - `Closes #N` in the `dev → main` release PR body, or in the release merge
+     commit body pushed to `main`;
+   - `Fixes #N` in a commit message that lands on `main`;
+   - a manual `gh issue close <n> --reason completed` with a receipt naming the
+     merge commit and the gate evidence.
 9. **Verify outputs, not existence (Rule 9).** After any process/tooling
    change, verify what the mechanism actually PRODUCES, not just that it runs —
    run the probe, check the output, and verify at the POINT OF USE. Mandatory
@@ -196,7 +229,8 @@ never re-type their logic by hand. Full design:
     | Focused review (C2: logic/API) | project-reviewer | focused-review |
     | Debug / breakage investigation (Rule 12) | dev-agent | debug-task |
     | Design investigation / solution proposal (options + recommendation) | project-proposer | design-proposal |
-    | Implementation (spec-driven) | project-implementer | — |
+    | Implementation (spec-driven, needs a plan/brief) | project-implementer | — |
+    | Implementation (issue-as-spec, ready C2/C3) | project-implementer | issue-implementation |
     | Docs (verify facts, surgical) | project-docs | — |
     | General work (no match) | dev-agent | — |
 
@@ -266,6 +300,11 @@ never re-type their logic by hand. Full design:
     elsewhere"). EPISTEMIC CLAUSE: the spec must designate the authoritative
     source of truth for its own claims and must never assert ground truth it
     cannot guarantee. The spec is a mechanism — Rule 9 applies to it.
+    **Issue-as-spec readiness (Rule 7 fast path).** When the spec is the issue
+    itself, the readiness check verifies the issue's claims and referenced
+    paths/symbols against the subagent's WORKTREE; implementers re-verify against
+    the tree and use symbolic references in their PR. Minor drift follows the tree
+    and is reported; a substantive contradiction stops and is reported.
     **DELETION/RENAME SWEEP (issue #173):** when a spec DELETES OR RENAMES a
     module, the removal map must include the **module name and its import
     path**, and must cover: static imports, dynamic `import()`, fixture/allow
@@ -276,6 +315,12 @@ never re-type their logic by hand. Full design:
     approval of the spec. The conductor presents the spec (or a batch), the user
     reviews, the user approves — THEN the conductor dispatches. "Looks solid"
     does not mean "dispatch now". This gate is non-negotiable.
+    **Issue-as-spec fast path.** For a ready C2/C3 ticket, explicit approval of
+    the unchanged issue text is approval of the spec and of dispatch; the conductor
+    records the readiness check (risk class, readiness, approval status). Any
+    conductor edit to the ticket, or a new brief, requires re-presentation and
+    fresh approval. Briefs and other specs keep the existing gate. C1 never uses
+    this fast path.
 17. **Reviewer independence (Rule 17).** Independent adversarial reviews must be
     dispatched with IDENTICAL specs, neither reviewer knowing the other exists —
     no path to the other's findings file, no "you may read it for context", no
@@ -373,6 +418,10 @@ never re-type their logic by hand. Full design:
       an enum (`impl | review | probe | docs`) and prepended at render; a template with no field is
       refused only where the project opted in, and an `impl` template requires the caller's
       `brief` param.
+    - **Issue-as-spec escape (canonical).** A ready C2/C3 ticket dispatched as the spec (Rule 7)
+      uses `dispatch: impl` with `brief: none — issue #<N> is the spec`. This is the canonical
+      reason for the generic escape above: the parser accepts it and the validator surfaces it as
+      a warning, with no engine special case. C1 always keeps a signed brief.
 
     **What survives Jev's removal (#655, ADR 0030).** Rule 22, the pre-dispatch `jev:` requirement,
     `noJev`, `jev-check.mjs`, `provenance-ledger.mjs`, and merge-gate checks `(e)`/`(f)` are removed.
@@ -426,6 +475,19 @@ never re-type their logic by hand. Full design:
     The interview that produces the brief is `.pi/skills/grill/SKILL.md` — the frontier, one round at
     a time, and the confirmation that ends it.
 
+24. **A dispatched agent's probes must be isolated from the host (Rule 24 — the probe-isolation class).**
+    A scratch directory is not isolation; the *environment* is what leaks.
+    - **Any command that can reach a provider** runs with `env -i`, an explicit `PATH`, a scratch
+      `HOME` **and** scratch `PI_CODING_AGENT_DIR`, fake credentials, and a provider base URL that is
+      loopback-only. `env -i` + `PI_OFFLINE=1` alone is **not** enough: the SDK derives agent/auth
+      paths from `HOME`, and `PI_OFFLINE` only disables *startup* network operations.
+    - **Do not run an agentic CLI to answer a source question.** Read the code; if a probe is
+      unavoidable, it is a stub against a controlled session or a loopback fake provider — never a
+      live model turn.
+    - When a probe could reach a provider, name the scratch env in the dispatch text (`env -i`, the
+      two scratch paths, the loopback URL) and require the agent to prove it — a probe whose isolation
+      is asserted but not shown is a finding, not a formality.
+
 ## Conductor decision rules
 
 Where a check is a **chokepoint** (the verdict parser, the merge guard, the pins) it holds; where
@@ -478,6 +540,18 @@ ships as product documentation — see `CONTRIBUTING.md`).
                 Exit 2 means a source could not be read — not that the tree is
                 wrong; reconcile the prose against the facts before resuming.
 1. PRE-FLIGHT   check-repo.sh                 (cockpit checkout; stop on failure)
+1a. READINESS   classify the change (Rule 10) and check the ticket against the
+                Rule 7 issue-as-spec readiness checklist. Ready C2/C3 with an
+                approved, unchanged issue: record readiness (risk class,
+                readiness, approval status) and dispatch the issue directly via
+                `issue-implementation` with `brief: none — issue #<N> is the spec`.
+                Unready C2/C3: fix the ticket and re-present it, or write a brief
+                + plan critique. C1, multi-unit, or design-open: use the existing
+                brief/spec + plan critique path. Skipping a plan never skips
+                worktree preparation, risk classification, Rule 15 environment
+                verification, verification/review (Rule 10), the merge gate,
+                handoff, or issue closure (Rule 8). Do not prepare a worktree for
+                an unready ticket.
 2. CREATE       git worktree add <path> <branch>
 3. PREP         worktree-prep.sh <path> [--force-isolated if bump]  (symlink/install + smoke test)
 4. DELEGATE     task with cwd = <path>; subagent commits, pushes, opens PR (body per the pr skill)

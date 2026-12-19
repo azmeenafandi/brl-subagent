@@ -1,6 +1,6 @@
 # brl-subagent — Development Roadmap
 
-> Updated: 2026-12-06 | Released: **v2.9.3** (2026-12-06) | Integration: `dev` @ `0d1bc19` (tag `v2.9.3` at the release commit); see "Shipped (2026-12-06, v2.9.3)" below. Development happens in the **cockpit** (`brl-subagent-dev` checkout); `main` is the pristine release checkout. The post-2.1.2 backlog items below shipped in v2.1.3 (2026-08-06), v2.1.4 (2026-08-07), v2.1.5 (2026-08-08), v2.1.6 (2026-08-09), v2.1.7 (2026-08-14), v2.2.0 (2026-08-16), v2.2.1 (2026-08-18), v2.3.0 (2026-08-23), v2.3.1 (2026-08-25), v2.3.2 (2026-08-27), v2.3.3 (2026-09-02), v2.3.4 (2026-09-04), v2.3.5, v2.3.6 (2026-09-12), v2.3.7 (2026-09-20), v2.3.8 (2026-09-22) and v2.3.9 (2026-09-27); the Open list reflects the current backlog.
+> Updated: 2026-12-19 | Released: **v2.9.4** (2026-12-19) | Integration: `dev` @ `609970a` (tag `v2.9.4` at the release commit); see "Shipped (2026-12-19, v2.9.4)" below. Development happens in the **cockpit** (`brl-subagent-dev` checkout); `main` is the pristine release checkout. The post-2.1.2 backlog items below shipped in v2.1.3 (2026-08-06), v2.1.4 (2026-08-07), v2.1.5 (2026-08-08), v2.1.6 (2026-08-09), v2.1.7 (2026-08-14), v2.2.0 (2026-08-16), v2.2.1 (2026-08-18), v2.3.0 (2026-08-23), v2.3.1 (2026-08-25), v2.3.2 (2026-08-27), v2.3.3 (2026-09-02), v2.3.4 (2026-09-04), v2.3.5, v2.3.6 (2026-09-12), v2.3.7 (2026-09-20), v2.3.8 (2026-09-22) and v2.3.9 (2026-09-27); the Open list reflects the current backlog.
 
 ## Phase 1 — Foundation (v1.4.0) ✅ COMPLETE
 
@@ -279,6 +279,26 @@ Goal: ship brl-subagent as a first-class pi package so installation and updates 
 **Outcome:** `brl-subagent@2.3.5` published to npm — installable via `pi install npm:brl-subagent`, updated via `pi update --extensions`, released through a token-free staged pipeline. 979 tests across 45 files; board clean.
 
 **Deferred → RESOLVED in v2.3.6:** pin doc version strings to `package.json` (the README ×2 and the AGENT.md header shipped stale in 2.3.5). Now enforced mechanically (#166).
+
+### Shipped (2026-12-19, v2.9.4)
+
+A contributor/tooling release: eight issues closed by merged PRs, plus pi 1.10.0 SDK parity,
+Dependabot scoping, and the `project-reviewer` model pin. No shipped extension runtime behavior
+changes; the package still carries the v2.9.3 runtime.
+
+| Issue | What shipped | PR |
+|---|---|---|
+| #653 | **Dispatch briefs and tracked references are validated against each tool's CLI_SPEC.** A new `scripts/check-brief-usage.mjs` checks every `node scripts/<tool>.mjs …` invocation in `.pi/skills` and the project-local presets/templates against exported `CLI_SPEC`; a `tool_call` guard refuses invalid invocations inside `delegate_task` prompts. | #668 |
+| #659 | **Spec evidence is mechanically verifiable.** `scripts/spec-evidence.mjs` lints spec prose and recomputes declarative `git grep` evidence blocks without shell execution; a CI step gates PR-touched specs, and the plan-critic preset/template bind the evidence rules. | #669 |
+| #660 | **Review records gain `--new-head` carry-forward and refuse empty findings.** A new head can carry the prior findings body forward verbatim under the lock; `approve-with-nits` and `changes-requested` refuse an empty body. | #671 |
+| #665 | **The recovery #299-A2 fast-path test waits for marker readiness** before reaping, removing a timing-dependent fixture flake. | #670 |
+| #672 | **Rule 8 closure guidance is branch-aware.** `SKILL.md` and `rule-notes.md` state that closing keywords auto-close only on `main`; `dev`-targeted PRs close manually through the documented paths. | #675 |
+| #676 | **Tier-2 subprocess e2e suite split across parallel files.** Eight focused test files share `fixtures/e2e-subprocess-harness.ts`; all assertions preserved, CI wall 71.08s → 51.50s, longest file 35,163ms → 13,270ms. | #677 |
+| #678 | **Issue-as-spec dispatch fast path for ready C2/C3 tickets.** New GitHub Issue Form, readiness checklist and lifecycle step, Rule 7/15/16/23 updates, canonical `brief: none — issue #<N> is the spec` escape, preset/template alignment, `issue-implementation` template, and the worktree-guard reminder pointer; C1 keeps brief + critique. | #680 |
+| #681 | **Probe isolation promoted to Rule 24.** The orphaned probe-isolation narrative moved from rule-notes Rule 23 to a live SKILL.md Rule 24 and its narrative; Rule 23 remains the dispatch header. | #682 |
+| — | **Toolchain and dependency hygiene:** pi 1.10.0 SDK parity (`@earendil-works/*` `^1.10.0`; `typebox` held at the host pin 1.3.27; `jiti` 2.7.0); Dependabot scoped to brl-subagent's own tooling (`@earendil-works/*` and `typebox` ignored); `project-reviewer` pinned to `openrouter/meta/muse-ember-1.1`. | #673, `9f901ce`, `e86e133` |
+
+Suite: **168 files / 3,721 tests** (3,720 passed, 1 skipped); 65 modules; 30 ADRs; board: zero open issues.
 
 ### Shipped (2026-12-06, v2.9.3)
 

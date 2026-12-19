@@ -4,11 +4,11 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: dc05d07 (2026-12-06)
-In flight: nothing — cycle jev-removal closed; #658 and #659 (P0) open, plus #653 and #660
-Next action: none
+Verified: d06a0ad (2026-12-13)
+In flight: nothing — #668–#671 merged; their carried nits live in the review records, unfiled
+Next action: #672 (open) — correct Rule 8's auto-close claim for dev-targeted PRs
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
-Cycle: jev-removal closed 2026-12-05T23:55:21Z
+Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
 ## Invariants
 - private paths (owner channel, local `.pi/` state) are gitignored — never copy them into the repo; `check-repo.sh` guards leaks

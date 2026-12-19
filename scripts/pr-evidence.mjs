@@ -70,6 +70,37 @@ export const USAGE =
 	"--check (--body <file> | --pr <n>) [--base <ref>] | --apply --pr <n> | " +
 	"[--report <json>] [--report-dir <dir>] [--json]";
 
+export const CLI_SPEC = Object.freeze({
+	name: "pr-evidence.mjs",
+	usage: USAGE,
+	modes: [
+		{
+			name: "emit",
+			modeFlag: "--emit",
+			optional: ["--base", "--head", "--report", "--report-dir", "--json"],
+			valueFlags: ["--base", "--head", "--report", "--report-dir"],
+			positional: { min: 0, max: 0 },
+		},
+		{
+			name: "check",
+			modeFlag: "--check",
+			oneOf: [["--body"], ["--pr"]],
+			exclusive: [["--body", "--pr"]],
+			optional: ["--body", "--pr", "--base", "--report", "--report-dir", "--json"],
+			valueFlags: ["--body", "--pr", "--base", "--report", "--report-dir"],
+			positional: { min: 0, max: 0 },
+		},
+		{
+			name: "apply",
+			modeFlag: "--apply",
+			required: ["--pr"],
+			optional: ["--base", "--report", "--report-dir", "--json"],
+			valueFlags: ["--pr", "--base", "--report", "--report-dir"],
+			positional: { min: 0, max: 0 },
+		},
+	],
+});
+
 export { EXIT, SCOPE };
 
 function describeError(error) {

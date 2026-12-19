@@ -36,6 +36,37 @@ import { createJiti } from "jiti";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
+export const CLI_SPEC = Object.freeze({
+	name: "verify-dispatch-header.mjs",
+	usage: "usage: verify-dispatch-header.mjs --list | --all | --case <name>",
+	modes: [
+		{
+			name: "list",
+			modeFlag: "--list",
+			optional: [],
+			valueFlags: [],
+			positional: { min: 0, max: 0 },
+		},
+		{
+			name: "all",
+			modeFlag: "--all",
+			optional: ["--case"],
+			valueFlags: ["--case"],
+			repeatable: ["--case"],
+			positional: { min: 0, max: 0 },
+		},
+		{
+			name: "case",
+			modeFlag: "--case",
+			modeFlagTakesValue: true,
+			optional: ["--all", "--case"],
+			valueFlags: ["--case"],
+			repeatable: ["--case"],
+			positional: { min: 0, max: 0 },
+		},
+	],
+});
+
 // ---------------------------------------------------------------------------
 // Loading the real seams
 // ---------------------------------------------------------------------------

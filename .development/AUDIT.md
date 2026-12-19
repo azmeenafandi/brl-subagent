@@ -1,6 +1,6 @@
 # brl-subagent — Audit: Strengths & Weaknesses
 
-> Generated: 2026-08-03 | Version: 2.9.3 (released 2026-12-06). Content reflects the post-2.1.2 changes shipped in v2.1.3 through v2.9.3 (see the follow-up sections below).
+> Generated: 2026-08-03 | Version: 2.9.4 (released 2026-12-19). Content reflects the post-2.1.2 changes shipped in v2.1.3 through v2.9.4 (see the follow-up sections below).
 
 ## What's Been Fixed (since v1.3.0)
 
@@ -607,6 +607,18 @@ A follow-on sweep in which **every item traces to something the 2.3.5 release ex
 - **#164 CLOSED — the obsolete update notifier removed.** It duplicated pi's native notice, misdirected users to the GitHub release, and — under staged publishing — could announce a version npm did not yet have. `src/update.ts` and its test deleted; the module count drops **31 → 30**. The C2 focused review proved backwards compatibility **empirically** (legacy session keys ignored, not rejected; the guard did not go soft elsewhere) and mutation-tested the README pinning test four ways.
 - **Corrections**: module count 31 → **30** (update.ts removed). Two spec-scoping gaps were surfaced by the **implementer**, not the conductor — an e2e fixture list referencing the deleted module by *name* (symbol greps cannot see it) and a self-contradictory grep check. Both logged; the name-vs-symbol lesson is the second instance this sprint of *'the query did not cover the evidence'*.
 - **Toolchain**: vitest 4 → 5 (major; CI-verified) and typebox 1.3.25 → 1.3.29. The typebox dev/runtime divergence from pi's bundled **1.3.7** was verified **inert** for our nine-primitive-builder surface (byte-identical schema output across 1.3.7/1.3.25/1.3.29) and is now recorded in the Distribution & Packaging section so it need not be re-investigated.
+
+## v2.9.4 Audit Follow-up (2026-12-19)
+
+A contributor/tooling release with no shipped runtime behavior change: the work hardened the checks around the development process, documented the issue-as-spec dispatch path, and restored the probe-isolation rule to the live Team Agreement.
+
+- **Tool references in briefs are now checkable, not prose.** #653 added `CLI_SPEC` to each tool and a checker over the tracked dispatch corpus; the route that had blocked reviewers with restated CLI flags is now mechanical. The guard fails closed on an unknown tool or missing spec.
+- **Spec evidence is recomputed, never trusted.** #659 made the `spec-evidence` block mechanically re-derivable from the real tree (`git grep` with fixed argv, no shell execution), gated PR-touched specs in CI, and bound the plan critic to the five anti-vacuity rules. A row that cannot fail is now a Major finding.
+- **Review records carry forward honestly.** #660 made `--new-head` carry the prior findings body under the lock and refused empty findings for non-approve verdicts, closing a silent replacement path.
+- **A ready issue can be the spec — with a bright risk boundary.** #678 formalized the issue-as-spec path for ready C2/C3 tickets: an Issue Form makes the required fields structural, Rule 16 treats approval of the unchanged issue as dispatch approval but requires re-presentation after a conductor edit, and C1 still keeps a signed brief + plan critique. Rule 23 gained the canonical `brief: none — issue #<N> is the spec` escape without an engine special case; the worktree-guard reminder carries the pointer; presets, templates, and the contract-tracking test were aligned.
+- **A stale narrative is a real defect.** #681 found the probe-isolation rule orphaned under a Rule 23 heading in `rule-notes.md` while `SKILL.md` Rule 23 was the dispatch header. It was promoted to live Rule 24 (with the `env -i`/scratch-home/loopback requirements and the no-agentic-CLI clause) and its narrative renumbered; Rule 23 stayed the dispatch header.
+- **Test reliability:** #676 split the monolithic Tier-2 subprocess e2e suite across eight files over one shared harness, preserving every assertion while cutting CI wall time and longest-file time; #665 waited for `/proc` marker readiness before reaping in the #299-A2 fast-path test; #672 made the Rule 8 closure guidance branch-aware.
+- **Open (carried into the next cycle):** none — the board is clear as of v2.9.4. pi 1.10.0 SDK parity (`typebox` held at the host pin 1.3.27) and Dependabot scoping to brl-subagent's own tooling (`@earendil-works/*` and `typebox` ignored) keep the upstream-parity dependency boundary explicit.
 
 ## v2.9.3 Audit Follow-up (2026-12-06)
 

@@ -19,6 +19,19 @@ const README_PATH = join(DECISIONS_DIR, "README.md");
 export const BEGIN_MARKER = "<!-- BEGIN GENERATED: adr-index (npm run docs:decisions) -->";
 export const END_MARKER = "<!-- END GENERATED: adr-index -->";
 
+export const CLI_SPEC = Object.freeze({
+	name: "docs-decisions.mjs",
+	usage: "usage: docs-decisions.mjs [--write]",
+	modes: [
+		{
+			name: "check",
+			optional: ["--write"],
+			valueFlags: [],
+			positional: { min: 0, max: 0 },
+		},
+	],
+});
+
 const HEADING_RE = /^# (\d{4})\. (.+)$/;
 
 /**

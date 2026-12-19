@@ -358,6 +358,19 @@ export const USAGE = `usage: check-vocabulary.mjs [--root <dir>]
 
 exit 0 clean · 1 violation(s) in the data file or the prose · 2 usage, or input that cannot be read/parsed`;
 
+export const CLI_SPEC = Object.freeze({
+	name: "check-vocabulary.mjs",
+	usage: USAGE,
+	modes: [
+		{
+			name: "check",
+			optional: ["--root"],
+			valueFlags: ["--root"],
+			positional: { min: 0, max: 0 },
+		},
+	],
+});
+
 /** Run the check. Returns the exit code; `io.out`/`io.err` are the only sinks. */
 export function main(argv = process.argv.slice(2), io = {}) {
 	const out = io.out ?? console.log;

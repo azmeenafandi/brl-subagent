@@ -18,6 +18,19 @@ const DOC_PATH = join(ROOT, ".development", "ARCHITECTURE.md");
 export const BEGIN_MARKER = "<!-- BEGIN GENERATED: module-map (npm run docs:arch) -->";
 export const END_MARKER = "<!-- END GENERATED: module-map -->";
 
+export const CLI_SPEC = Object.freeze({
+	name: "docs-arch.mjs",
+	usage: "usage: docs-arch.mjs [--write]",
+	modes: [
+		{
+			name: "check",
+			optional: ["--write"],
+			valueFlags: [],
+			positional: { min: 0, max: 0 },
+		},
+	],
+});
+
 /**
  * Every top-level src/*.ts in `root` must open with exactly one purpose line. `root` defaults to this script's
  * own checkout, so a caller that names none keeps the behaviour it had before the root was a parameter

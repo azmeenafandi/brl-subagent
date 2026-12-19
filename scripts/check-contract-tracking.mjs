@@ -39,11 +39,24 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 /** The checkout this script lives in — the CLI's root, never a path typed by a caller. */
 export const ROOT = join(HERE, "..");
 
-/** The tracked project-local dispatch contract: the ten presets and templates, the README and whatever
+/** The tracked project-local dispatch contract: the presets and templates, the README and whatever
  * the next unit adds. One constant, so the check and the ignore rules cannot name different directories. */
 export const CONTRACT_DIR = join(".pi", "brl-subagent");
 
 export const EXIT = Object.freeze({ OK: 0, DRIFT: 1, USAGE: 2 });
+
+export const CLI_SPEC = Object.freeze({
+	name: "check-contract-tracking.mjs",
+	usage: "usage: check-contract-tracking.mjs",
+	modes: [
+		{
+			name: "check",
+			optional: [],
+			valueFlags: [],
+			positional: { min: 0, max: 0 },
+		},
+	],
+});
 
 /** The fix each untracked file carries — commit it, or move it to the tier that is nobody else's. */
 const UNTRACKED_HINT = "commit it (or move it to ~/.pi/agent/brl-subagent/ for a personal variant)";

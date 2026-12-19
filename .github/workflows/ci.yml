@@ -74,6 +74,11 @@ jobs:
       # project's contract) or moved to ~/.pi/agent/brl-subagent/ (a personal variant); an untracked file and
       # a tracked-but-missing file both fail, one line each, because the two fixes are different.
       - run: node scripts/check-contract-tracking.mjs
+      # Tool CLI interface check (issue #653, row 246): every `node scripts/<tool>.mjs …` invocation
+      # in the tracked dispatch corpus (`.pi/skills`, `.pi/brl-subagent/{presets,templates}`) must
+      # match that tool's exported `CLI_SPEC`. Unknown flags, missing required flags, unknown tools
+      # or missing specs fail CI instead of blocking a dispatched reviewer at runtime.
+      - run: node scripts/check-brief-usage.mjs
       # The factory vocabulary (#606): `.development/VOCABULARY.md` names the concepts delegated work already
       # uses — dispatch, spawn, run, subagent — and the one enforced synonym (`worker` → `subagent`). The data
       # file is validated first (a duplicate concept, a bad status or an empty canonical is its own
@@ -81,6 +86,12 @@ jobs:
       # marked `forward`.
       - run: node scripts/check-vocabulary.mjs
       - run: node scripts/check-changelog.mjs --branch "${{ github.base_ref || github.ref_name }}"
+      # Spec evidence guard (#659): verify PR-touched specs under .development/investigations/*spec*.md.
+      # Gated to non-release PRs (base != main): task PRs targeting dev are checked against their PR head,
+      # while release PRs (dev -> main) do not retroactively re-check older specs whose repo state moved.
+      - name: Spec evidence (PR-touched specs)
+        if: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' }}
+        run: node scripts/spec-evidence.mjs --check --diff "${{ github.event.pull_request.base.sha }}...HEAD"
       # Permanent guard for the sprint-metrics window parser (issue #336): a
       # time-suffixed bound must not silently drop its day (pre-fix: 22 vs 68).
       - run: python3 .pi/skills/worktree/sprint-metrics.py --selftest

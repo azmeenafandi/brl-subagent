@@ -11,7 +11,7 @@ dates, and historical framing. The binding rules (with their numbers) live in
 - [Rule 5 — ALL code changes go through a branch + worktree](#rule-5)
 - [Rule 6 — Release checkpoint for extension-code changes](#rule-6)
 - [Rule 7 — Delegation threshold](#rule-7)
-- [Rule 8 — "Fixes #N" in commit + PR bodies](#rule-8)
+- [Rule 8 — issue closure is branch-aware](#rule-8)
 - [Rule 9 — Verify outputs, not existence](#rule-9)
 - [Rule 11 — Recurrence escalation](#rule-11)
 - [Rule 12 — Environment before theory](#rule-12)
@@ -24,6 +24,7 @@ dates, and historical framing. The binding rules (with their numbers) live in
 - [Rule 19 — Coverage assertion](#rule-19)
 - [Rule 20 — Target assertion](#rule-20)
 - [Rule 21 — Claims cite their evidence](#rule-21)
+- [Rule 24 — A dispatched agent's probes must be isolated from the host](#rule-24)
 
 ## Rule 2
 
@@ -106,10 +107,19 @@ dates, and historical framing. The binding rules (with their numbers) live in
 
 ## Rule 8
 
-8. **"Fixes #N" in commit + PR bodies.** GitHub only auto-closes issues on
-   the magic keyword. "issue #N" or "part of #N" does NOT close — stale
-   issues are how drift starts. Every commit/PR that fully resolves an issue
-   uses `Fixes #N` (or `Closes #N`) in the body.
+8. **Issue closure is branch-aware (Rule 8).** GitHub auto-closes an issue
+   from a closing keyword (`Fixes #N`, `Closes #N`) **only against the default
+   branch (`main`)**. Every task PR here targets `dev`, so a `dev`-targeted PR
+   never closes its issue — the keyword registers as a plain reference and the
+   issue stays open (stale issues are how drift starts). "issue #N" or
+   "part of #N" does not close either. Every commit/PR that fully resolves an
+   issue still names it with `Fixes #N` (or `Closes #N`) in the body, but
+   closure happens through one of:
+   - `Closes #N` in the `dev → main` release PR body, or in the release merge
+     commit body pushed to `main`;
+   - `Fixes #N` in a commit message that lands on `main`;
+   - a manual `gh issue close <n> --reason completed` with a receipt naming the
+     merge commit and the gate evidence.
 
 ## Rule 9
 
@@ -348,9 +358,9 @@ dates, and historical framing. The binding rules (with their numbers) live in
     - **State** ("nothing is in flight", "the tree is clean") → the command that showed it.
     The #204 class applied to prose: a partial or absent observation presented as complete.
 
-## Rule 23
+## Rule 24
 
-23. **A dispatched agent's probes must be isolated from the host (Rule 23 — the probe-isolation class).**
+24. **A dispatched agent's probes must be isolated from the host (Rule 24 — the probe-isolation class).**
     A scratch directory is not isolation; the *environment* is what leaks. Provenance: 2026-11-07, the #449
     plan critique inherited this harness's environment and ran a real agentic `pi` CLI against OpenRouter's
     `anthropic/claude-fable-5` — four turns, **$0.0698915** — and its shell also ran `env | grep PI_`,

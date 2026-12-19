@@ -5,10 +5,12 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+    ignore:
+      # pi host packages — versions track pi upstream, bumped manually on parity syncs
+      - dependency-name: "@earendil-works/*"
+      # exact pi host pin (1.3.27); move only when pi's own pin moves
+      - dependency-name: "typebox"
     groups:
-      pi-sdk:
-        patterns:
-          - "@earendil-works/*"
       other:
         patterns:
           - "jiti"

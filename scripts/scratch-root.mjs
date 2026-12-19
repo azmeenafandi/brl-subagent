@@ -60,6 +60,19 @@ export const COMMANDS = Object.freeze({
 	append: { min: 1, max: 1 },
 });
 
+export const CLI_SPEC = Object.freeze({
+	name: "scratch-root.mjs",
+	usage: USAGE,
+	helpFlags: ["--help", "-h"],
+	modes: Object.entries(COMMANDS).map(([subcommand, positional]) => ({
+		name: subcommand,
+		subcommand,
+		optional: ["--root", "--json"],
+		valueFlags: ["--root"],
+		positional,
+	})),
+});
+
 /** `{ ok: true, command, root, positional, json }` or `{ ok: false, message }` — never throws. */
 export function parseArgs(argv) {
 	const parsed = { command: "", root: defaultRoot(), json: false, positional: [] };
