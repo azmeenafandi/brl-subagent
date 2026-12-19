@@ -1552,6 +1552,63 @@ describe("seam L — crash finalization and the single release", () => {
 		expect(textOf(result)).not.toContain(workdir);
 		expect(textOf(result)).toContain("<cwd>/secret.txt");
 	});
+
+	it("Minor 1: foreground worktree crash settles worktree and appends teardown summary to crash result", async () => {
+		const { createTempGitRepo } = await import("./fixtures/temp-git-repo");
+		const { __setScratchRoot } = await import("../scratch-spawn");
+		const { __setWorktreeStateDir } = await import("../worktree-state");
+		const gitMod = await import("../git");
+		const realGit = await vi.importActual<typeof import("../git")>("../git");
+		const repo = await createTempGitRepo("brl-s6-wt-crash-");
+		const wtScratch = mkdtempSync(join(tmpdir(), "brl-s6-wt-scratch-"));
+		const wtStateDir = mkdtempSync(join(tmpdir(), "brl-s6-wt-state-"));
+
+		const repoRootMock = vi.mocked(gitMod.getRepoRoot);
+		const headMock = vi.mocked(gitMod.getHeadState);
+		const prevRepoImpl = repoRootMock.getMockImplementation();
+		const prevHeadImpl = headMock.getMockImplementation();
+		repoRootMock.mockImplementation(realGit.getRepoRoot);
+		headMock.mockImplementation(realGit.getHeadState);
+		__setScratchRoot(wtScratch);
+		__setWorktreeStateDir(wtStateDir);
+
+		try {
+			const h = makeHarness();
+			runner.runSubagent.mockRejectedValueOnce(new Error("runner boom"));
+			const result = await h.tool.execute(
+				"call-l-wt",
+				{
+					task: "summarize the design notes",
+					gitMode: "worktree",
+					worktreePolicy: "keep-branch",
+					cwd: repo,
+				} as never,
+				undefined,
+				undefined,
+				{ ...makeCtx(), cwd: repo } as ExtensionContext,
+			);
+
+			expect(result.isError).toBe(true);
+			expect(textOf(result)).toContain("Subagent crashed: runner boom");
+			expect(textOf(result)).toContain("Worktree teardown:");
+			expect(textOf(result)).toContain("discarded (no changes)");
+			expect((result.details as { worktreeOutcome?: string } | undefined)?.worktreeOutcome).toBe(
+				"discarded (no changes)",
+			);
+			expect(allLiveFinalized(h)).toBe(true);
+			expect(h.state.activeSubagents).toBe(0);
+		} finally {
+			if (prevRepoImpl) repoRootMock.mockImplementation(prevRepoImpl);
+			else repoRootMock.mockImplementation(() => "/repo");
+			if (prevHeadImpl) headMock.mockImplementation(prevHeadImpl);
+			else headMock.mockImplementation(() => git.head);
+			__setScratchRoot(undefined);
+			__setWorktreeStateDir(undefined);
+			rmSync(repo, { recursive: true, force: true });
+			rmSync(wtScratch, { recursive: true, force: true });
+			rmSync(wtStateDir, { recursive: true, force: true });
+		}
+	});
 });
 
 // A file the later seam describes use: proving `processChecks` is off keeps the

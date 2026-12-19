@@ -33,8 +33,8 @@ import { acquireSlot, releaseSlot, repaintStatus } from "./concurrency";
 import { Intercom } from "./messaging";
 import { runModePrologue } from "./mode-prologue";
 import { modelIsAvailable, parseModelString } from "./model-availability";
-import { shouldDropUnitTimeout, THINKING_UNIT_TIMEOUT_DROP_NOTICE, type UnitShape } from "./params";
-import { formatValidationWarnings, rejection, resolveModeModel, validateUnitPrePass } from "./prelude";
+import { resolveGitMode, shouldDropUnitTimeout, THINKING_UNIT_TIMEOUT_DROP_NOTICE, type UnitShape } from "./params";
+import { formatValidationWarnings, rejection, rejectWorktreeInUnsupportedMode, resolveModeModel, validateUnitPrePass } from "./prelude";
 import { buildSubagentPrompt, describePromptMode } from "./prompt";
 import { runSubagent } from "./runner";
 import { buildCrashResult, capOutput, sanitizeErrorMessage } from "./sanitize";
@@ -346,6 +346,12 @@ function rejectedUnitResult(
 		ctx: ExtensionContext,
 		guard: BatchGuardContext,
 	): Promise<ToolResult<SubagentResult | ChainDetails | undefined>> {
+		const worktreeUnsupported = rejectWorktreeInUnsupportedMode(
+			"chain",
+			resolveGitMode(params.gitMode, params.preset, state.config.gitMode),
+		);
+		if (worktreeUnsupported) return worktreeUnsupported;
+
 		const chainSteps: SubTaskParams[] = params.chain!;
 
 		// Issue #133: dispatch-start timestamp — the aggregate run entry's
@@ -750,6 +756,12 @@ function rejectedUnitResult(
 		ctx: ExtensionContext,
 		guard: BatchGuardContext,
 	): Promise<ToolResult<SubagentResult | ParallelDetails | undefined>> {
+		const worktreeUnsupported = rejectWorktreeInUnsupportedMode(
+			"parallel",
+			resolveGitMode(params.gitMode, params.preset, state.config.gitMode),
+		);
+		if (worktreeUnsupported) return worktreeUnsupported;
+
 		const taskList: SubTaskParams[] = params.tasks!;
 
 		// Mode prologue (issue #379): cost → depth → resolve → targets →
@@ -1126,6 +1138,12 @@ function rejectedUnitResult(
 		ctx: ExtensionContext,
 		guard: BatchGuardContext,
 	): Promise<ToolResult<SubagentResult | GraphDetails | undefined>> {
+		const worktreeUnsupported = rejectWorktreeInUnsupportedMode(
+			"graph",
+			resolveGitMode(params.gitMode, params.preset, state.config.gitMode),
+		);
+		if (worktreeUnsupported) return worktreeUnsupported;
+
 		const graphTasks: GraphTask[] = params.graph!;
 
 		// Issue #133: dispatch-start timestamp — the aggregate run entry's

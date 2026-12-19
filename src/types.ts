@@ -263,7 +263,19 @@ export interface CircuitBreakerState {
 	degradedThinkingLevel?: ThinkingLevel;
 }
 
-export type GitMode = "branch" | "none";
+export const GIT_MODES = ["branch", "worktree", "none"] as const;
+export type GitMode = (typeof GIT_MODES)[number];
+
+export function isGitMode(value: unknown): value is GitMode {
+	return typeof value === "string" && (GIT_MODES as readonly string[]).includes(value);
+}
+
+export const WORKTREE_POLICIES = ["keep-branch", "diff-and-discard", "auto-merge"] as const;
+export type WorktreePolicy = (typeof WORKTREE_POLICIES)[number];
+
+export function isWorktreePolicy(value: unknown): value is WorktreePolicy {
+	return typeof value === "string" && (WORKTREE_POLICIES as readonly string[]).includes(value);
+}
 
 export interface SLAMetrics {
 	errorCategoryBreakdown: Record<string, number>;
@@ -399,6 +411,7 @@ export interface SnapshotParams {
 	 */
 	background?: boolean;
 	gitMode?: string;
+	worktreePolicy?: WorktreePolicy;
 	approvalMode?: string;
 	force?: boolean;
 	/**
@@ -587,6 +600,7 @@ export interface SubagentResult {
 	// P3: Git integration fields
 	gitBranch?: string;
 	gitDiff?: string;
+	worktreeOutcome?: string;
 	// P4: Change approval workflow
 	approved?: boolean;
 }
@@ -618,6 +632,7 @@ export interface SubTaskParams {
 	tools?: string[];
 	excludeTools?: string[];
 	noBuiltinTools?: boolean;
+	worktreePolicy?: WorktreePolicy;
 }
 
 /** Result of a single subtask execution. */
@@ -635,6 +650,7 @@ export interface SubTaskResult {
 	errorCategory?: ErrorCategory;
 	gitBranch?: string;
 	gitDiff?: string;
+	worktreeOutcome?: string;
 	/**
 	 * Issue #474: the worktree-state block for a FAILED unit, probed at that
 	 * unit's OWN cwd (a step may declare one, distinct from the dispatch cwd).
@@ -1339,9 +1355,9 @@ export function isSubagentStateShape(value: unknown): value is SubagentState {
 		if (typeof v.maxSubagentDepth !== "number" || v.maxSubagentDepth < 0) return false;
 	}
 
-	// gitMode must be "branch" or "none" if present
+	// gitMode must be "branch", "worktree", or "none" if present
 	if (v.gitMode !== undefined) {
-		if (v.gitMode !== "branch" && v.gitMode !== "none") return false;
+		if (!isGitMode(v.gitMode)) return false;
 	}
 
 	// approvalMode must be "auto", "writes", or "always" if present

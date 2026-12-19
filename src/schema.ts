@@ -66,6 +66,23 @@ const STEP_PRIORITY_FIELD = {
 	),
 };
 
+/** Per-unit worktree teardown policy — tasks[] only (not chain[] or graph[]). */
+const STEP_WORKTREE_POLICY_FIELD = {
+	worktreePolicy: Type.Optional(
+		Type.Union(
+			[
+				Type.Literal("keep-branch"),
+				Type.Literal("diff-and-discard"),
+				Type.Literal("auto-merge"),
+			],
+			{
+				description:
+					"Worktree teardown policy override for this subtask: 'keep-branch', 'diff-and-discard', or 'auto-merge'.",
+			},
+		),
+	),
+};
+
 const STEP_TAIL_FIELDS = {
 	cwd: Type.Optional(Type.String({})),
 	timeout: Type.Optional(Type.Number({})),
@@ -209,9 +226,27 @@ export const delegateTaskParamsSchema = Type.Object({
 				Type.String({
 					description:
 						"Git integration mode for this subagent call. " +
-						"'branch' creates a work branch, captures the diff, and switches back. " +
+						"'worktree' runs the subagent in an isolated linked git worktree on a new branch without touching the host checkout. " +
+						"'branch' creates a work branch in-place, captures the diff, and switches back. " +
 						"'none' (default) does nothing. Falls back to the configured default.",
 				}),
+			),
+			worktreePolicy: Type.Optional(
+				Type.Union(
+					[
+						Type.Literal("keep-branch"),
+						Type.Literal("diff-and-discard"),
+						Type.Literal("auto-merge"),
+					],
+					{
+						description:
+							"Teardown policy when gitMode is 'worktree': " +
+							"'keep-branch' removes the worktree and keeps a non-empty work branch; " +
+							"'diff-and-discard' removes the worktree and deletes the branch after capturing the diff; " +
+							"'auto-merge' removes the worktree and merges into the host base branch if clean (falling back to 'keep-branch' otherwise). " +
+							"Defaults to 'keep-branch' for background and tasks, and follows approvalMode for single foreground.",
+					},
+				),
 			),
 			retryOnTimeout: Type.Optional(
 				Type.Boolean({
@@ -275,6 +310,7 @@ export const delegateTaskParamsSchema = Type.Object({
 				...STEP_HEAD_FIELDS,
 				...STEP_THINKING_LEVEL_FIELD,
 				...STEP_PRIORITY_FIELD,
+				...STEP_WORKTREE_POLICY_FIELD,
 				...STEP_TAIL_FIELDS,
 			}), {
 				description: "Parallel tasks to execute concurrently. All tasks run regardless of individual failures. Max " + MAX_PARALLEL_TASKS + " tasks."

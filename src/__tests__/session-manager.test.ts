@@ -67,7 +67,8 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
 });
 
 // W4: mock the git module so branch lifecycle tests never touch a real repo.
-vi.mock("../git", () => ({
+vi.mock("../git", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../git")>()),
 	getCurrentBranch: mocks.git.getCurrentBranch,
 	getHeadState: mocks.git.getHeadState,
 	createWorkBranch: mocks.git.createWorkBranch,
@@ -1029,7 +1030,7 @@ function readLog(): string {
 // would be dropped (none exists) — the direction of error is extra red, never a
 // silent pass.
 const EXPECTED_SETTLE_WINDOW =
-	"run.acceptedAt = new Date().toISOString();\ntry {\npersistRunRecord(pi, run, \"background\");\n} catch (err) {\nrun.acceptedAt = null;\nfailPreStart(neverIssued(err));\nthrow err;\n}\nlet runPromise: Promise<unknown>;\nlet resolveSettled!: () => void;\nlet rejectSettled!: (reason: unknown) => void;\nconst settled = new Promise<void>((resolve, reject) => {\nresolveSettled = resolve;\nrejectSettled = reject;\n});\nconst markSettleEntry = (kind: 'success' | 'fault'): void => {\ntry {\nlog.debug(`spawnBackgroundSession: settle body entered for ${id} (${kind})`);\n} catch {\n}\n};\nconst onSettled = (): void => {\nmarkSettleEntry('success');                         // FIRST statement\nif (deadlineHandle) clearTimeout(deadlineHandle);   // deadline clear, second\ntry {\nconst projectedMessages = session.messages;\nconst lastAssistant = [...(projectedMessages ?? [])].reverse().find(m => m.role === 'assistant');\nconst terminalStopReason = lastAssistant?.stopReason;\nconst assistantEvidence: AssistantEvidence = Array.isArray(projectedMessages)\n? projectedMessages.some((m) => m.role === 'assistant') ? 'present' : 'absent'\n: 'unknown';\nconst aborted = agent.status === 'stopped' || terminalStopReason === 'aborted';\nif (aborted) {\nif (agent.status !== 'stopped') {\nstampAgentKind(agent, 'aborted', 'aborted');\nupdateAgentStatus(id, 'stopped');\ntranscript.completeTranscript(id, 'stopped');\n}\nfinalizeAbortedRun(\ncleanupWorkBranch(),\nterminalStopReason && terminalStopReason !== 'stop'\n? terminalStopReason\n: 'aborted',\n);\nreturn;\n}\nconst providerErrorMessage =\nlastAssistant?.errorMessage ?? session.state?.errorMessage;\nconst outcome = classifyTerminalOutcome(terminalStopReason, providerErrorMessage, {\nassistantEvidence,\n});\nif (outcome.status === 'failed') {\nagent.status = 'failed';\nagent.completedAt = Date.now();\nconst failureReason =\nassistantEvidence === 'absent'\n? providerErrorMessage\n? `${NO_ASSISTANT_OUTPUT_REASON}\\n${providerErrorMessage}`\n: NO_ASSISTANT_OUTPUT_REASON\n: (providerErrorMessage ?? defaultTerminalMessage(terminalStopReason));\nconst sanitizedError = sanitizeErrorMessage(failureReason, effectiveCwd);\nagent.error = sanitizedError;\nconst gitInfo = cleanupWorkBranch();\nagent.result = {\n...(agent.result ?? {}),\nexitCode: 1,\nmessages: agent.result?.messages ?? [],\nstderr: agent.result?.stderr ?? '',\nusage: agent.result?.usage ?? EMPTY_USAGE,\nstopReason: terminalStopReason,\nerrorMessage: sanitizedError,\nerrorCategory: outcome.errorCategory,\n...(gitInfo.gitBranch\n? { gitBranch: gitInfo.gitBranch, gitDiff: gitInfo.gitDiff }\n: {}),\n} as SubagentResult;\ncaptureAndReleaseSession(sanitizedError);\nrecordSessionUsage();\nagents.set(id, agent);\npersistAgent(agent);\nfinalizeRunEntry('failed', sanitizedError, {\nstopReason: terminalStopReason,\nerrorCategory: outcome.errorCategory,\n});\ntranscript.completeTranscript(id, 'failed');\neventBus.emit(eventBus.createEvent('subagent:failed', id, { error: sanitizedError }));\nreturn;\n}\nagent.status = 'completed';\nagent.completedAt = Date.now();\nconst gitInfo = cleanupWorkBranch();\nif (gitInfo.gitBranch) {\nagent.result = {\n...(agent.result ?? {}),\nexitCode: 0,\nmessages: [],\nstderr: '',\nusage: agent.result?.usage ?? EMPTY_USAGE,\nstopReason: terminalStopReason ?? 'stop',\ngitBranch: gitInfo.gitBranch,\ngitDiff: gitInfo.gitDiff,\n} as SubagentResult;\n}\ncaptureAndReleaseSession();\nrecordSessionUsage();\nagents.set(id, agent);\npersistAgent(agent);\nfinalizeRunEntry('done', undefined, { stopReason: terminalStopReason ?? 'stop' });\ntranscript.completeTranscript(id, 'completed');\neventBus.emit(eventBus.createEvent('subagent:completed', id, {}));\n} catch (err) {\nsafeLog(() =>\nlog.error(`spawnBackgroundSession: completion handler failed for ${id}`, {\nerror: thrownMessage(err),\n}),\n);\nmarkTerminalBestEffort('completed');\n}\n};\nconst onSettleFault = (reason: unknown): void => {\nmarkSettleEntry('fault');                           // FIRST statement\nif (deadlineHandle) clearTimeout(deadlineHandle);   // deadline clear, second\ntry {\nconst err = normalizeThrown(reason);              // D5: TOTAL, never throws\nconst gitInfo = cleanupWorkBranch();\nif (agent.status === 'stopped') {\nfinalizeAbortedRun(gitInfo, 'aborted');\ntranscript.completeTranscript(id, 'stopped');\nreturn;\n}\nagent.status = 'failed';\nagent.completedAt = Date.now();\nconst sanitizedError = sanitizeErrorMessage(err.message, effectiveCwd);\nagent.error = sanitizedError;\nagent.result = {\n...(agent.result ?? {}),\nexitCode: 1,\nmessages: agent.result?.messages ?? [],\nstderr: agent.result?.stderr ?? '',\nusage: agent.result?.usage ?? EMPTY_USAGE,\nstopReason: 'error',\nerrorMessage: sanitizedError,\n...(gitInfo.gitBranch\n? { gitBranch: gitInfo.gitBranch, gitDiff: gitInfo.gitDiff }\n: {}),\n} as SubagentResult;\ncaptureAndReleaseSession(sanitizedError);\nrecordSessionUsage();\nagents.set(id, agent);\npersistAgent(agent);\nfinalizeRunEntry('failed', sanitizedError, { stopReason: 'error' });\ntranscript.completeTranscript(id, 'failed');\neventBus.emit(eventBus.createEvent('subagent:failed', id, { error: sanitizedError }));\n} catch (err) {\nsafeLog(() =>\nlog.error(`spawnBackgroundSession: completion handler failed for ${id}`, {\nerror: thrownMessage(err),\n}),\n);\nmarkTerminalBestEffort('failed');\n}\n};\nsettled.then(onSettled).catch(onSettleFault);\ntry {\nrunPromise = session.prompt(wrapTask(params.task));\n} catch (err) {\nconst reason = thrownMessage(err);                          // D5: total\nfailPreStart(sanitizeErrorMessage(reason, effectiveCwd));    // D5: contained, never throws\nthrow err;                                                  // D6: deferred NOT settled\n}\ntry {\nvoid Promise.prototype.then.call(runPromise, resolveSettled, rejectSettled);   // D2.3\n} catch (err) {\nsafeLog(() =>                                                // a sensor, not a new fault\nlog.error(\n`spawnBackgroundSession: settle routing failed for ${id} — the run is unmonitored; its deadline remains the only bound`,\n{ error: thrownMessage(err) },\n),\n);\n}";
+	"run.acceptedAt = new Date().toISOString();\ntry {\npersistRunRecord(pi, run, \"background\");\n} catch (err) {\nrun.acceptedAt = null;\nfailPreStart(neverIssued(err));\nthrow err;\n}\nlet runPromise: Promise<unknown>;\nlet resolveSettled!: () => void;\nlet rejectSettled!: (reason: unknown) => void;\nconst settled = new Promise<void>((resolve, reject) => {\nresolveSettled = resolve;\nrejectSettled = reject;\n});\nconst markSettleEntry = (kind: 'success' | 'fault'): void => {\ntry {\nlog.debug(`spawnBackgroundSession: settle body entered for ${id} (${kind})`);\n} catch {\n}\n};\nconst onSettled = async (): Promise<void> => {\nmarkSettleEntry('success');                         // FIRST statement\nif (deadlineHandle) clearTimeout(deadlineHandle);   // deadline clear, second\nlet settleFallback: AgentStatus = 'completed';\ntry {\nconst projectedMessages = session.messages;\nconst lastAssistant = [...(projectedMessages ?? [])].reverse().find(m => m.role === 'assistant');\nconst terminalStopReason = lastAssistant?.stopReason;\nconst assistantEvidence: AssistantEvidence = Array.isArray(projectedMessages)\n? projectedMessages.some((m) => m.role === 'assistant') ? 'present' : 'absent'\n: 'unknown';\nconst aborted = agent.status === 'stopped' || terminalStopReason === 'aborted';\nif (aborted) {\nif (agent.status !== 'stopped') {\nstampAgentKind(agent, 'aborted', 'aborted');\nupdateAgentStatus(id, 'stopped');\ntranscript.completeTranscript(id, 'stopped');\n}\nconst gitInfo = worktreeHandle\n? await settleWorktreeAsync({ aborted: true })\n: cleanupWorkBranch();\nfinalizeAbortedRun(\ngitInfo,\nterminalStopReason && terminalStopReason !== 'stop'\n? terminalStopReason\n: 'aborted',\n);\nreturn;\n}\nconst providerErrorMessage =\nlastAssistant?.errorMessage ?? session.state?.errorMessage;\nconst outcome = classifyTerminalOutcome(terminalStopReason, providerErrorMessage, {\nassistantEvidence,\n});\nif (outcome.status === 'failed') {\nsettleFallback = 'failed';\nconst failureReason =\nassistantEvidence === 'absent'\n? providerErrorMessage\n? `${NO_ASSISTANT_OUTPUT_REASON}\\n${providerErrorMessage}`\n: NO_ASSISTANT_OUTPUT_REASON\n: (providerErrorMessage ?? defaultTerminalMessage(terminalStopReason));\nconst sanitizedError = sanitizeErrorMessage(failureReason, effectiveCwd);\nconst retainForTransportRetry = isTransportRetryable({\nstatus: 'failed',\nerrorCategory: outcome.errorCategory,\nerrorMessage: sanitizedError,\nattempt: run.attempt,\noriginalParams: run.originalParams,\n});\nconst gitInfo: GitTeardownInfo = worktreeHandle\n? await settleWorktreeAsync({ failed: true, retainForTransportRetry })\n: cleanupWorkBranch();\nagent.status = 'failed';\nagent.completedAt = Date.now();\nagent.error = sanitizedError;\nagent.result = {\n...(agent.result ?? {}),\nexitCode: 1,\nmessages: agent.result?.messages ?? [],\nstderr: agent.result?.stderr ?? '',\nusage: agent.result?.usage ?? EMPTY_USAGE,\nstopReason: terminalStopReason,\nerrorMessage: sanitizedError,\nerrorCategory: outcome.errorCategory,\n...(gitInfo.gitBranch\n? {\ngitBranch: gitInfo.gitBranch,\ngitDiff: gitInfo.gitDiff,\n...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),\n}\n: {}),\n} as SubagentResult;\ncaptureAndReleaseSession(sanitizedError);\nrecordSessionUsage();\nagents.set(id, agent);\npersistAgent(agent);\nfinalizeRunEntry('failed', sanitizedError, {\nstopReason: terminalStopReason,\nerrorCategory: outcome.errorCategory,\n});\ntranscript.completeTranscript(id, 'failed');\neventBus.emit(eventBus.createEvent('subagent:failed', id, { error: sanitizedError }));\nreturn;\n}\nconst gitInfo: GitTeardownInfo = worktreeHandle\n? await settleWorktreeAsync({ failed: false, aborted: false })\n: cleanupWorkBranch();\nagent.status = 'completed';\nagent.completedAt = Date.now();\nif (gitInfo.gitBranch) {\nagent.result = {\n...(agent.result ?? {}),\nexitCode: 0,\nmessages: [],\nstderr: '',\nusage: agent.result?.usage ?? EMPTY_USAGE,\nstopReason: terminalStopReason ?? 'stop',\ngitBranch: gitInfo.gitBranch,\ngitDiff: gitInfo.gitDiff,\n...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),\n} as SubagentResult;\n}\ncaptureAndReleaseSession();\nrecordSessionUsage();\nagents.set(id, agent);\npersistAgent(agent);\nfinalizeRunEntry('done', undefined, { stopReason: terminalStopReason ?? 'stop' });\ntranscript.completeTranscript(id, 'completed');\neventBus.emit(eventBus.createEvent('subagent:completed', id, {}));\n} catch (err) {\nsafeLog(() =>\nlog.error(`spawnBackgroundSession: completion handler failed for ${id}`, {\nerror: thrownMessage(err),\n}),\n);\nmarkTerminalBestEffort(settleFallback);\n}\n};\nconst onSettleFault = async (reason: unknown): Promise<void> => {\nmarkSettleEntry('fault');                           // FIRST statement\nif (deadlineHandle) clearTimeout(deadlineHandle);   // deadline clear, second\ntry {\nconst err = normalizeThrown(reason);              // D5: TOTAL, never throws\nif (agent.status === 'stopped') {\nconst gitInfo = worktreeHandle\n? await settleWorktreeAsync({ aborted: true })\n: cleanupWorkBranch();\nfinalizeAbortedRun(gitInfo, 'aborted');\ntranscript.completeTranscript(id, 'stopped');\nreturn;\n}\nconst sanitizedError = sanitizeErrorMessage(err.message, effectiveCwd);\nconst faultErrorCategory = classifyFailure('failed', sanitizedError);\nconst retainForTransportRetry = isTransportRetryable({\nstatus: 'failed',\nerrorCategory: faultErrorCategory,\nerrorMessage: sanitizedError,\nattempt: run.attempt,\noriginalParams: run.originalParams,\n});\nconst gitInfo: GitTeardownInfo = worktreeHandle\n? await settleWorktreeAsync({ failed: true, retainForTransportRetry })\n: cleanupWorkBranch();\nagent.status = 'failed';\nagent.completedAt = Date.now();\nagent.error = sanitizedError;\nagent.result = {\n...(agent.result ?? {}),\nexitCode: 1,\nmessages: agent.result?.messages ?? [],\nstderr: agent.result?.stderr ?? '',\nusage: agent.result?.usage ?? EMPTY_USAGE,\nstopReason: 'error',\nerrorMessage: sanitizedError,\n...(gitInfo.gitBranch\n? {\ngitBranch: gitInfo.gitBranch,\ngitDiff: gitInfo.gitDiff,\n...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),\n}\n: {}),\n} as SubagentResult;\ncaptureAndReleaseSession(sanitizedError);\nrecordSessionUsage();\nagents.set(id, agent);\npersistAgent(agent);\nfinalizeRunEntry('failed', sanitizedError, { stopReason: 'error' });\ntranscript.completeTranscript(id, 'failed');\neventBus.emit(eventBus.createEvent('subagent:failed', id, { error: sanitizedError }));\n} catch (err) {\nsafeLog(() =>\nlog.error(`spawnBackgroundSession: completion handler failed for ${id}`, {\nerror: thrownMessage(err),\n}),\n);\nmarkTerminalBestEffort('failed');\n}\n};\nsettled.then(onSettled).catch(onSettleFault);\ntry {\nrunPromise = session.prompt(wrapTask(params.task));\n} catch (err) {\nconst reason = thrownMessage(err);                          // D5: total\nfailPreStart(sanitizeErrorMessage(reason, effectiveCwd));    // D5: contained, never throws\nthrow err;                                                  // D6: deferred NOT settled\n}\ntry {\nvoid Promise.prototype.then.call(runPromise, resolveSettled, rejectSettled);   // D2.3\n} catch (err) {\nsafeLog(() =>                                                // a sensor, not a new fault\nlog.error(\n`spawnBackgroundSession: settle routing failed for ${id} — the run is unmonitored; its deadline remains the only bound`,\n{ error: thrownMessage(err) },\n),\n);\n}";
 
 function settleWindow(src: string): string[] {
 	const lines = src.split("\n");
@@ -5009,3 +5010,209 @@ describe("issue #648 — the background settle appends the run's spend", () => {
 		}
 	});
 });
+
+describe("spawnBackgroundSession gitMode: 'worktree' (#684)", () => {
+	it("passes worktree cwd + re-anchored outputFile to session, retains on transport drop, and cleans up on settleCancelledRetry", async () => {
+		const { armRetry, cancelArmedRetry } = await import("../retry-armed");
+		const { readWorktreeState } = await import("../worktree-state");
+		const { createTempGitRepo, gitRun } = await import("./fixtures/temp-git-repo");
+		const realGit = await vi.importActual<typeof import("../git")>("../git");
+
+		const repo = await createTempGitRepo("brl-sm-wt-");
+		// Reset queued mockReturnValueOnce from beforeEach before delegating to real git.
+		mocks.git.getRepoRoot.mockReset().mockImplementation(realGit.getRepoRoot);
+		mocks.git.getHeadState.mockReset().mockImplementation(realGit.getHeadState);
+		mocks.git.newWorkBranchName.mockReset().mockImplementation(realGit.newWorkBranchName);
+		mocks.git.hasUncommittedChanges.mockReset().mockImplementation(realGit.hasUncommittedChanges);
+		mocks.git.commitAll.mockReset().mockImplementation(realGit.commitAll);
+		mocks.git.captureDiff.mockReset().mockImplementation(realGit.captureDiff);
+		mocks.git.captureWorkingDiff.mockReset().mockImplementation(realGit.captureWorkingDiff);
+		mocks.git.deleteBranch.mockReset().mockImplementation(realGit.deleteBranch);
+
+		try {
+			const hostOutput = join(repo, "reports", "out.md");
+			let rejectAttempt1!: (err: Error) => void;
+			mocks.session.prompt.mockImplementationOnce(
+				() => new Promise<void>((_, reject) => { rejectAttempt1 = reject; }),
+			);
+
+			const agent1 = await spawnBackgroundSession(fakePi as never, { ...fakeCtx, cwd: repo } as never, {
+				task: "worktree bg task",
+				cwd: repo,
+				gitMode: "worktree",
+				worktreePolicy: "keep-branch",
+				worktreeRepoRoot: repo,
+				outputFile: hostOutput,
+				systemPrompt: `Write findings to ${hostOutput}`,
+				originalParams: { background: true, gitMode: "worktree", worktreePolicy: "keep-branch" },
+			});
+
+			// Host cwd stays on agent.cwd while SDK session received the worktree cwd + re-anchored outputFile.
+			expect(agent1.cwd).toBe(repo);
+			expect(agent1.workBranch).toMatch(/^brl-subagent-/);
+			const sessionOpts = mocks.createAgentSession.mock.calls.at(-1)![0] as {
+				cwd: string;
+				resourceLoader: { options: { appendSystemPrompt?: string[] } };
+			};
+			expect(sessionOpts.cwd).not.toBe(repo);
+			expect(existsSync(sessionOpts.cwd)).toBe(true);
+			const promptText = (sessionOpts.resourceLoader.options.appendSystemPrompt ?? []).join("\n");
+			expect(promptText).toContain(join(sessionOpts.cwd, "reports", "out.md"));
+			expect(promptText).not.toContain(hostOutput);
+
+			// Attempt 1 writes partial work then dies with a transport error -> worktree retained!
+			writeFileSync(join(sessionOpts.cwd, "partial-wt.txt"), "attempt 1 work\n");
+			rejectAttempt1(new Error("Connection error."));
+			for (let i = 0; i < 10; i++) await Promise.resolve();
+
+			expect(getAgent(agent1.id)?.result?.worktreeOutcome).toBe("retained-for-retry");
+			expect(existsSync(sessionOpts.cwd)).toBe(true);
+			const held = readWorktreeState(agent1.id);
+			expect(held.state).toBe("ok");
+			if (held.state !== "ok") throw new Error("expected held record");
+
+			// Arm attempt 2 and cancel via stop_subagent before prompt -> settleCancelledRetry cleans up!
+			armRetry({ parentId: agent1.id, attempt: 2, armedAt: new Date().toISOString() });
+			cancelArmedRetry(agent1.id, 2);
+
+			const agent2 = await spawnBackgroundSession(fakePi as never, { ...fakeCtx, cwd: repo } as never, {
+				task: "worktree bg task",
+				cwd: repo,
+				gitMode: "worktree",
+				worktreePolicy: "keep-branch",
+				reuseWorktree: held.record,
+				resumeOf: agent1.id,
+				attempt: 2,
+				retryCause: "transport",
+			});
+
+			expect(agent2.status).toBe("stopped");
+			expect(existsSync(sessionOpts.cwd)).toBe(false);
+			expect(readWorktreeState(agent1.id).state).toBe("absent");
+			expect(readWorktreeState(agent2.id).state).toBe("absent");
+			expect(gitRun(repo, ["show", `${held.record.workBranch}:partial-wt.txt`])).toBe("attempt 1 work");
+		} finally {
+			rmSync(repo, { recursive: true, force: true });
+		}
+	});
+
+	it("Major 5 & Minor 2: rolls back worktree if persistRunRecord throws and stamps worktreeOutcome on failPreStart", async () => {
+		const { readWorktreeState, listWorktreeStates } = await import("../worktree-state");
+		const { createTempGitRepo, gitRun } = await import("./fixtures/temp-git-repo");
+		const realGit = await vi.importActual<typeof import("../git")>("../git");
+
+		const repo = await createTempGitRepo("brl-sm-wt-rb-");
+		mocks.git.getRepoRoot.mockReset().mockImplementation(realGit.getRepoRoot);
+		mocks.git.getHeadState.mockReset().mockImplementation(realGit.getHeadState);
+		mocks.git.newWorkBranchName.mockReset().mockImplementation(realGit.newWorkBranchName);
+		mocks.git.hasUncommittedChanges.mockReset().mockImplementation(realGit.hasUncommittedChanges);
+		mocks.git.commitAll.mockReset().mockImplementation(realGit.commitAll);
+		mocks.git.captureDiff.mockReset().mockImplementation(realGit.captureDiff);
+		mocks.git.captureWorkingDiff.mockReset().mockImplementation(realGit.captureWorkingDiff);
+		mocks.git.deleteBranch.mockReset().mockImplementation(realGit.deleteBranch);
+
+		const startSpy = vi.spyOn(transcriptModule, "startTranscript");
+		try {
+			// 1. Major 5: pi.appendEntry throws inside persistRunRecord -> worktree dir, branch & record rolled back.
+			fakePi.appendEntry.mockImplementationOnce(() => {
+				throw new Error("appendEntry disk full");
+			});
+			await expect(
+				spawnBackgroundSession(fakePi as never, { ...fakeCtx, cwd: repo } as never, {
+					task: "rollback on persistRunRecord throw",
+					cwd: repo,
+					gitMode: "worktree",
+					worktreePolicy: "keep-branch",
+					worktreeRepoRoot: repo,
+				}),
+			).rejects.toThrow("appendEntry disk full");
+
+			const rolledBackCwd = (mocks.createAgentSession.mock.calls.at(-1)![0] as { cwd: string }).cwd;
+			expect(existsSync(rolledBackCwd)).toBe(false);
+			expect(listWorktreeStates()).toHaveLength(0);
+			expect(gitRun(repo, ["branch", "--list", "brl-subagent-*"])).toBe("");
+
+			// 2. Minor 2 (part B): startTranscript throws -> failPreStart stamps worktreeOutcome & gitBranch onto agent.result.
+			startSpy.mockImplementationOnce(() => {
+				throw new Error("transcript init failed");
+			});
+			await expect(
+				spawnBackgroundSession(fakePi as never, { ...fakeCtx, cwd: repo } as never, {
+					task: "failPreStart worktree stamp",
+					cwd: repo,
+					gitMode: "worktree",
+					worktreePolicy: "keep-branch",
+					worktreeRepoRoot: repo,
+				}),
+			).rejects.toThrow("transcript init failed");
+
+			const failedId = (fakePi.appendEntry.mock.calls.at(-1)?.[1] as { id?: string } | undefined)?.id;
+			expect(failedId).toBeDefined();
+			const failedRecord = getAgent(failedId!);
+			expect(failedRecord?.status).toBe("failed");
+			expect(failedRecord?.result?.worktreeOutcome).toBe("discarded (no changes)");
+			expect(failedRecord?.result?.gitBranch).toMatch(/^brl-subagent-/);
+			expect(readWorktreeState(failedId!).state).toBe("absent");
+		} finally {
+			startSpy.mockRestore();
+			rmSync(repo, { recursive: true, force: true });
+		}
+	});
+
+	it("Major 6: does not expose torn terminal status while awaiting settleWorktreeAsync", async () => {
+		const { createTempGitRepo } = await import("./fixtures/temp-git-repo");
+		const realGit = await vi.importActual<typeof import("../git")>("../git");
+
+		const repo = await createTempGitRepo("brl-sm-wt-atomic-");
+		mocks.git.getRepoRoot.mockReset().mockImplementation(realGit.getRepoRoot);
+		mocks.git.getHeadState.mockReset().mockImplementation(realGit.getHeadState);
+		mocks.git.newWorkBranchName.mockReset().mockImplementation(realGit.newWorkBranchName);
+		mocks.git.hasUncommittedChanges.mockReset().mockImplementation(realGit.hasUncommittedChanges);
+		mocks.git.commitAll.mockReset().mockImplementation(realGit.commitAll);
+		mocks.git.captureDiff.mockReset().mockImplementation(realGit.captureDiff);
+		mocks.git.captureWorkingDiff.mockReset().mockImplementation(realGit.captureWorkingDiff);
+		mocks.git.deleteBranch.mockReset().mockImplementation(realGit.deleteBranch);
+
+		try {
+			let resolvePrompt!: () => void;
+			mocks.session.prompt.mockImplementationOnce(
+				() => new Promise<void>((resolve) => { resolvePrompt = resolve; }),
+			);
+			mocks.session.messages = [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "all done" }] }];
+
+			const agent = await spawnBackgroundSession(fakePi as never, { ...fakeCtx, cwd: repo } as never, {
+				task: "atomic settle check",
+				cwd: repo,
+				gitMode: "worktree",
+				worktreePolicy: "keep-branch",
+				worktreeRepoRoot: repo,
+			});
+			const wtCwd = (mocks.createAgentSession.mock.calls.at(-1)![0] as { cwd: string }).cwd;
+			writeFileSync(join(wtCwd, "done.txt"), "done\n");
+
+			// Trigger completion and inspect after 1 microtask (suspended inside await settleWorktreeAsync):
+			// status MUST still be 'running' (never 'completed' with undefined result/finalOutput).
+			resolvePrompt();
+			await Promise.resolve();
+			const mid = getAgent(agent.id);
+			if (mid?.status === "completed") {
+				expect(mid.result?.worktreeOutcome).toBeDefined();
+				expect(mid.finalOutput).toBeDefined();
+			} else {
+				expect(mid?.status).toBe("running");
+				expect(mid?.completedAt).toBeUndefined();
+			}
+
+			// After full settlement, status, result, and finalOutput are all populated together.
+			for (let i = 0; i < 10; i++) await Promise.resolve();
+			const final = getAgent(agent.id);
+			expect(final?.status).toBe("completed");
+			expect(final?.completedAt).toBeTypeOf("number");
+			expect(final?.result?.worktreeOutcome).toBe("kept-branch");
+			expect(final?.finalOutput).toBe("all done");
+		} finally {
+			rmSync(repo, { recursive: true, force: true });
+		}
+	});
+});
+

@@ -13,6 +13,7 @@ import type { Logger } from "./logging";
 import type { TranscriptMessage } from "./transcript-tail";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
+	isGitMode,
 	isSubagentStateShape,
 	isSubagentRunShape,
 	isInterruptedRun,
@@ -386,7 +387,7 @@ export class SessionState {
 		if (data.maxThinkingLevel) this.config.maxThinkingLevel = data.maxThinkingLevel;
 		if (data.maxParallel !== undefined) this.config.maxParallel = data.maxParallel;
 		if (data.maxSubagentDepth !== undefined) this.config.maxSubagentDepth = data.maxSubagentDepth;
-		this.config.gitMode = data.gitMode === "branch" ? "branch" : "none";
+		this.config.gitMode = isGitMode(data.gitMode) ? data.gitMode : "none";
 		this.config.approvalMode =
 			data.approvalMode === "auto" || data.approvalMode === "writes" || data.approvalMode === "always"
 				? data.approvalMode

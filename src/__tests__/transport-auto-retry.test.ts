@@ -98,6 +98,10 @@ import { SessionState } from "../state";
 import { backgroundSessionDir } from "../session-manager";
 import { isTransportRetryable, TRANSPORT_RETRY_TOAST } from "../transport-retry";
 import { CUSTOM_ENTRY_TYPES } from "../types";
+import { readWorktreeState, WORKTREE_STATE_VERSION, writeWorktreeState } from "../worktree-state";
+import { prepareWorktreeRun } from "../worktree-lifecycle";
+import { currentProcessOwner } from "../recovery";
+import { createTempGitRepo, gitRun } from "./fixtures/temp-git-repo";
 import { createTempEnv } from "./fixtures/temp-lifecycle";
 
 // ---------------------------------------------------------------------------
@@ -1073,3 +1077,160 @@ describe("transport auto-retry — a started-but-degraded retry (#439)", () => {
 		}
 	});
 });
+
+// ---------------------------------------------------------------------------
+// 5. Managed worktree reuse & cleanup on transport auto-retry (Issue #684)
+// ---------------------------------------------------------------------------
+
+describe("transport auto-retry — managed worktree reuse & cleanup (#684)", () => {
+	it("reuses attempt-1 worktree record on attempt 2 even when originalParams.gitMode is absent", async () => {
+		vi.useFakeTimers();
+		const runId = "bg-684-wt-reuse";
+		const repo = await createTempGitRepo("brl-retry-wt-reuse-");
+		let wtPath: string | undefined;
+		try {
+			const handle = prepareWorktreeRun({
+				runId,
+				repoRoot: repo,
+				hostCwd: repo,
+				kind: "background",
+				worktreePolicy: "auto-merge",
+				owner: currentProcessOwner(),
+			});
+			wtPath = handle.worktreePath;
+			registerSettledAgent(runId, "Connection error.");
+			// Omit gitMode from originalParams (simulating fan-out / global-default origin).
+			persistRunEntry(
+				settledRun({
+					id: runId,
+					originalParams: { background: true, model: "test/test-model", cwd: repo },
+				}),
+			);
+
+			await settle(runId);
+
+			expect(h.spawnBackgroundSession).toHaveBeenCalledTimes(1);
+			const spawnArgs = h.spawnBackgroundSession.mock.calls[0][2] as Record<string, unknown>;
+			expect(spawnArgs.gitMode).toBe("worktree");
+			expect(spawnArgs.worktreePolicy).toBe("auto-merge");
+			expect((spawnArgs.reuseWorktree as { worktreePath: string }).worktreePath).toBe(handle.worktreePath);
+		} finally {
+			if (wtPath) fs.rmSync(wtPath, { recursive: true, force: true });
+			fs.rmSync(repo, { recursive: true, force: true });
+			vi.clearAllTimers();
+			vi.useRealTimers();
+		}
+	});
+
+	it("finalizes held attempt-1 worktree (commits partial edits & removes dir) when retry spawn fails or is gate-refused", async () => {
+		vi.useFakeTimers();
+		const runId = "bg-684-wt-fail";
+		const repo = await createTempGitRepo("brl-retry-wt-fail-");
+		let wtPath: string | undefined;
+		try {
+			const handle = prepareWorktreeRun({
+				runId,
+				repoRoot: repo,
+				hostCwd: repo,
+				kind: "background",
+				worktreePolicy: "keep-branch",
+				owner: currentProcessOwner(),
+			});
+			wtPath = handle.worktreePath;
+			fs.writeFileSync(path.join(handle.effectiveCwd, "partial.txt"), "attempt 1 partial\n", "utf8");
+			const failedAgent = registerSettledAgent(runId, "Connection error.");
+			failedAgent.result = {
+				exitCode: 1,
+				messages: [],
+				stderr: "",
+				gitBranch: handle.workBranch,
+				worktreeOutcome: "retained-for-retry",
+			};
+			persistRunEntry(
+				settledRun({
+					id: runId,
+					originalParams: { background: true, model: "test/test-model", cwd: repo, gitMode: "worktree" },
+				}),
+			);
+			h.spawnBackgroundSession.mockRejectedValueOnce(new Error("pre-spawn gate refused"));
+
+			await settle(runId);
+
+			expect(fs.existsSync(handle.worktreePath)).toBe(false);
+			expect(readWorktreeState(runId).state).toBe("absent");
+			expect(gitRun(repo, ["branch", "--list", handle.workBranch])).toContain(handle.workBranch);
+			expect(gitRun(repo, ["show", `${handle.workBranch}:partial.txt`])).toBe("attempt 1 partial");
+			// Minor 2: wake reports retired outcome instead of stale "retained-for-retry".
+			const completions = messagesOfType("subagent-completion");
+			expect(completions).toHaveLength(1);
+			const wakeText = String(completions[0].message.content);
+			expect(wakeText).toContain("Worktree teardown:");
+			expect(wakeText).toContain("kept-branch (retry failed)");
+			expect(wakeText).toContain(handle.workBranch);
+			expect(wakeText).not.toContain("retained-for-retry");
+		} finally {
+			if (wtPath) fs.rmSync(wtPath, { recursive: true, force: true });
+			fs.rmSync(repo, { recursive: true, force: true });
+			vi.clearAllTimers();
+			vi.useRealTimers();
+		}
+	});
+
+	it("finalizes held attempt-1 worktree when pre-spawn gate rejects before spawnBackgroundSession", async () => {
+		vi.useFakeTimers();
+		const runId = "bg-684-wt-gate";
+		const repo = await createTempGitRepo("brl-retry-wt-gate-");
+		let wtPath: string | undefined;
+		try {
+			const handle = prepareWorktreeRun({
+				runId,
+				repoRoot: repo,
+				hostCwd: repo,
+				kind: "background",
+				worktreePolicy: "keep-branch",
+				owner: currentProcessOwner(),
+			});
+			wtPath = handle.worktreePath;
+			expect(
+				writeWorktreeState({
+					version: WORKTREE_STATE_VERSION,
+					runId,
+					repoRoot: repo,
+					worktreePath: handle.worktreePath,
+					relativeCwd: "",
+					workBranch: handle.workBranch,
+					base: handle.base,
+					kind: "background",
+					worktreePolicy: "keep-branch",
+					sharedLinks: [],
+					owner: currentProcessOwner(),
+					createdAt: new Date().toISOString(),
+				}),
+			).toBe(true);
+			registerSettledAgent(runId, "Connection error.");
+			persistRunEntry(
+				settledRun({
+					id: runId,
+					originalParams: {
+						background: true,
+						model: "test/test-model",
+						cwd: repo,
+						thinkingLevel: "invalid-level",
+					},
+				}),
+			);
+
+			await settle(runId);
+
+			expect(h.spawnBackgroundSession).not.toHaveBeenCalled();
+			expect(fs.existsSync(handle.worktreePath)).toBe(false);
+			expect(readWorktreeState(runId).state).toBe("absent");
+		} finally {
+			if (wtPath) fs.rmSync(wtPath, { recursive: true, force: true });
+			fs.rmSync(repo, { recursive: true, force: true });
+			vi.clearAllTimers();
+			vi.useRealTimers();
+		}
+	});
+});
+
