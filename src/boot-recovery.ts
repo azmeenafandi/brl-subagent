@@ -36,7 +36,17 @@
 import type { RuntimeContext } from "./runtime";
 import type { SubagentRun } from "./types";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getHeadBranch, getRepoRoot, hasUncommittedChanges, listWorkBranches, restoreHead } from "./git";
+import { existsSync } from "node:fs";
+import {
+	commitAll,
+	getHeadBranch,
+	getRepoRoot,
+	hasUncommittedChanges,
+	listWorkBranches,
+	pruneWorktrees,
+	removeWorktree,
+	restoreHead,
+} from "./git";
 import { buildHeadStateNotice, reconcileHeadStates, sweepHeadStates, type HeadStateDeps, type HeadStateOutcome } from "./headstate";
 import { classifyOwner, defaultRecoveryDeps, recoverProduction } from "./recovery";
 import {
@@ -51,6 +61,16 @@ import {
 import { clearInflightRun, listInflightRuns, markInterrupted } from "./run-registry";
 import { resolveTerminalRunEntry } from "./state";
 import { pruneHistoryIfNeeded } from "./unit-run";
+import { unlinkWorktreeShares } from "./worktree-provision";
+import {
+	buildWorktreeStateNotice,
+	cleanupRecordedWorktree,
+	reconcileWorktreeStates,
+	sweepWorktreeStates,
+	type WorktreeCleanupDeps,
+	type WorktreeStateDeps,
+	type WorktreeStateOutcome,
+} from "./worktree-state";
 
 /**
  * The boot cluster's returned capabilities. Declared (not exported) for the same
@@ -62,6 +82,8 @@ interface BootRecovery {
 	performBootRecovery: () => Promise<void>;
 	reconcileHeadStatesAtBoot: () => HeadStateOutcome[];
 	maybeSendHeadStateNotice: (outcomes: HeadStateOutcome[]) => void;
+	reconcileWorktreeStatesAtBoot: () => WorktreeStateOutcome[];
+	maybeSendWorktreeStateNotice: (outcomes: WorktreeStateOutcome[]) => void;
 	maybeSendRecoveryNotice: (ctx: ExtensionContext) => Promise<void>;
 	abandonProductionRun: (ctx: ExtensionContext, id: string) => Promise<void>;
 	/**
@@ -279,6 +301,67 @@ export function createBootRecovery(rt: RuntimeContext): BootRecovery {
 		}
 	}
 
+	/** Shared fs/git deps for both boot Row-6 cleanup and user abandon. */
+	function worktreeCleanupDeps(): WorktreeCleanupDeps {
+		return {
+			pathExists: existsSync,
+			unlinkSharedLinks: unlinkWorktreeShares,
+			hasUncommittedChanges,
+			commitAll,
+			removeWorktree,
+			pruneWorktrees,
+		};
+	}
+
+	function worktreeStateDeps(): WorktreeStateDeps {
+		const procDeps = defaultRecoveryDeps();
+		const interruptedIds = new Set(
+			listInflightRuns()
+				.filter((entry) => Boolean(entry.interruptedAt))
+				.map((entry) => entry.id),
+		);
+		return {
+			...worktreeCleanupDeps(),
+			getRepoRoot,
+			classifyOwner: (owner) => classifyOwner(owner, procDeps),
+			isRunInterrupted: (runId) => interruptedIds.has(runId),
+		};
+	}
+
+	/**
+	 * Reconcile durable worktree-state records at boot right after
+	 * `performBootRecovery` has marked dead-owner in-flight runs as Interrupted.
+	 * Best-effort like `reconcileHeadStatesAtBoot`.
+	 */
+	function reconcileWorktreeStatesAtBoot(): WorktreeStateOutcome[] {
+		try {
+			const outcomes = reconcileWorktreeStates(worktreeStateDeps());
+			for (const outcome of outcomes) {
+				log.info("Boot worktree-state verdict", { ...outcome });
+			}
+			const swept = sweepWorktreeStates({
+				repoGone: (record) => getRepoRoot(record.repoRoot) === undefined,
+			});
+			if (swept > 0) log.info("Swept stale worktree-state records", { count: swept });
+			return outcomes;
+		} catch (err) {
+			log.warn("Boot worktree-state reconciliation failed", { error: (err as Error).message });
+			return [];
+		}
+	}
+
+	function maybeSendWorktreeStateNotice(outcomes: WorktreeStateOutcome[]): void {
+		if (state.config.recovery === "off") return;
+		const notice = buildWorktreeStateNotice(outcomes);
+		if (!notice) return;
+		try {
+			pi.sendMessage(notice, resolveRecoveryNoticeDelivery());
+			log.info("Worktree-state notice delivered", { count: notice.details.count });
+		} catch (err) {
+			log.warn("Worktree-state notice failed", { error: (err as Error).message });
+		}
+	}
+
 	/**
 	 * Option B U3 Fix A: the recovery visibility bridge, wired for the two
 	 * extension consumers that resolve a run id (the retryRunId branch and the
@@ -353,6 +436,23 @@ export function createBootRecovery(rt: RuntimeContext): BootRecovery {
 			},
 			retireRegistry: (runId) => clearInflightRun(runId),
 			pruneSession: (runId) => pruneBackgroundSession(runId),
+			cleanupWorktree: (runId) => {
+				const cleaned = cleanupRecordedWorktree(runId, worktreeCleanupDeps());
+				if (cleaned.status === "cleaned") {
+					log.info("Cleaned abandoned run worktree", {
+						runId,
+						workBranch: cleaned.workBranch,
+						committed: cleaned.committed,
+						removed: cleaned.removed,
+					});
+				} else if (cleaned.status === "failed") {
+					log.warn("Abandoned run worktree cleanup failed", {
+						runId,
+						workBranch: cleaned.workBranch,
+						error: cleaned.error,
+					});
+				}
+			},
 		});
 	}
 	/**
@@ -368,6 +468,8 @@ export function createBootRecovery(rt: RuntimeContext): BootRecovery {
 		performBootRecovery,
 		reconcileHeadStatesAtBoot,
 		maybeSendHeadStateNotice,
+		reconcileWorktreeStatesAtBoot,
+		maybeSendWorktreeStateNotice,
 		maybeSendRecoveryNotice,
 		abandonProductionRun,
 		visibleRunsFor,

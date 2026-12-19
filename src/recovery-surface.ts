@@ -322,6 +322,8 @@ export interface AbandonDeps {
 	retireRegistry(id: string): void;
 	/** Prune the run's U2 session directory (no-op when absent). */
 	pruneSession(id: string): void;
+	/** Optional: preserve dirty edits and remove any recorded managed worktree (no-op when absent). */
+	cleanupWorktree?(id: string): void;
 }
 
 /**
@@ -369,5 +371,12 @@ export function abandonInterruptedRun(
 	deps.markAgentStopped(id);
 	deps.retireRegistry(id);
 	deps.pruneSession(id);
+	if (deps.cleanupWorktree) {
+		try {
+			deps.cleanupWorktree(id);
+		} catch {
+			// Best-effort: a worktree cleanup failure must never break abandon.
+		}
+	}
 	return true;
 }
