@@ -73,7 +73,7 @@ vi.mock("@earendil-works/pi-tui", () => {
 
 import initExtension from "../index";
 import { buildCompletionMessage, __resetTerminalClaims } from "../notify-completion";
-import { __testResetGitBranchLocks, getAgent } from "../session-manager";
+import { __testResetGitBranchLocks, getAgent, readAgentRecordFromDisk, updateAgentWorktreeResult } from "../session-manager";
 import { renderDelegateResult } from "../tui";
 import { CUSTOM_ENTRY_TYPES, EMPTY_USAGE, type ParallelDetails, type SubagentResult } from "../types";
 import { __testResetWorktreeMergeLocks } from "../worktree-lifecycle";
@@ -269,6 +269,11 @@ describe("F1: concurrent background fan-out & foreground parallel worktree isola
 			expect(fetched.content[0].text).toContain(`Git branch: ${a1.result!.gitBranch}`);
 			expect(fetched.content[0].text).toContain("Worktree outcome: kept-branch");
 
+			// updateAgentWorktreeResult persists updated outcome to memory & disk for get_subagent_result.
+			updateAgentWorktreeResult(ids[0], { gitBranch: a1.result!.gitBranch, worktreeOutcome: "kept-branch (retry failed)" });
+			expect(getAgent(ids[0])?.result?.worktreeOutcome).toBe("kept-branch (retry failed)");
+			expect(readAgentRecordFromDisk(ids[0]).record?.result?.worktreeOutcome).toBe("kept-branch (retry failed)");
+
 			const wake1 = harness.messages.find((m) => m.customType === "subagent-completion" && m.details?.id === ids[0])!;
 			expect(wake1.details?.gitBranch).toBe(a1.result!.gitBranch);
 			expect(wake1.details?.worktreeOutcome).toBe("kept-branch");
@@ -458,7 +463,9 @@ describe("Up-front batch validation, global fallback, and observability surfaces
 			const nonGitCtx = { ...harness.ctx, cwd: nonGit };
 			expect((await harness.run({ background: true, gitMode: "worktree", tasks: [{ label: "ng", task: "T" }] }, nonGitCtx)).isError).toBe(true);
 			expect((await harness.run({ background: false, gitMode: "worktree", tasks: [{ label: "ng", task: "T" }] }, nonGitCtx)).isError).toBe(true);
-			expect((await harness.run({ background: true, gitMode: "branch", tasks: [{ task: "One" }] })).isError).toBe(true);
+			const branchFanOut = await harness.run({ background: true, gitMode: "branch", tasks: [{ task: "One" }] });
+			expect(branchFanOut.isError).toBe(true);
+			expect(branchFanOut.content[0].text).toContain("gitMode 'worktree'");
 			expect((await harness.run({ gitMode: "worktree", chain: [{ task: "Step 1" }] })).isError).toBe(true);
 			expect((await harness.run({ gitMode: "worktree", graph: [{ id: "a", task: "Node a" }] })).isError).toBe(true);
 			expect(h.createAgentSession).not.toHaveBeenCalled();
@@ -467,15 +474,19 @@ describe("Up-front batch validation, global fallback, and observability surfaces
 			await harness.shutdown();
 		}
 
-		// Global config default gitMode: "worktree" on a non-git dir warns & falls back to "none".
+		// Global config default gitMode: "worktree" on a non-git dir warns & falls back to "none" BEFORE H1.
 		const globalHarness = makeHarness(nonGit, { gitMode: "worktree" });
 		await globalHarness.start();
 		try {
 			h.runSubagent.mockResolvedValueOnce(makeResult("fell back"));
-			const res = await globalHarness.run({ background: false, tasks: [{ label: "fb", task: "Inspect" }] });
+			const res = await globalHarness.run({
+				background: false,
+				tasks: [{ label: "fb", task: "Create a git commit with the findings" }],
+			});
 			const pd = res.details as ParallelDetails;
 			expect(pd.succeeded).toBe(1);
 			expect(pd.results[0].worktreeOutcome).toBeUndefined();
+			expect(res.content[0].text).toContain("gitMode is 'none'");
 			expect(h.runSubagent.mock.calls[0][0]).toBe(nonGit);
 		} finally {
 			await globalHarness.shutdown();
@@ -487,6 +498,16 @@ describe("Up-front batch validation, global fallback, and observability surfaces
 			id: "a1", sessionId: "s1", type: "general-purpose", description: "wt-task",
 			startedAt: 1000, task: "t", model: "test/m", thinkingLevel: "low",
 		};
+		// Non-worktree gitMode: "branch" agent (gitBranch without worktreeOutcome) stays byte-identical to plain agent.
+		const plain = buildCompletionMessage({ ...baseAgent, status: "completed", finalOutput: "done" }, undefined);
+		const branchOnly = buildCompletionMessage(
+			{ ...baseAgent, status: "completed", finalOutput: "done", result: { gitBranch: "brl-subagent-deadbeef" } },
+			undefined,
+		);
+		expect(branchOnly.content).toBe(plain.content);
+		expect(branchOnly.details).toEqual(plain.details);
+		expect(branchOnly.details.gitBranch).toBeUndefined();
+
 		const completed = buildCompletionMessage(
 			{ ...baseAgent, status: "completed", finalOutput: "done", result: { gitBranch: "brl-subagent-11223344", worktreeOutcome: "merged" } },
 			undefined,

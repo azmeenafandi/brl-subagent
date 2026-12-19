@@ -41,7 +41,6 @@ import {
 	rejectWorktreeInUnsupportedMode,
 	resolveModeModel,
 	validateUnitPrePass,
-	validateWorktreePreflight,
 } from "./prelude";
 import { buildSubagentPrompt, describePromptMode } from "./prompt";
 import { currentProcessOwner } from "./recovery";
@@ -844,11 +843,13 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			units: taskList,
 			label: "Parallel",
 			gitMode: globalParams.resolvedGitMode,
+			gitModeExplicit: globalParams.gitModeExplicit,
 			ctx,
 			log,
 			force: params.force as boolean | undefined,
 			// Issue #443: the DECLARED per-task level (the merged one is resolved).
 			declaredThinkingLevel: (task) => task.thinkingLevel,
+			declaredWorktreePolicy: (task) => task.worktreePolicy,
 			merge: (task) =>
 				mergeSubTaskParams(globalParams, task, state.config.maxThinkingLevel),
 			describe: (_task, merged, i) => ({
@@ -857,41 +858,12 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			}),
 		});
 		if (!taskPass.ok) return taskPass.error;
-		// Parallel index → the task's own validated cwd/outputFile (issue #222).
+		// Parallel index → the task's own validated cwd/outputFile & worktree preflight (issue #222 / #684).
 		const taskCwds = taskPass.units.map((u) => u.cwd);
 		const taskOutputFiles = taskPass.units.map((u) => u.outputFile);
+		const taskGitModes = taskPass.units.map((u) => u.gitMode);
+		const taskWorktreeRepoRoots = taskPass.units.map((u) => u.worktreeRepoRoot);
 		const taskWarnings = taskPass.warnings;
-
-		// Up-front worktree validation (all-before-any-spawn): validate per-task
-		// worktreePolicy and git/HEAD preflight across every unit before any slot
-		// is acquired or any subagent starts.
-		const taskGitModes: GitMode[] = [];
-		const taskWorktreeRepoRoots: Array<string | undefined> = [];
-		for (let i = 0; i < taskPass.units.length; i++) {
-			const { unit, merged, cwd } = taskPass.units[i];
-			const taskPrefix = `Task ${i + 1} ("${displayTaskName(merged)}")`;
-			const taskPolicyError = invalidWorktreePolicyRejection(unit.worktreePolicy, taskPrefix);
-			if (taskPolicyError) return taskPolicyError;
-
-			let unitGitMode: GitMode = globalParams.resolvedGitMode;
-			let unitRepoRoot: string | undefined;
-			if (unitGitMode === "worktree") {
-				const wtPreflight = validateWorktreePreflight(
-					cwd,
-					globalParams.gitModeExplicit,
-					log,
-					undefined,
-					taskPrefix,
-				);
-				if (!wtPreflight.ok) return wtPreflight.error;
-				unitGitMode = wtPreflight.effectiveGitMode;
-				if (wtPreflight.effectiveGitMode === "worktree") {
-					unitRepoRoot = wtPreflight.repoRoot;
-				}
-			}
-			taskGitModes.push(unitGitMode);
-			taskWorktreeRepoRoots.push(unitRepoRoot);
-		}
 
 		// Mode tail (issue #379): model resolution (preset + per-call override,
 		// auto-route included in `resolvedPreset`), the empty-model rejection and

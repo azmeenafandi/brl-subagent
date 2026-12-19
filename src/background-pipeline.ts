@@ -52,6 +52,7 @@ import {
 	invalidWorktreePolicyRejection,
 	rejectApprovalAlwaysInBackground,
 	resolveSubagentModelPrecedence,
+	resolveUnitWorktreePreflight,
 	runPreTaskValidation,
 	validateDelegationTargets,
 	validateWorktreePreflight,
@@ -288,8 +289,8 @@ export function createBackgroundPipeline(
 					`Cannot start ${taskList.length} background agents with gitMode 'branch': the per-repository git lock ` +
 					`is awaited by the first spawn and held until that agent settles, so same-repository branch-mode ` +
 					`spawns would serialize and block this call for the whole chain. Background fan-out therefore ` +
-					`rejects gitMode 'branch' for all tasks in this version. Use gitMode 'none' for the batch, or ` +
-					`dispatch each unit as a separate single-task background call.`
+					`rejects gitMode 'branch' for all tasks in this version. Use gitMode 'worktree' for isolated ` +
+					`concurrent writes, gitMode 'none' for the batch, or dispatch each unit as a separate single-task background call.`
 				}],
 				details: undefined,
 				isError: true,
@@ -328,12 +329,6 @@ export function createBackgroundPipeline(
 			);
 			if (declaredThinkingError) return declaredThinkingError;
 
-			const taskPolicyError = invalidWorktreePolicyRejection(
-				taskList[i].worktreePolicy,
-				taskPrefix,
-			);
-			if (taskPolicyError) return taskPolicyError;
-
 			// Per-task model override wins; the global model is the fallback.
 			const stepModel = resolveStepModel(ctx, merged.model, globalModel);
 
@@ -345,22 +340,15 @@ export function createBackgroundPipeline(
 			});
 			if (!targets.ok) return targets.error;
 
-			let taskGitMode: GitMode = globalParams.resolvedGitMode;
-			let taskWorktreeRepoRoot: string | undefined;
-			if (taskGitMode === "worktree") {
-				const wtPreflight = validateWorktreePreflight(
-					targets.cwd,
-					globalParams.gitModeExplicit,
-					log,
-					undefined,
-					taskPrefix,
-				);
-				if (!wtPreflight.ok) return wtPreflight.error;
-				taskGitMode = wtPreflight.effectiveGitMode;
-				if (wtPreflight.effectiveGitMode === "worktree") {
-					taskWorktreeRepoRoot = wtPreflight.repoRoot;
-				}
-			}
+			const wtPreflight = resolveUnitWorktreePreflight({
+				declaredWorktreePolicy: taskList[i].worktreePolicy,
+				gitMode: globalParams.resolvedGitMode,
+				gitModeExplicit: globalParams.gitModeExplicit,
+				cwd: targets.cwd,
+				log,
+				prefix: taskPrefix,
+			});
+			if (!wtPreflight.ok) return wtPreflight.error;
 
 			const preTask = runPreTaskValidation({
 				log,
@@ -371,7 +359,7 @@ export function createBackgroundPipeline(
 					task: merged.task,
 					toolOptions: merged.toolOptions,
 					thinkingLevel: merged.thinkingLevel,
-					gitMode: taskGitMode,
+					gitMode: wtPreflight.effectiveGitMode,
 					outputFile: merged.outputFile,
 					force: params.force as boolean | undefined,
 					cwd: targets.cwd,
@@ -385,8 +373,8 @@ export function createBackgroundPipeline(
 				model: stepModel,
 				cwd: targets.cwd,
 				outputFile: targets.outputFile,
-				gitMode: taskGitMode,
-				worktreeRepoRoot: taskWorktreeRepoRoot,
+				gitMode: wtPreflight.effectiveGitMode,
+				worktreeRepoRoot: wtPreflight.repoRoot,
 				worktreePolicy: merged.worktreePolicy ?? "keep-branch",
 			});
 		}
