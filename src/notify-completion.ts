@@ -48,6 +48,8 @@ export interface CompletionMessageDetails {
 	tokensOut?: number;
 	durationMs?: number;
 	label?: string;
+	gitBranch?: string;
+	worktreeOutcome?: string;
 }
 
 export interface CompletionMessagePayload {
@@ -226,8 +228,24 @@ export function buildCompletionMessage(
 		const budgetLine = formatBudgetLine(agent, status, run);
 		if (budgetLine) parts.push(budgetLine);
 	}
+	const gitBranch = agent.result?.gitBranch;
+	const worktreeOutcome = agent.result?.worktreeOutcome;
 	if (headline) parts.push(headline);
 	if (tail) parts.push(tail);
+	// Surface worktree branch/outcome in completed wakes (non-completed worktree
+	// wakes already receive `formatWorktreeTeardownSummary` from terminal-notifier,
+	// so avoid duplicating the branch/outcome block there).
+	if (status === "completed") {
+		if (gitBranch && worktreeOutcome) {
+			parts.push(`Worktree branch: ${gitBranch} (${worktreeOutcome})`);
+		} else if (worktreeOutcome) {
+			parts.push(`Worktree: ${worktreeOutcome}`);
+		} else if (gitBranch) {
+			parts.push(`Git branch: ${gitBranch}`);
+		}
+	} else if (gitBranch && !worktreeOutcome) {
+		parts.push(`Git branch: ${gitBranch}`);
+	}
 	parts.push(COMPLETION_DIRECTIVE);
 	const content = parts.join("\n\n");
 
@@ -242,6 +260,8 @@ export function buildCompletionMessage(
 		...(tokensOut !== undefined ? { tokensOut } : {}),
 		...(durationMs !== undefined ? { durationMs } : {}),
 		...(label ? { label } : {}),
+		...(gitBranch ? { gitBranch } : {}),
+		...(worktreeOutcome ? { worktreeOutcome } : {}),
 	};
 
 	return { customType: "subagent-completion", content, display: true, details };

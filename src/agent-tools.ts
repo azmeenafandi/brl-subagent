@@ -190,10 +190,14 @@ export function createAgentTools(): ToolDefinition<any, any, any>[] {
 				if (agent.result.messages && agent.result.messages.length > 0) {
 					resultText += agent.result.messages.join('\n');
 				}
-				// W4: surface the background agent's git work-branch diff so the
-				// captured changes are reviewable (the branch itself is discarded).
+				// W4 / #684: surface the background agent's git branch, worktree
+				// outcome (kept-branch, merged, or discarded), and captured diff so
+				// changes are reviewable.
 				if (agent.result.gitBranch) {
 					resultText += `\nGit branch: ${agent.result.gitBranch}\n`;
+				}
+				if (agent.result.worktreeOutcome) {
+					resultText += `${agent.result.gitBranch ? "" : "\n"}Worktree outcome: ${agent.result.worktreeOutcome}\n`;
 				}
 				if (agent.result.gitDiff) {
 					const diff = agent.result.gitDiff;
