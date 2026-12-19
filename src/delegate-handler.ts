@@ -1609,17 +1609,47 @@ async function runForeground(
 	} catch (err) {
 		// P3: Clean up git branch / worktree on crash
 		branch.cleanup();
+		let wtCrashInfo: { gitBranch?: string; worktreeOutcome?: string } | undefined;
 		if (worktreeHandle && !worktreeHandle.settled) {
-			settleWorktreeRunSync(worktreeHandle, {
-				policy: prepared.resolvedWorktreePolicy ?? "keep-branch",
-				failed: true,
-				commitMessage: `brl-subagent ${runId}: foreground crash recovery`,
-				log,
-			});
+			try {
+				const settled = settleWorktreeRunSync(worktreeHandle, {
+					policy: prepared.resolvedWorktreePolicy ?? "keep-branch",
+					failed: true,
+					commitMessage: `brl-subagent ${runId}: foreground crash recovery`,
+					log,
+				});
+				wtCrashInfo = {
+					gitBranch: settled.gitBranch,
+					worktreeOutcome: settled.worktreeOutcome,
+				};
+			} catch (wtErr) {
+				const detail = wtErr instanceof Error ? wtErr.message : String(wtErr);
+				log.error("Foreground crash worktree teardown failed — preserving original crash error", {
+					runId,
+					error: detail,
+				});
+				wtCrashInfo = {
+					gitBranch: worktreeHandle.workBranch,
+					worktreeOutcome: `cleanup-failed (${detail})`,
+				};
+			}
 		}
 		completeTranscript(runId, 'failed');
 
-		return finalizeCrashedRun(err, run, { state, pi, log, resolvedCwd });
+		const crashResult = finalizeCrashedRun(err, run, { state, pi, log, resolvedCwd });
+		if (wtCrashInfo?.worktreeOutcome) {
+			const summary = formatWorktreeTeardownSummary(wtCrashInfo);
+			const first = crashResult.content[0];
+			if (first && first.type === "text") {
+				first.text = `${first.text}\n\n${summary}`;
+			}
+			if (crashResult.details && typeof crashResult.details === "object") {
+				const d = crashResult.details as SubagentResult;
+				if (wtCrashInfo.gitBranch) d.gitBranch = wtCrashInfo.gitBranch;
+				d.worktreeOutcome = wtCrashInfo.worktreeOutcome;
+			}
+		}
+		return crashResult;
 	} finally {
 		releaseSlot(state, success, ctx);
 	}

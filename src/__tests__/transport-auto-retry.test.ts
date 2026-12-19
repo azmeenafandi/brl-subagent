@@ -1138,7 +1138,14 @@ describe("transport auto-retry — managed worktree reuse & cleanup (#684)", () 
 			});
 			wtPath = handle.worktreePath;
 			fs.writeFileSync(path.join(handle.effectiveCwd, "partial.txt"), "attempt 1 partial\n", "utf8");
-			registerSettledAgent(runId, "Connection error.");
+			const failedAgent = registerSettledAgent(runId, "Connection error.");
+			failedAgent.result = {
+				exitCode: 1,
+				messages: [],
+				stderr: "",
+				gitBranch: handle.workBranch,
+				worktreeOutcome: "retained-for-retry",
+			};
 			persistRunEntry(
 				settledRun({
 					id: runId,
@@ -1153,6 +1160,14 @@ describe("transport auto-retry — managed worktree reuse & cleanup (#684)", () 
 			expect(readWorktreeState(runId).state).toBe("absent");
 			expect(gitRun(repo, ["branch", "--list", handle.workBranch])).toContain(handle.workBranch);
 			expect(gitRun(repo, ["show", `${handle.workBranch}:partial.txt`])).toBe("attempt 1 partial");
+			// Minor 2: wake reports retired outcome instead of stale "retained-for-retry".
+			const completions = messagesOfType("subagent-completion");
+			expect(completions).toHaveLength(1);
+			const wakeText = String(completions[0].message.content);
+			expect(wakeText).toContain("Worktree teardown:");
+			expect(wakeText).toContain("kept-branch (retry failed)");
+			expect(wakeText).toContain(handle.workBranch);
+			expect(wakeText).not.toContain("retained-for-retry");
 		} finally {
 			if (wtPath) fs.rmSync(wtPath, { recursive: true, force: true });
 			fs.rmSync(repo, { recursive: true, force: true });

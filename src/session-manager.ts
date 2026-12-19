@@ -1855,9 +1855,7 @@ export async function spawnBackgroundSession(
     if (!worktreeHandle || worktreeHandle.settled) return;
     try {
       settleWorktreeRunSync(worktreeHandle, {
-        policy: params.reuseWorktree
-          ? (worktreeHandle.worktreePolicy ?? params.worktreePolicy ?? 'keep-branch')
-          : 'diff-and-discard',
+        policy: params.reuseWorktree ? 'keep-branch' : 'diff-and-discard',
         failed: true,
         commitMessage: `brl-subagent ${id}: pre-record worktree rollback`,
         log,
@@ -1869,36 +1867,42 @@ export async function spawnBackgroundSession(
     }
   };
 
-  if (params.gitMode === 'worktree') {
-    // Worktree isolation bypasses gitBranchLocks completely. Prepare/attach the
-    // worktree before SessionManager / SettingsManager / DefaultResourceLoader /
-    // createAgentSession so every SDK component targets the worktree directory
-    // and re-anchored outputFile, rolling back cleanly on any pre-record throw.
-    if (params.reuseWorktree) {
-      worktreeHandle = attachExistingWorktree(params.reuseWorktree, id, owner);
-    } else {
-      const repoRoot = params.worktreeRepoRoot ?? getRepoRoot(effectiveCwd);
-      if (!repoRoot) {
-        throw new Error("gitMode 'worktree' requires a git repository.");
-      }
-      worktreeHandle = prepareWorktreeRun({
-        runId: id,
-        repoRoot,
-        hostCwd: effectiveCwd,
-        kind: 'background',
-        worktreePolicy: params.worktreePolicy,
-        owner,
-        log,
-      });
-    }
-    sessionCwd = worktreeHandle.effectiveCwd;
-  }
-
   let sessionFile: string | undefined;
   let scratch!: Extract<ReturnType<typeof prepareRunScratch>, { ok: true }>;
   let session!: Awaited<ReturnType<typeof createAgentSession>>['session'];
+  let attempt!: number;
+  let budgetMs!: number;
+  let startedAtMs!: number;
+  let agent!: BackgroundAgent;
+  let run!: SubagentRun;
 
   try {
+    if (params.gitMode === 'worktree') {
+      // Worktree isolation bypasses gitBranchLocks completely. Prepare/attach the
+      // worktree before SessionManager / SettingsManager / DefaultResourceLoader /
+      // createAgentSession so every SDK component targets the worktree directory
+      // and re-anchored outputFile, rolling back cleanly on any pre-record throw
+      // all the way through persistRunRecord (before failPreStart owns teardown).
+      if (params.reuseWorktree) {
+        worktreeHandle = attachExistingWorktree(params.reuseWorktree, id, owner);
+      } else {
+        const repoRoot = params.worktreeRepoRoot ?? getRepoRoot(effectiveCwd);
+        if (!repoRoot) {
+          throw new Error("gitMode 'worktree' requires a git repository.");
+        }
+        worktreeHandle = prepareWorktreeRun({
+          runId: id,
+          repoRoot,
+          hostCwd: effectiveCwd,
+          kind: 'background',
+          worktreePolicy: params.worktreePolicy,
+          owner,
+          log,
+        });
+      }
+      sessionCwd = worktreeHandle.effectiveCwd;
+    }
+
     if (worktreeHandle) {
       const reanchoredOutput = reanchorOutputFile(effectiveCwd, params.outputFile, sessionCwd);
       if (reanchoredOutput !== params.outputFile) {
@@ -2060,114 +2064,113 @@ export async function spawnBackgroundSession(
       ...(bgExcludeTools ? { excludeTools: bgExcludeTools } : {}),
       ...(params.toolOptions?.noBuiltinTools ? { noTools: 'builtin' as const } : {}),
     }));
+    // Issue #408: the SDK's `SessionManager.create` made the per-run dir with the
+    // process default mode (0o755). THE DIR MODE IS THE CONFIDENTIALITY BOUNDARY
+    // — no traversal means the session files inside are unreachable by other
+    // local users; the file repair below is defense-in-depth. Best-effort: a
+    // permission failure here must never break a spawn.
+    const spawnedSessionDir = sessionFile ? dirname(sessionFile) : backgroundSessionDir(id);
+    ensureOwnerOnlyDir(spawnedSessionDir);
+    repairOwnerOnlyFiles(spawnedSessionDir);
+
+    // Set session name
+    session.setSessionName(`background-${id.slice(0, 8)}`);
+
+    // Option B U1: durability identity. Background runs have no child process
+    // (the session is in-process), so there is no childMarker — only the owner
+    // identity that a boot scan uses to tell a live conductor from a dead one.
+    const dispatchId = params.dispatchId ?? generateUUID();
+    attempt = params.attempt ?? 1;
+
+    // Issue #453 (decision 5): the run's budget, computed ONCE. The record's
+    // `timeoutMs` (what the monitor displays as `deadlineAt`) and the armed timer
+    // derive from the same value, so the display cannot drift from the timer.
+    budgetMs = effectiveBackgroundBudget(params.timeout);
+
+    // Create agent record
+    agent = {
+      id,
+      sessionId: session.sessionId ?? id,
+      type: params.type || 'general-purpose',
+      description: params.description || params.task.slice(0, 50),
+      status: 'running',
+      startedAt: Date.now(),
+      // Issue #423: the EFFECTIVE budget (explicit timeout, else the 30m default),
+      // stamped BEFORE persistAgent so the initial record already carries it — a
+      // result/wake read after the spawn closure is gone must not fall back to
+      // "unknown".
+      timeoutMs: budgetMs,
+      task: params.task,
+      model: params.model || 'unknown',
+      thinkingLevel: params.thinkingLevel || 'medium',
+      priority: params.priority,
+      // Issue #474: the directory this run was spawned in, stamped so a settled
+      // failure can report the worktree it may have left. `effectiveCwd` is the
+      // resolved, validated absolute path (params.cwd ?? ctx.cwd), and
+      // `persistAgent` strips only the live-only pointers — so this survives the
+      // record and the completion wake can read it.
+      cwd: effectiveCwd,
+      ...(worktreeHandle ? { workBranch: worktreeHandle.workBranch } : {}),
+      dispatchId,
+      resumeOf: params.resumeOf,
+      attempt,
+      // Issue #616: the retry's cause, persisted on the record so a
+      // dispatch-scoped stop can scope itself to automatic transport retries and
+      // never to a manual one. Absent on a first dispatch (⇒ unknown).
+      retryCause: params.retryCause,
+      owner,
+      // Option B U3 (D4): per-run recovery posture snapshot. Additive — absent
+      // reads as "offer" via `runRecoveryPosture`/the notice collector.
+      recoveryPosture: params.recoveryPosture,
+      // U2: live-only pointer to this run's session file (stripped before persist).
+      _sessionFile: sessionFile,
+    };
+
+    agents.set(id, agent);
+    persistAgent(agent);
+
+    // Issue #98: background runs must be retry-able — persist a session run
+    // entry at spawn (id == agent id, so retryRunId: <agent-id> resolves via
+    // state.findSpawnRunById → getRunEntries). The entry lives in the same session
+    // custom-entry store the foreground path writes to (state.persistRun); the
+    // background path previously never wrote there, so retries silently no-oped.
+    startedAtMs = agent.startedAt; // reuse the agent record's start clock
+    run = {
+      id, // SAME as agent.id — the caller holds this id
+      task: params.task,
+      description: params.description,
+      // Issue #98 (review F3): history/reports consumers read run.label —
+      // the background label (params.description) must land there too, not
+      // only in description.
+      label: params.description,
+      status: "running",
+      model: params.model || "unknown",
+      thinkingLevel: params.thinkingLevel || "medium",
+      priority: params.priority,
+      startedAt: new Date().toISOString(),
+      originalParams: params.originalParams,
+      dispatchId,
+      resumeOf: params.resumeOf,
+      attempt,
+      retryCause: params.retryCause,
+      owner,
+      recoveryPosture: params.recoveryPosture,
+      // Issue #511 (U2): the run's scratch directory (`<root>/runs/<id>`, 0700),
+      // created above. Persisted at spawn so the retry preamble (U3) and the
+      // settle path read one value rather than re-deriving a location.
+      scratchDir: scratch.runDir,
+      // Issue #447: the acceptance marker starts `null` — the dispatch is
+      // TRACKED from here on (agent record + registry entry) but the prompt has
+      // not been issued. Only the write immediately above `session.prompt()`
+      // turns it into a timestamp; a boot scan that finds `null` knows nothing
+      // was started (a pre-upgrade record simply lacks the field instead).
+      acceptedAt: null,
+    };
+    persistRunRecord(pi, run, "background");
   } catch (err) {
     rollbackPreRecordWorktree();
     throw err;
   }
-
-  // Issue #408: the SDK's `SessionManager.create` made the per-run dir with the
-  // process default mode (0o755). THE DIR MODE IS THE CONFIDENTIALITY BOUNDARY
-  // — no traversal means the session files inside are unreachable by other
-  // local users; the file repair below is defense-in-depth. Best-effort: a
-  // permission failure here must never break a spawn.
-  const spawnedSessionDir = sessionFile ? dirname(sessionFile) : backgroundSessionDir(id);
-  ensureOwnerOnlyDir(spawnedSessionDir);
-  repairOwnerOnlyFiles(spawnedSessionDir);
-
-  // Set session name
-  session.setSessionName(`background-${id.slice(0, 8)}`);
-
-  // Option B U1: durability identity. Background runs have no child process
-  // (the session is in-process), so there is no childMarker — only the owner
-  // identity that a boot scan uses to tell a live conductor from a dead one.
-  const dispatchId = params.dispatchId ?? generateUUID();
-  const attempt = params.attempt ?? 1;
-
-  // Issue #453 (decision 5): the run's budget, computed ONCE. The record's
-  // `timeoutMs` (what the monitor displays as `deadlineAt`) and the armed timer
-  // derive from the same value, so the display cannot drift from the timer.
-  const budgetMs = effectiveBackgroundBudget(params.timeout);
-
-  // Create agent record
-  const agent: BackgroundAgent = {
-    id,
-    sessionId: session.sessionId ?? id,
-    type: params.type || 'general-purpose',
-    description: params.description || params.task.slice(0, 50),
-    status: 'running',
-    startedAt: Date.now(),
-    // Issue #423: the EFFECTIVE budget (explicit timeout, else the 30m default),
-    // stamped BEFORE persistAgent so the initial record already carries it — a
-    // result/wake read after the spawn closure is gone must not fall back to
-    // "unknown".
-    timeoutMs: budgetMs,
-    task: params.task,
-    model: params.model || 'unknown',
-    thinkingLevel: params.thinkingLevel || 'medium',
-    priority: params.priority,
-    // Issue #474: the directory this run was spawned in, stamped so a settled
-    // failure can report the worktree it may have left. `effectiveCwd` is the
-    // resolved, validated absolute path (params.cwd ?? ctx.cwd), and
-    // `persistAgent` strips only the live-only pointers — so this survives the
-    // record and the completion wake can read it.
-    cwd: effectiveCwd,
-    ...(worktreeHandle ? { workBranch: worktreeHandle.workBranch } : {}),
-    dispatchId,
-    resumeOf: params.resumeOf,
-    attempt,
-    // Issue #616: the retry's cause, persisted on the record so a
-    // dispatch-scoped stop can scope itself to automatic transport retries and
-    // never to a manual one. Absent on a first dispatch (⇒ unknown).
-    retryCause: params.retryCause,
-    owner,
-    // Option B U3 (D4): per-run recovery posture snapshot. Additive — absent
-    // reads as "offer" via `runRecoveryPosture`/the notice collector.
-    recoveryPosture: params.recoveryPosture,
-    // U2: live-only pointer to this run's session file (stripped before persist).
-    _sessionFile: sessionFile,
-  };
-
-  agents.set(id, agent);
-  persistAgent(agent);
-  
-  // Issue #98: background runs must be retry-able — persist a session run
-  // entry at spawn (id == agent id, so retryRunId: <agent-id> resolves via
-  // state.findSpawnRunById → getRunEntries). The entry lives in the same session
-  // custom-entry store the foreground path writes to (state.persistRun); the
-  // background path previously never wrote there, so retries silently no-oped.
-  const startedAtMs = agent.startedAt; // reuse the agent record's start clock
-  const run: SubagentRun = {
-    id, // SAME as agent.id — the caller holds this id
-    task: params.task,
-    description: params.description,
-    // Issue #98 (review F3): history/reports consumers read run.label —
-    // the background label (params.description) must land there too, not
-    // only in description.
-    label: params.description,
-    status: "running",
-    model: params.model || "unknown",
-    thinkingLevel: params.thinkingLevel || "medium",
-    priority: params.priority,
-    startedAt: new Date().toISOString(),
-    originalParams: params.originalParams,
-    dispatchId,
-    resumeOf: params.resumeOf,
-    attempt,
-    retryCause: params.retryCause,
-    owner,
-    recoveryPosture: params.recoveryPosture,
-    // Issue #511 (U2): the run's scratch directory (`<root>/runs/<id>`, 0700),
-    // created above. Persisted at spawn so the retry preamble (U3) and the
-    // settle path read one value rather than re-deriving a location.
-    scratchDir: scratch.runDir,
-    // Issue #447: the acceptance marker starts `null` — the dispatch is
-    // TRACKED from here on (agent record + registry entry) but the prompt has
-    // not been issued. Only the write immediately above `session.prompt()`
-    // turns it into a timestamp; a boot scan that finds `null` knows nothing
-    // was started (a pre-upgrade record simply lacks the field instead).
-    acceptedAt: null,
-  };
-  persistRunRecord(pi, run, "background");
 
   // Issue #98: keep the session run entry in lockstep with the agent record —
   // every terminal branch that flips agent.status also finalizes the run entry
@@ -2569,6 +2572,25 @@ export async function spawnBackgroundSession(
     });
   };
 
+  const stampWorktreeResult = (
+    wtInfo: GitTeardownInfo,
+    defaultExitCode: number,
+    defaultStopReason: SubagentResult['stopReason'],
+  ): void => {
+    if (!wtInfo.gitBranch && !wtInfo.worktreeOutcome) return;
+    agent.result = {
+      ...(agent.result ?? {}),
+      exitCode: agent.result?.exitCode ?? defaultExitCode,
+      messages: agent.result?.messages ?? [],
+      stderr: agent.result?.stderr ?? '',
+      usage: agent.result?.usage ?? EMPTY_USAGE,
+      stopReason: agent.result?.stopReason ?? defaultStopReason,
+      ...(wtInfo.gitBranch ? { gitBranch: wtInfo.gitBranch } : {}),
+      ...(wtInfo.gitDiff !== undefined ? { gitDiff: wtInfo.gitDiff } : {}),
+      ...(wtInfo.worktreeOutcome ? { worktreeOutcome: wtInfo.worktreeOutcome } : {}),
+    } as SubagentResult;
+  };
+
   // Issue #447: the deadline handle is declared HERE, above the pre-start
   // region, so the pre-start cleanup can clear it. It is only ARMED below
   // (just before prompt()), so on the earlier throw sites clearing it is a
@@ -2697,7 +2719,8 @@ export async function spawnBackgroundSession(
     // every call site (all do `failPreStart(...); throw err`).
     try {                                      // STEP 1 — teardown (defence in depth, M18 green)
       cleanupWorkBranch();
-      settleWorktreeSync({ failed: true });
+      const wtInfo = settleWorktreeSync({ failed: true });
+      stampWorktreeResult(wtInfo, 1, 'error');
     } catch (err) {
       safeLog(() => log.error(`spawnBackgroundSession: work-branch teardown failed for ${id} — the original spawn failure is preserved`,
         { error: thrownMessage(err) }));
@@ -2730,19 +2753,7 @@ export async function spawnBackgroundSession(
     const reason = CANCELLED_RETRY_MESSAGE;
     try {
       const wtInfo = settleWorktreeSync({ aborted: true });
-      if (wtInfo.gitBranch) {
-        agent.result = {
-          ...(agent.result ?? {}),
-          exitCode: 1,
-          messages: [],
-          stderr: '',
-          usage: agent.result?.usage ?? EMPTY_USAGE,
-          stopReason: 'aborted',
-          gitBranch: wtInfo.gitBranch,
-          gitDiff: wtInfo.gitDiff,
-          ...(wtInfo.worktreeOutcome ? { worktreeOutcome: wtInfo.worktreeOutcome } : {}),
-        } as SubagentResult;
-      }
+      stampWorktreeResult(wtInfo, 1, 'aborted');
     } catch (err) {
       safeLog(() =>
         log.warn(`spawnBackgroundSession: cancelled-retry worktree teardown failed for ${id}`, {
@@ -3129,7 +3140,12 @@ export async function spawnBackgroundSession(
       // it here too (idempotent) so a throw can never bypass branch teardown
       // and strand the work branch in the repo working tree.
       cleanupWorkBranch();
-      settleWorktreeSync({ failed: fallback !== 'completed' });
+      const wtInfo = settleWorktreeSync({ failed: fallback !== 'completed' });
+      stampWorktreeResult(
+        wtInfo,
+        fallback === 'completed' ? 0 : 1,
+        fallback === 'completed' ? 'stop' : fallback === 'stopped' ? 'aborted' : 'error',
+      );
       // Issue #31 (PR #76 review): this catch-all fires when a settle handler
       // threw — either BEFORE the branch's own capture (ref still live: capture
       // now, it is the last chance to record the session's output) or AFTER it
@@ -3410,6 +3426,7 @@ export async function spawnBackgroundSession(
   const onSettled = async (): Promise<void> => {
     markSettleEntry('success');                         // FIRST statement
     if (deadlineHandle) clearTimeout(deadlineHandle);   // deadline clear, second
+    let settleFallback: AgentStatus = 'completed';
     try {
       // Probe contract (sdk-abort-contract.test.ts): prompt() RESOLVES on abort
       // — the SDK's runWithLifecycle catches the AbortError and converts it into
@@ -3473,9 +3490,8 @@ export async function spawnBackgroundSession(
       });
 
       if (outcome.status === 'failed') {
+        settleFallback = 'failed';
         // Mid-run provider death / truncation / incomplete turn.
-        agent.status = 'failed';
-        agent.completedAt = Date.now();
         // Issue #449: `assistantEvidence === 'absent'` is exactly the case this
         // classifier's formerly-default arm now fails on (a zero-assistant
         // projection has no last assistant, so `terminalStopReason` is
@@ -3491,7 +3507,6 @@ export async function spawnBackgroundSession(
               : NO_ASSISTANT_OUTPUT_REASON
             : (providerErrorMessage ?? defaultTerminalMessage(terminalStopReason));
         const sanitizedError = sanitizeErrorMessage(failureReason, effectiveCwd);
-        agent.error = sanitizedError;
         const retainForTransportRetry = isTransportRetryable({
           status: 'failed',
           errorCategory: outcome.errorCategory,
@@ -3499,9 +3514,14 @@ export async function spawnBackgroundSession(
           attempt: run.attempt,
           originalParams: run.originalParams,
         });
+        // Await worktree teardown BEFORE mutating terminal status so concurrent
+        // readers (getAgent/monitor) never observe a torn terminal record.
         const gitInfo: GitTeardownInfo = worktreeHandle
           ? await settleWorktreeAsync({ failed: true, retainForTransportRetry })
           : cleanupWorkBranch();
+        agent.status = 'failed';
+        agent.completedAt = Date.now();
+        agent.error = sanitizedError;
         agent.result = {
           ...(agent.result ?? {}),
           exitCode: 1,
@@ -3537,14 +3557,15 @@ export async function spawnBackgroundSession(
         return;
       }
 
-      // Session completed
-      agent.status = 'completed';
-      agent.completedAt = Date.now();
+      // Session completed — await worktree teardown BEFORE flipping terminal
+      // status so getAgent/monitor never observe status='completed' with empty result.
       // W4: capture diff + discard the work branch; record branch info on the
       // agent so the caller can review what the background agent changed.
       const gitInfo: GitTeardownInfo = worktreeHandle
         ? await settleWorktreeAsync({ failed: false, aborted: false })
         : cleanupWorkBranch();
+      agent.status = 'completed';
+      agent.completedAt = Date.now();
       if (gitInfo.gitBranch) {
         agent.result = {
           ...(agent.result ?? {}),
@@ -3580,7 +3601,7 @@ export async function spawnBackgroundSession(
           error: thrownMessage(err),
         }),
       );
-      markTerminalBestEffort('completed');
+      markTerminalBestEffort(settleFallback);
     }
   };
 
@@ -3604,13 +3625,10 @@ export async function spawnBackgroundSession(
         transcript.completeTranscript(id, 'stopped');
         return;
       }
-      agent.status = 'failed';
-      agent.completedAt = Date.now();
       // F7 (issue #30): err.message may contain absolute paths (CWD prefixes,
       // spawn commands) — sanitize ONCE here and reuse it for the record, the
       // result errorMessage, and the subagent:failed event (DRY, PR #63 review).
       const sanitizedError = sanitizeErrorMessage(err.message, effectiveCwd);
-      agent.error = sanitizedError;
       const faultErrorCategory = classifyFailure('failed', sanitizedError);
       const retainForTransportRetry = isTransportRetryable({
         status: 'failed',
@@ -3621,9 +3639,13 @@ export async function spawnBackgroundSession(
       });
       // W4: capture partial work + discard the work branch on failure — a failed
       // background agent may still have produced reviewable changes.
+      // Await worktree teardown BEFORE mutating terminal status (no torn record).
       const gitInfo: GitTeardownInfo = worktreeHandle
         ? await settleWorktreeAsync({ failed: true, retainForTransportRetry })
         : cleanupWorkBranch();
+      agent.status = 'failed';
+      agent.completedAt = Date.now();
+      agent.error = sanitizedError;
       // Issue #179: record the failure on the result UNCONDITIONALLY (not only
       // on the git-diff path) so a failed run never persists exitCode 0.
       agent.result = {

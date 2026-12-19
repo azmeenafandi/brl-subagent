@@ -314,7 +314,7 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 	async function scheduleTransportRetry(
 		ctx: ExtensionContext,
 		run: SubagentRun,
-	): Promise<boolean> {
+	): Promise<{ scheduled: true } | { scheduled: false; retiredWorktree?: { gitBranch?: string; worktreeOutcome: string } }> {
 		const sourceAttempt = run.attempt ?? 1;
 		// Issue #616 (Q3): the retry is UNADDRESSABLE until its own agent record
 		// lands, so a durable INTENT is written BEFORE the spawn — keyed by the
@@ -341,9 +341,30 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 		// fan-out retries (whose originalParams omit gitMode) never lose isolation.
 		const wtRead = readWorktreeState(run.id);
 		const heldWorktree = wtRead.state === "ok" ? wtRead.record : undefined;
-		const cleanupHeldWorktreeOnFailure = (): void => {
-			if (!heldWorktree) return;
-			retireSupersededWorktree(run.id, undefined, log);
+		const cleanupHeldWorktreeOnFailure = (): { gitBranch?: string; worktreeOutcome: string } | undefined => {
+			if (!heldWorktree) return undefined;
+			const retired = retireSupersededWorktree(run.id, undefined, log);
+			if (retired.status === "cleaned") {
+				return {
+					gitBranch: retired.workBranch,
+					worktreeOutcome: "kept-branch (retry failed)",
+				};
+			}
+			if (retired.status === "failed") {
+				return {
+					gitBranch: retired.workBranch,
+					worktreeOutcome: `cleanup-failed (${retired.error})`,
+				};
+			}
+			// If attachExistingWorktree already handed off & rolled back the record,
+			// surface the actual state instead of stale "retained-for-retry".
+			const stillOnDisk = fs.existsSync(heldWorktree.worktreePath);
+			return {
+				gitBranch: heldWorktree.workBranch,
+				worktreeOutcome: stillOnDisk
+					? "cleanup-failed (worktree retained on disk)"
+					: "kept-branch (retry failed)",
+			};
 		};
 		try {
 			const retryParams = resolveRetryParams({}, run);
@@ -376,22 +397,22 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 				heldWorktree,
 			);
 			if (result.isError) {
-				cleanupHeldWorktreeOnFailure();
+				const retiredWorktree = cleanupHeldWorktreeOnFailure();
 				log.warn("Transport auto-retry spawn rejected — surfacing the original failure", {
 					sourceId: run.id,
 					attempt: sourceAttempt,
 					error: result.content[0]?.type === "text" ? result.content[0].text : undefined,
 				});
-				return false;
+				return { scheduled: false, retiredWorktree };
 			}
 		} catch (err) {
-			cleanupHeldWorktreeOnFailure();
+			const retiredWorktree = cleanupHeldWorktreeOnFailure();
 			log.warn("Transport auto-retry spawn failed — surfacing the original failure", {
 				sourceId: run.id,
 				attempt: sourceAttempt,
 				error: (err as Error).message,
 			});
-			return false;
+			return { scheduled: false, retiredWorktree };
 		} finally {
 			// Issue #616: the intent's window ends with the spawn — either the gate
 			// already cleared it (the retry is durable), or the spawn failed before
@@ -404,7 +425,7 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 			attempt: sourceAttempt + 1,
 		});
 		ctx.ui.notify(TRANSPORT_RETRY_TOAST, "warning");
-		return true;
+		return { scheduled: true };
 	}
 
 	/**
@@ -445,9 +466,11 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 			// and the source notice is suppressed (the retry's settle is the wake).
 			// Every other terminal type — and every non-retryable failure — keeps the
 			// existing path unchanged.
+			let retiredWorktree: { gitBranch?: string; worktreeOutcome: string } | undefined;
 			if (event.type === "subagent:failed" && run && isTransportRetryable(run)) {
-				const retried = await scheduleTransportRetry(ctx, run);
-				if (retried) return;
+				const retryOutcome = await scheduleTransportRetry(ctx, run);
+				if (retryOutcome.scheduled) return;
+				retiredWorktree = retryOutcome.retiredWorktree;
 			}
 			const message = buildCompletionMessage(agent, run);
 			// Issue #556: the line between "this class of death is retried" and "a
@@ -467,13 +490,18 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 			// `agent.cwd`; its retry snapshot's cwd is used only when it is absolute
 			// (describeWorktreeState refuses a relative one rather than resolving it
 			// against this process's cwd).
+			const teardownInfo = retiredWorktree
+				? retiredWorktree
+				: agent.result?.worktreeOutcome
+					? agent.result
+					: undefined;
 			const settledMessage =
 				message.details.status === "completed"
 					? advisedMessage
 					: withWorktreeState(
 							advisedMessage,
-							agent.result?.worktreeOutcome
-								? formatWorktreeTeardownSummary(agent.result)
+							teardownInfo
+								? formatWorktreeTeardownSummary(teardownInfo)
 								: describeWorktreeState(agent.cwd ?? run?.originalParams?.cwd),
 						);
 			// Issue #179 (D2): resolve delivery from the CLASSIFIED notification
