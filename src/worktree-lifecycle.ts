@@ -335,7 +335,7 @@ export function attachExistingWorktree(
 ): WorktreeHandle {
 	const d = resolveLifecycleDeps(deps);
 	if (!d.pathExists(oldRecord.worktreePath)) {
-		throw new Error(`Retained worktree path no longer exists for retry handoff (${oldRecord.runId}).`);
+		throw new Error(`Retained worktree path no longer exists for retry reuse (${oldRecord.runId}).`);
 	}
 
 	const handedOff: WorktreeRecord = {
@@ -354,7 +354,7 @@ export function attachExistingWorktree(
 	};
 
 	if (!d.writeWorktreeState(handedOff)) {
-		throw new Error(`Failed to persist worktree handoff record for ${newRunId}.`);
+		throw new Error(`Failed to persist worktree retry record for ${newRunId}.`);
 	}
 	d.clearWorktreeState(oldRecord.runId);
 

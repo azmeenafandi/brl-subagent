@@ -1850,8 +1850,6 @@ export async function spawnBackgroundSession(
 
   let worktreeHandle: WorktreeHandle | undefined;
   let sessionCwd = effectiveCwd;
-  let effectiveSystemPrompt = params.systemPrompt;
-  let scratch: ReturnType<typeof prepareRunScratch> | undefined;
 
   const rollbackPreRecordWorktree = (): void => {
     if (!worktreeHandle || worktreeHandle.settled) return;
@@ -1871,20 +1869,11 @@ export async function spawnBackgroundSession(
     }
   };
 
-  let sessionFile: string | undefined;
-  let session!: Awaited<ReturnType<typeof createAgentSession>>['session'];
-
   if (params.gitMode === 'worktree') {
-    // Worktree isolation bypasses gitBranchLocks completely. Prepare scratch
-    // and the worktree BEFORE SessionManager / SettingsManager / ResourceLoader /
+    // Worktree isolation bypasses gitBranchLocks completely. Prepare/attach the
+    // worktree before SessionManager / SettingsManager / DefaultResourceLoader /
     // createAgentSession so every SDK component targets the worktree directory
     // and re-anchored outputFile, rolling back cleanly on any pre-record throw.
-    const wtScratch = prepareRunScratch(id, { log });
-    if (!wtScratch.ok) {
-      throw new Error(`scratch root unavailable (${wtScratch.code}): ${wtScratch.message}`);
-    }
-    scratch = wtScratch;
-
     if (params.reuseWorktree) {
       worktreeHandle = attachExistingWorktree(params.reuseWorktree, id, owner);
     } else {
@@ -1902,77 +1891,26 @@ export async function spawnBackgroundSession(
         log,
       });
     }
+    sessionCwd = worktreeHandle.effectiveCwd;
+  }
 
-    try {
-      sessionCwd = worktreeHandle.effectiveCwd;
+  let sessionFile: string | undefined;
+  let scratch!: Extract<ReturnType<typeof prepareRunScratch>, { ok: true }>;
+  let session!: Awaited<ReturnType<typeof createAgentSession>>['session'];
+
+  try {
+    if (worktreeHandle) {
       const reanchoredOutput = reanchorOutputFile(effectiveCwd, params.outputFile, sessionCwd);
       if (reanchoredOutput !== params.outputFile) {
-        effectiveSystemPrompt = params.buildSystemPrompt
-          ? params.buildSystemPrompt(reanchoredOutput)
-          : params.systemPrompt?.replaceAll(params.outputFile!, reanchoredOutput!);
+        params = {
+          ...params,
+          systemPrompt: params.buildSystemPrompt
+            ? params.buildSystemPrompt(reanchoredOutput)
+            : params.systemPrompt?.replaceAll(params.outputFile!, reanchoredOutput!),
+        };
       }
-
-      ensureSessionsRoot();
-      const sessionManager = SessionManager.create(sessionCwd, backgroundSessionDir(id));
-      sessionFile = sessionManager.getSessionFile();
-      const settingsManager = SettingsManager.create(sessionCwd);
-
-      const sections: string[] = [];
-      if (effectiveSystemPrompt?.trim()) {
-        sections.push(`\n<system-prompt>\n${effectiveSystemPrompt}\n</system-prompt>\n`);
-      }
-      if (params.resumeContext?.trim()) {
-        sections.push(`\n<resume-context>\n${params.resumeContext.trim()}\n</resume-context>\n`);
-      }
-      const barSection = buildEngineeringBarSection(effectiveCwd, log);
-      if (barSection) sections.push(barSection);
-
-      const loader = new DefaultResourceLoader({
-        cwd: sessionCwd,
-        agentDir,
-        settingsManager,
-        ...(sections.length ? { appendSystemPrompt: sections } : {}),
-        noExtensions: true,
-        noSkills: true,
-        ...(guardPath === null ? {} : { additionalExtensionPaths: [guardPath] }),
-      });
-      await loader.reload();
-      if (guardPath !== null) {
-        verifyGuardLoaded(loader, guardPath);
-        log.info("Background guard verified", {
-          agentId: id,
-          guard: guardName,
-          path: guardPath,
-          handlers: ["tool_call", "before_agent_start"],
-        });
-      }
-
-      const bgTools = params.toolOptions?.tools;
-      const bgExcludeTools = params.toolOptions?.excludeTools;
-      ({ session } = await createAgentSession({
-        cwd: sessionCwd,
-        agentDir,
-        sessionManager,
-        settingsManager,
-        resourceLoader: loader,
-        model: resolvedModel,
-        thinkingLevel: params.thinkingLevel,
-        tools: bgTools ?? ['read', 'bash', 'grep', 'find', 'ls', 'write', 'edit'],
-        ...(bgExcludeTools ? { excludeTools: bgExcludeTools } : {}),
-        ...(params.toolOptions?.noBuiltinTools ? { noTools: 'builtin' as const } : {}),
-      }));
-    } catch (err) {
-      rollbackPreRecordWorktree();
-      if (scratch.ok) {
-        try {
-          rmSync(scratch.runDir, { recursive: true, force: true });
-        } catch {
-          // Best-effort scratch dir cleanup on pre-record refusal.
-        }
-      }
-      throw err;
     }
-  } else {
+
     // Create the session manager for this background agent. U2 (D1): an explicit
     // per-run sessionDir is REQUIRED — `inMemory` persists nothing (no post-hoc
     // inspection, no U4 resume) and the SDK default (`~/.pi/agent/sessions/<cwd-key>/`,
@@ -1983,12 +1921,12 @@ export async function spawnBackgroundSession(
     // its `mkdirSync` (and ours) applies `mode` only on CREATE, so a pre-existing
     // 0o755 root would otherwise stay traversable.
     ensureSessionsRoot();
-    const sessionManager = SessionManager.create(effectiveCwd, backgroundSessionDir(id));
+    const sessionManager = SessionManager.create(sessionCwd, backgroundSessionDir(id));
     // Capture the exact path the SDK will write. The settle path derives the
     // prune target from THIS (not from a freshly-computed STORAGE_DIR path) so a
     // change of STORAGE_DIR between spawn and settle cannot mis-target the delete.
     sessionFile = sessionManager.getSessionFile();
-    const settingsManager = SettingsManager.create(effectiveCwd);
+    const settingsManager = SettingsManager.create(sessionCwd);
 
     // E20: Inject the subagent prompt into the session's system prompt.
     // The SDK has no systemPrompt option on createAgentSession — the sanctioned
@@ -2054,7 +1992,7 @@ export async function spawnBackgroundSession(
     // at all is added otherwise. F5: a relative entry would resolve against the
     // loader's cwd — the CHILD's — so the entry is absolute by construction.
     const loader = new DefaultResourceLoader({
-      cwd: effectiveCwd,
+      cwd: sessionCwd,
       agentDir,
       settingsManager,
       ...(sections.length ? { appendSystemPrompt: sections } : {}),
@@ -2094,11 +2032,11 @@ export async function spawnBackgroundSession(
     // composes the shell env from `process.env` at command time, which a per-run
     // value cannot vary without race). The directory and the record's
     // `scratchDir` are this surface's whole carrier.
-    const stdScratch = prepareRunScratch(id, { log });
-    if (!stdScratch.ok) {
-      throw new Error(`scratch root unavailable (${stdScratch.code}): ${stdScratch.message}`);
+    const preparedScratch = prepareRunScratch(id, { log });
+    if (!preparedScratch.ok) {
+      throw new Error(`scratch root unavailable (${preparedScratch.code}): ${preparedScratch.message}`);
     }
-    scratch = stdScratch;
+    scratch = preparedScratch;
     const resourceLoader: InstanceType<typeof DefaultResourceLoader> = loader;
 
     // Create the session — honor the resolved tool restrictions so the
@@ -2108,7 +2046,7 @@ export async function spawnBackgroundSession(
     const bgTools = params.toolOptions?.tools;
     const bgExcludeTools = params.toolOptions?.excludeTools;
     ({ session } = await createAgentSession({
-      cwd: effectiveCwd,
+      cwd: sessionCwd,
       agentDir,
       sessionManager,
       settingsManager,
@@ -2122,6 +2060,9 @@ export async function spawnBackgroundSession(
       ...(bgExcludeTools ? { excludeTools: bgExcludeTools } : {}),
       ...(params.toolOptions?.noBuiltinTools ? { noTools: 'builtin' as const } : {}),
     }));
+  } catch (err) {
+    rollbackPreRecordWorktree();
+    throw err;
   }
 
   // Issue #408: the SDK's `SessionManager.create` made the per-run dir with the
