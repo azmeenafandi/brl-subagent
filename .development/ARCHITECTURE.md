@@ -136,11 +136,12 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `unit-params.ts` | The per-unit param merge (SubTask over global) and the unit display name, shared by chain/parallel/graph and the background fan-out. |
 | `unit-run.ts` | Per-unit run-entry helpers shared by chain, parallel, and graph modes. |
 | `validate.ts` | H1 pre-task validation: deterministic tool/thinking/git checks and failure post-mortems. |
+| `worktree-lifecycle.ts` | Shared managed worktree lifecycle — outputFile re-anchoring, setup, retry handoff, policy settlement (with merge mutex), and superseded retirement. |
 | `worktree-provision.ts` | Pure-fs worktree dependency share provisioner — validates repo-contained relative paths, creates symlinks without clobbering tracked files, and unlinks them before commit/diff. |
 | `worktree-report.ts` | Formats the read-only worktree state a failed or stopped run may have left behind (issue #474). |
 | `worktree-state.ts` | Durable per-run worktree state store (ADR 0026 pattern): write-ahead WorktreeRecord persistence, guarded boot reconciliation, shared terminal/abandon cleanup, and 30-day age sweep. |
 
-**67 modules** — every one is listed because a new module without a purpose fails CI.
+**68 modules** — every one is listed because a new module without a purpose fails CI.
 
 <!-- END GENERATED: module-map -->
 
