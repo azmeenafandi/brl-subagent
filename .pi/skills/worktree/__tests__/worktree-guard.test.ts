@@ -273,6 +273,8 @@ describe("the extension module (the old jiti load check, reproduced by a direct 
 		const content = custom.content as string;
 		expect(content).toContain("SCRATCH worktree");
 		expect(content).toContain("brl-subagent-dev");
+		expect(content).toContain("issue-as-spec");
+		expect(content).toContain(".pi/skills/worktree/SKILL.md");
 		expect(custom.display).toBe(false);
 		expect(content).not.toContain("../brl-subagent-<branch>");
 	});

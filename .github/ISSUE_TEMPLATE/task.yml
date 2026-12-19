@@ -1,0 +1,45 @@
+name: Task
+description: A dispatch-ready task with evidence, scope, non-goals, acceptance, and falsifier.
+body:
+  - type: textarea
+    id: context-evidence
+    attributes:
+      label: Context/Evidence
+      description: What is the problem, what evidence supports it, and how were the claims verified?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: What this task changes or delivers.
+    validations:
+      required: true
+  - type: textarea
+    id: non-goals
+    attributes:
+      label: Non-goals
+      description: What is explicitly out of scope and must not change.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance
+      description: Commands and observed results that define done.
+    validations:
+      required: true
+  - type: textarea
+    id: falsifier
+    attributes:
+      label: Falsifier
+      description: What would prove the change wrong (negative control, failure signature, or benchmark).
+    validations:
+      required: true
+  - type: textarea
+    id: baseline
+    attributes:
+      label: Baseline
+      description: Optional; required for performance work — measured current state and benchmark command.
+    validations:
+      required: false

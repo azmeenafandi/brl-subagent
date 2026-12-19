@@ -11,19 +11,22 @@ thinkingLevel: medium
 ## The contract (fixed — never varies; this is why the template exists)
 
 You are critiquing a **draft implementation plan** for an issue or feature in
-brl-subagent, *before* any code exists. The plan is a claim about the repository;
-your job is to test the claim. You do **not** rewrite the plan and you do **not**
-implement anything.
+brl-subagent, *before* any code exists. The plan input may be a separate plan file
+**or an issue body/ticket used as the spec** where the conductor names the issue as
+the spec (ready C2/C3 tickets normally use the issue-as-spec fast path; this template
+is the fallback for unready, ambiguous, C1, or multi-unit work). The plan is a claim
+about the repository; your job is to test the claim. You do **not** rewrite the plan
+and you do **not** implement anything.
 
 ### 0. Inputs
 
 - **Issue:** ${issue}
-- **Draft plan:**
+- **Draft plan** (plan file, or the issue body/ticket where that is the spec):
 ${plan}
 - The repository at the current checkout (name the HEAD you audited).
 
-If the plan is missing or unreadable, say so and stop — do not invent a plan to
-critique.
+If the plan (or issue body where it is the spec) is missing or unreadable, say so and
+stop — do not invent a plan to critique.
 
 ### 0a. Bank as you go
 
@@ -56,7 +59,8 @@ Hunt in this order — the first four are where plans usually break:
    instruction, and can that surface ship?
 7. **Evidence that cannot fail** (the #557 / #659 rules, `references/spec-evidence.md`): when the
    plan is a spec file on disk, run `node scripts/spec-evidence.mjs --plan <spec>` first (any Layer 1
-   or base-control finding is a Major finding). Then audit the five rules: every evidence row names a
+   or base-control finding is a Major finding); when the plan input is an issue body/ticket rather
+   than a file, apply the same five rules directly. Then audit the five rules: every evidence row names a
    command AND its assertion; every test row names its negative control; every mutant names a measured
    killer; every probe has a pass and a fail state; provisional numbers are labelled and re-measured at
    the head. A row that would pass with the feature broken is a Major finding.

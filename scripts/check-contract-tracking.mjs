@@ -39,7 +39,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 /** The checkout this script lives in — the CLI's root, never a path typed by a caller. */
 export const ROOT = join(HERE, "..");
 
-/** The tracked project-local dispatch contract: the ten presets and templates, the README and whatever
+/** The tracked project-local dispatch contract: the presets and templates, the README and whatever
  * the next unit adds. One constant, so the check and the ignore rules cannot name different directories. */
 export const CONTRACT_DIR = join(".pi", "brl-subagent");
 

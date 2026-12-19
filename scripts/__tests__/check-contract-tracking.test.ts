@@ -1,7 +1,7 @@
 /**
  * Tests for `scripts/check-contract-tracking.mjs` (issue #514) — the "never silently untracked" clause.
  *
- * The ten tracked presets and templates are only a reproducible contract while the NEXT file added to
+ * The tracked presets and templates are only a reproducible contract while the NEXT file added to
  * `.pi/brl-subagent/` is a decision rather than an accident: the loader resolves that directory BEFORE the
  * shipped copies, so an untracked file there silently changes what a dispatch receives on one machine.
  * This file pins the three arms that make the check meaningful:
@@ -181,18 +181,18 @@ describe("contract tracking — a check that cannot compare is not a pass", () =
 });
 
 describe("contract tracking — this repository", () => {
-	it("counts the ten tracked contract files and the README, and is clean", () => {
+	it("counts the eleven tracked contract files and the README, and is clean", () => {
 		// The acceptance the issue is about: the exact files a dispatch receives, reproducible from a clean
-		// checkout. Names, not just a count — a count of 11 with the wrong eleven would pass a number.
+		// checkout. Names, not just a count — a count of 12 with the wrong twelve would pass a number.
 		const tracked = trackedContractFiles(ROOT);
 		for (const name of ["project-docs", "project-implementer", "project-plan-critic", "project-proposer", "project-reviewer"]) {
 			expect(tracked).toContain(join(CONTRACT_DIR, "presets", `${name}.md`));
 		}
-		for (const name of ["adversarial-review", "debug-task", "design-proposal", "focused-review", "plan-critique"]) {
+		for (const name of ["adversarial-review", "debug-task", "design-proposal", "focused-review", "issue-implementation", "plan-critique"]) {
 			expect(tracked).toContain(join(CONTRACT_DIR, "templates", `${name}.md`));
 		}
 		expect(tracked).toContain(join(CONTRACT_DIR, "README.md"));
-		expect(tracked.length).toBeGreaterThanOrEqual(11);
+		expect(tracked.length).toBeGreaterThanOrEqual(12);
 
 		const result = run(ROOT);
 		expect(result.code).toBe(EXIT.OK);

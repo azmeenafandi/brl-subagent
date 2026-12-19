@@ -560,7 +560,7 @@ export default function initWorktreeGuard(pi: {
  * than a template that could drift by a character.
  */
 export const REMINDER =
-	"[worktree-guard] Remember: ALL changes to src/ or presets/ go through a SCRATCH worktree — a linked worktree on a branch that is not main/dev (git worktree add -b fix/... <path> dev). DURABLE checkouts of THIS repository are refused: its main worktree, any of its checkouts on main or dev, and any of its checkouts named brl-subagent or brl-subagent-dev. Whitelisted in a durable checkout: .development/, README.md, package.json, package-lock.json, .pi/, .github/, templates/, sync-extension.sh.";
+	"[worktree-guard] Remember: ALL changes to src/ or presets/ go through a SCRATCH worktree — a linked worktree on a branch that is not main/dev (git worktree add -b fix/... <path> dev). DURABLE checkouts of THIS repository are refused: its main worktree, any of its checkouts on main or dev, and any of its checkouts named brl-subagent or brl-subagent-dev. Whitelisted in a durable checkout: .development/, README.md, package.json, package-lock.json, .pi/, .github/, templates/, sync-extension.sh. Ready C2/C3 issue tickets follow the issue-as-spec fast path in .pi/skills/worktree/SKILL.md.";
 
 /**
  * The one sentence a FOREIGN session adds (#620 Q18): it keeps the policy sentence above and
