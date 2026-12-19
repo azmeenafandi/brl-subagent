@@ -24,6 +24,7 @@ import {
 	type SubTaskParams,
 	type SubagentToolOptions,
 	type ThinkingLevel,
+	type WorktreePolicy,
 } from "./types";
 
 /** A merged unit: the fields every batch mode's spawn path reads. */
@@ -41,6 +42,7 @@ export type MergedSubTaskParams = {
 	toolOptions: SubagentToolOptions | undefined;
 	resolvedGitMode: GitMode;
 	resolvedApprovalMode: ApprovalMode;
+	worktreePolicy: WorktreePolicy | undefined;
 };
 
 /**
@@ -49,7 +51,11 @@ export type MergedSubTaskParams = {
  * are replaced entirely if set in the subTask, otherwise inherited from global.
  */
 export function mergeSubTaskParams(
-	globalParams: ResolvedParams & { resolvedGitMode: GitMode; resolvedApprovalMode: ApprovalMode },
+	globalParams: ResolvedParams & {
+		resolvedGitMode: GitMode;
+		resolvedApprovalMode: ApprovalMode;
+		resolvedWorktreePolicy?: WorktreePolicy;
+	},
 	subTask: SubTaskParams,
 	maxThinkingLevel: ThinkingLevel,
 ): MergedSubTaskParams {
@@ -96,6 +102,7 @@ export function mergeSubTaskParams(
 		toolOptions: mergedToolOptions,
 		resolvedGitMode: globalParams.resolvedGitMode,
 		resolvedApprovalMode: globalParams.resolvedApprovalMode,
+		worktreePolicy: subTask.worktreePolicy ?? globalParams.resolvedWorktreePolicy,
 	};
 }
 

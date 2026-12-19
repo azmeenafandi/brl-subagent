@@ -51,8 +51,8 @@ import {
 	invalidThinkingLevelRejection,
 	invalidWorktreePolicyRejection,
 	rejectApprovalAlwaysInBackground,
-	rejectWorktreeInUnsupportedMode,
 	resolveSubagentModelPrecedence,
+	resolveUnitWorktreePreflight,
 	runPreTaskValidation,
 	validateDelegationTargets,
 	validateWorktreePreflight,
@@ -289,15 +289,15 @@ export function createBackgroundPipeline(
 					`Cannot start ${taskList.length} background agents with gitMode 'branch': the per-repository git lock ` +
 					`is awaited by the first spawn and held until that agent settles, so same-repository branch-mode ` +
 					`spawns would serialize and block this call for the whole chain. Background fan-out therefore ` +
-					`rejects gitMode 'branch' for all tasks in this version. Use gitMode 'none' for the batch, or ` +
-					`dispatch each unit as a separate single-task background call.`
+					`rejects gitMode 'branch' for all tasks in this version. Use gitMode 'worktree' for isolated ` +
+					`concurrent writes, gitMode 'none' for the batch, or dispatch each unit as a separate single-task background call.`
 				}],
 				details: undefined,
 				isError: true,
 			};
 		}
-		const fanOutWorktreeErr = rejectWorktreeInUnsupportedMode("background-fan-out", globalParams.resolvedGitMode);
-		if (fanOutWorktreeErr) return fanOutWorktreeErr;
+		const callPolicyError = invalidWorktreePolicyRejection(params.worktreePolicy);
+		if (callPolicyError) return callPolicyError;
 
 		// Per-task pre-pass: resolve + validate EVERYTHING before any spawn, so a
 		// single bad task rejects the whole batch with nothing started.
@@ -306,6 +306,9 @@ export function createBackgroundPipeline(
 			model: { provider: string; id: string };
 			cwd: string;
 			outputFile: string | undefined;
+			gitMode: GitMode;
+			worktreeRepoRoot: string | undefined;
+			worktreePolicy: WorktreePolicy;
 		};
 
 		const fanOutTasks: FanOutTask[] = [];
@@ -325,6 +328,7 @@ export function createBackgroundPipeline(
 				taskPrefix,
 			);
 			if (declaredThinkingError) return declaredThinkingError;
+
 			// Per-task model override wins; the global model is the fallback.
 			const stepModel = resolveStepModel(ctx, merged.model, globalModel);
 
@@ -336,6 +340,16 @@ export function createBackgroundPipeline(
 			});
 			if (!targets.ok) return targets.error;
 
+			const wtPreflight = resolveUnitWorktreePreflight({
+				declaredWorktreePolicy: taskList[i].worktreePolicy,
+				gitMode: globalParams.resolvedGitMode,
+				gitModeExplicit: globalParams.gitModeExplicit,
+				cwd: targets.cwd,
+				log,
+				prefix: taskPrefix,
+			});
+			if (!wtPreflight.ok) return wtPreflight.error;
+
 			const preTask = runPreTaskValidation({
 				log,
 				label: "Background fan-out",
@@ -345,7 +359,7 @@ export function createBackgroundPipeline(
 					task: merged.task,
 					toolOptions: merged.toolOptions,
 					thinkingLevel: merged.thinkingLevel,
-					gitMode: globalParams.resolvedGitMode,
+					gitMode: wtPreflight.effectiveGitMode,
 					outputFile: merged.outputFile,
 					force: params.force as boolean | undefined,
 					cwd: targets.cwd,
@@ -354,7 +368,15 @@ export function createBackgroundPipeline(
 			if (preTask.error) return preTask.error;
 			for (const w of preTask.warnings) taskWarnings.push(`${taskPrefix}: ${w}`);
 
-			fanOutTasks.push({ merged, model: stepModel, cwd: targets.cwd, outputFile: targets.outputFile });
+			fanOutTasks.push({
+				merged,
+				model: stepModel,
+				cwd: targets.cwd,
+				outputFile: targets.outputFile,
+				gitMode: wtPreflight.effectiveGitMode,
+				worktreeRepoRoot: wtPreflight.repoRoot,
+				worktreePolicy: merged.worktreePolicy ?? "keep-branch",
+			});
 		}
 
 		// Spawn pass — sequential, in task order, through the shared tail.
@@ -390,7 +412,15 @@ export function createBackgroundPipeline(
 				};
 			}
 
-			const { merged, model, cwd, outputFile } = fanOutTasks[i];
+			const {
+				merged,
+				model,
+				cwd,
+				outputFile,
+				gitMode: taskGitMode,
+				worktreeRepoRoot: taskWorktreeRepoRoot,
+				worktreePolicy: taskWorktreePolicy,
+			} = fanOutTasks[i];
 			// Issue #434: called with the dispatch's `unitShape`, which is
 			// "background" here — a detached unit's deadline is the legitimate
 			// 30-minute budget, so nothing is dropped and no unit notice is ever
@@ -398,14 +428,16 @@ export function createBackgroundPipeline(
 			// is visible at the spawn site instead of hidden in a never-taken branch.
 			applyUnitShapeGuard(ctx, guard, taskList[i], merged);
 			const name = displayTaskName(merged);
-			const subagentPrompt = buildSubagentPrompt(
-				ctx.getSystemPrompt(),
-				merged.inheritSP,
-				merged.customSP,
-				outputFile,
-				merged.toolOptions?.tools,
-				globalParams.resolvedPreset?.promptGuideline,
-			);
+			const buildUnitPrompt = (unitOutputFile: string | undefined): string =>
+				buildSubagentPrompt(
+					ctx.getSystemPrompt(),
+					merged.inheritSP,
+					merged.customSP,
+					unitOutputFile,
+					merged.toolOptions?.tools,
+					globalParams.resolvedPreset?.promptGuideline,
+				);
+			const subagentPrompt = buildUnitPrompt(outputFile);
 			const unitPriority = merged.priority ?? (params.priority as string | undefined);
 
 			let spawned: BackgroundAgentSpawnResult;
@@ -421,7 +453,15 @@ export function createBackgroundPipeline(
 					cwd,
 					toolOptions: merged.toolOptions,
 					timeout: merged.timeout,
-					gitMode: globalParams.resolvedGitMode,
+					gitMode: taskGitMode,
+					...(taskGitMode === "worktree"
+						? {
+								worktreePolicy: taskWorktreePolicy,
+								worktreeRepoRoot: taskWorktreeRepoRoot,
+								outputFile,
+								buildSystemPrompt: buildUnitPrompt,
+							}
+						: {}),
 					// Retry parity with createUnitRun: snapshot this unit's resolved
 					// values so a retry restores them. The execution-shape fields
 					// (background/gitMode/approvalMode/force) are deliberately NOT
