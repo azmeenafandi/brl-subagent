@@ -437,6 +437,48 @@ describe("F2: concurrent auto-merge sequential 3-way merge, per-task overrides, 
 			await harness.shutdown();
 		}
 	});
+
+	it("auto-merges 2 parallel foreground tasks cleanly with NO .pi in .gitignore despite host and worktree runtime artifacts (#691)", async () => {
+		const repo = await createTempGitRepo("brl-f2-691-");
+		extraDirs.push(repo);
+		expect(fs.existsSync(path.join(repo, ".gitignore"))).toBe(false);
+
+		// Seed untracked conductor runtime artifacts in the host repo.
+		fs.mkdirSync(path.join(repo, ".pi", "subagent-logs"), { recursive: true });
+		fs.mkdirSync(path.join(repo, ".pi", "worktree-state"), { recursive: true });
+		fs.writeFileSync(path.join(repo, ".pi", "subagent-logs", "brl-subagent.log"), "host log\n");
+		fs.writeFileSync(path.join(repo, ".pi", "worktree-state", "x.json"), "{}\n");
+
+		const harness = makeHarness(repo);
+		await harness.start();
+		try {
+			h.runSubagent.mockImplementation(async (cwd: string, _p: string, _m: unknown, _t: unknown, task: string) => {
+				const name = task.includes("one") ? "one.txt" : "two.txt";
+				fs.writeFileSync(path.join(cwd, name), `${name}\n`);
+				// Simulate child runtime log inside each worktree (defense-in-depth proof).
+				fs.mkdirSync(path.join(cwd, ".pi", "subagent-logs"), { recursive: true });
+				fs.writeFileSync(path.join(cwd, ".pi", "subagent-logs", "brl-subagent.log"), `log from ${name}\n`);
+				return makeResult(`ok ${name}`);
+			});
+			const res = await harness.run({
+				background: false,
+				gitMode: "worktree",
+				worktreePolicy: "auto-merge",
+				tasks: [
+					{ label: "one", task: "Write one" },
+					{ label: "two", task: "Write two" },
+				],
+			});
+			const pd = res.details as ParallelDetails;
+			expect(pd.results.map((r) => r.worktreeOutcome)).toEqual(["merged", "merged"]);
+			expect(fs.readFileSync(path.join(repo, "one.txt"), "utf-8")).toBe("one.txt\n");
+			expect(fs.readFileSync(path.join(repo, "two.txt"), "utf-8")).toBe("two.txt\n");
+			expect(gitRun(repo, ["ls-files", ".pi"])).toBe("");
+			expect(gitRun(repo, ["log", "--all", "--name-only", "--format="])).not.toContain(".pi/");
+		} finally {
+			await harness.shutdown();
+		}
+	});
 });
 
 describe("Up-front batch validation, global fallback, and observability surfaces", () => {

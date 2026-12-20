@@ -36,6 +36,84 @@ function gitOpts(cwd: string, timeoutMs: number = GIT_TIMEOUT_MS) {
 	};
 }
 
+function gitInputOpts(cwd: string, input: string, timeoutMs: number = GIT_TIMEOUT_MS) {
+	return {
+		cwd,
+		encoding: "utf-8" as const,
+		timeout: timeoutMs,
+		input,
+		stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"],
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Untracked runtime artifact filter (Issue #691)
+// ---------------------------------------------------------------------------
+
+const PI_RUNTIME_DIR = ".pi" as const;
+
+/**
+ * Repo-relative prefixes for untracked brl-subagent runtime artifacts (issue #691).
+ * Only UNTRACKED files under these prefixes are filtered by `hasUncommittedChanges`,
+ * `commitAll`, and `captureWorkingDiff`; tracked files and user `.pi/` paths
+ * (e.g. `.pi/brl-subagent`, `.pi/skills`, `.pi/extensions`, `.pi/settings.json`)
+ * are never ignored.
+ *
+ * `git.ts` stays a leaf module (`sanitize -> worktree-report -> git`), so it cannot
+ * import `TRANSCRIPT_DIR` from `transcript-path.ts` (which imports `sanitize.ts`)
+ * without closing a runtime import cycle; `git.test.ts` pins alignment with `TRANSCRIPT_DIR`.
+ */
+export const RUNTIME_ARTIFACT_PREFIXES = [
+	`${PI_RUNTIME_DIR}/subagent-logs`,
+	`${PI_RUNTIME_DIR}/subagent-tmp`,
+	`${PI_RUNTIME_DIR}/output`,
+	`${PI_RUNTIME_DIR}/subagents`,
+	`${PI_RUNTIME_DIR}/run-registry`,
+	`${PI_RUNTIME_DIR}/worktree-state`,
+	`${PI_RUNTIME_DIR}/head-state`,
+] as const;
+
+/**
+ * Component-safe check for whether a repo-relative path lies under one of
+ * `RUNTIME_ARTIFACT_PREFIXES`. Normalizes `\` → `/` and strips leading `./`,
+ * then matches exact prefix or `prefix + "/"` so sibling names such as
+ * `.pi/subagent-logs2/foo` or `.pi/subagents-extra/bar` are NOT matched.
+ */
+export function isRuntimeArtifactPath(repoRelativePath: string): boolean {
+	const normalized = repoRelativePath.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+	return RUNTIME_ARTIFACT_PREFIXES.some(
+		(prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`),
+	);
+}
+
+interface PorcelainEntry {
+	x: string;
+	y: string;
+	path: string;
+}
+
+/**
+ * Parse `git status --porcelain -z` records into `{ x, y, path }` entries.
+ * Renames (`R`) and copies (`C`) emit a second NUL-terminated source path
+ * record immediately after the destination entry; consume it so it is never
+ * misread as a status row.
+ */
+function parsePorcelainZ(porcelain: string): PorcelainEntry[] {
+	const entries: PorcelainEntry[] = [];
+	const fields = porcelain.split("\0");
+	for (let i = 0; i < fields.length; i++) {
+		const field = fields[i];
+		if (field.length < 2) continue;
+		const x = field[0];
+		const y = field[1];
+		entries.push({ x, y, path: field.slice(3) });
+		if (x === "R" || x === "C" || y === "R" || y === "C") {
+			i++;
+		}
+	}
+	return entries;
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -106,10 +184,22 @@ export function getRepoRoot(cwd: string): string | undefined {
 
 /**
  * Check if there are uncommitted changes in the working tree.
+ * Ignores only UNTRACKED (`??`) entries matching `isRuntimeArtifactPath`;
+ * tracked statuses and non-runtime untracked files always report dirty.
  */
 export function hasUncommittedChanges(cwd: string): boolean {
-	const output = execFileSync("git", ["status", "--porcelain"], gitOpts(cwd));
-	return output.trim().length > 0;
+	const output = execFileSync(
+		"git",
+		["status", "--porcelain", "-z", "--untracked-files=all"],
+		gitOpts(cwd),
+	);
+	for (const entry of parsePorcelainZ(output)) {
+		if (entry.x === "?" && entry.y === "?" && isRuntimeArtifactPath(entry.path)) {
+			continue;
+		}
+		return true;
+	}
+	return false;
 }
 
 /**
@@ -415,22 +505,40 @@ export function mergeBranchIntoRepo(
 }
 
 /**
- * Stage and commit ALL changes (tracked + untracked) on the current branch.
- * Used by background gitMode=branch teardown: the agent's work is committed to
- * the work branch BEFORE the diff is captured and the branch is discarded —
- * `git diff base...HEAD` only sees committed changes, and switching back with
- * uncommitted edits would carry them into the base working tree (C1).
+ * Stage and commit ALL user changes (tracked + non-runtime untracked) across
+ * the whole repository on the current branch, omitting untracked runtime
+ * artifacts under `RUNTIME_ARTIFACT_PREFIXES` (issue #691).
+ * Used by background gitMode=branch and managed worktree teardown so the
+ * agent's work is committed before diff capture or cleanup.
  * Returns { ok: true, sha } on success, { ok: false, error } on failure
- * (e.g. no git identity configured).
+ * (e.g. no git identity configured or nothing to commit).
  */
 export function commitAll(
 	cwd: string,
 	message: string,
 ): { ok: true; sha: string } | { ok: false; error: string } {
+	const repoRoot = getRepoRoot(cwd) ?? cwd;
 	try {
-		execFileSync("git", ["add", "-A"], gitOpts(cwd));
-		execFileSync("git", ["commit", "-m", message], gitOpts(cwd));
-		const sha = execFileSync("git", ["rev-parse", "HEAD"], gitOpts(cwd)).trim();
+		// Stage all tracked modifications/deletions across the whole tree
+		// (preserving edits/deletions to tracked files even under `.pi/`).
+		execFileSync("git", ["add", "-u"], gitOpts(repoRoot));
+		const status = execFileSync(
+			"git",
+			["status", "--porcelain", "-z", "--untracked-files=all"],
+			gitOpts(repoRoot),
+		);
+		const untracked = parsePorcelainZ(status)
+			.filter((entry) => entry.x === "?" && entry.y === "?" && !isRuntimeArtifactPath(entry.path))
+			.map((entry) => entry.path);
+		if (untracked.length > 0) {
+			execFileSync(
+				"git",
+				["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+				gitInputOpts(repoRoot, untracked.join("\0")),
+			);
+		}
+		execFileSync("git", ["commit", "-m", message], gitOpts(repoRoot));
+		const sha = execFileSync("git", ["rev-parse", "HEAD"], gitOpts(repoRoot)).trim();
 		return { ok: true, sha };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -438,41 +546,63 @@ export function commitAll(
 }
 
 /**
- * Capture the WORKING-TREE diff (unstaged + staged + untracked, i.e.
- * everything `git diff base...HEAD` misses when the agent never committed).
- * Untracked files are surfaced via intent-to-add (`git add -N`) WITHOUT
- * staging their content, and the index is restored to its original state —
- * the intent-to-add marks are removed with a path-limited reset that leaves
- * genuinely staged entries untouched. Returns the merged patch text, or
- * undefined when the tree is clean.
+ * Capture the WORKING-TREE diff (unstaged + staged + non-runtime untracked,
+ * i.e. everything `git diff base...HEAD` misses when the agent never committed).
+ * Untracked files (excluding `RUNTIME_ARTIFACT_PREFIXES`) are surfaced via
+ * intent-to-add (`git add -N`) WITHOUT staging their content, and the index is
+ * restored to its original state — the intent-to-add marks are removed with a
+ * path-limited reset that leaves genuinely staged entries untouched. Returns
+ * the merged patch text, or undefined when the tree is clean.
  */
 export function captureWorkingDiff(cwd: string): string | undefined {
+	const repoRoot = getRepoRoot(cwd) ?? cwd;
 	let untracked: string[] = [];
 	try {
-		// Identify untracked files FIRST — only these need intent-to-add marks.
-		untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard"], gitOpts(cwd))
-			.toString().split("\n").filter(Boolean);
+		// Identify non-runtime untracked files FIRST — only these need intent-to-add marks.
+		untracked = execFileSync(
+			"git",
+			["ls-files", "--others", "--exclude-standard", "-z"],
+			gitOpts(repoRoot),
+		)
+			.toString()
+			.split("\0")
+			.filter((p) => p.length > 0 && !isRuntimeArtifactPath(p));
 	} catch {
 		return undefined;
 	}
+	const pathspecInput = untracked.join("\0");
 	try {
-		// Capture staged + unstaged (tracked) first — no index mutation yet.
-		const unstaged = execFileSync("git", ["diff"], gitOpts(cwd)).toString();
-		const staged = execFileSync("git", ["diff", "--cached"], gitOpts(cwd)).toString();
-		let untrackedDiff = "";
+		const staged = execFileSync("git", ["diff", "--cached"], gitOpts(repoRoot)).toString();
+		let unstaged = "";
 		if (untracked.length > 0) {
 			// Surface untracked files via intent-to-add, WITHOUT staging content.
-			execFileSync("git", ["add", "-N", "--", ...untracked], gitOpts(cwd));
-			untrackedDiff = execFileSync("git", ["diff"], gitOpts(cwd)).toString();
+			execFileSync(
+				"git",
+				["--literal-pathspecs", "add", "-N", "--pathspec-from-file=-", "--pathspec-file-nul"],
+				gitInputOpts(repoRoot, pathspecInput),
+			);
+			unstaged = execFileSync("git", ["diff"], gitOpts(repoRoot)).toString();
 			// Remove ONLY the intent-to-add marks — real staged entries are preserved.
-			execFileSync("git", ["reset", "-q", "--", ...untracked], gitOpts(cwd));
+			execFileSync(
+				"git",
+				["--literal-pathspecs", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
+				gitInputOpts(repoRoot, pathspecInput),
+			);
+		} else {
+			unstaged = execFileSync("git", ["diff"], gitOpts(repoRoot)).toString();
 		}
-		const merged = `${unstaged}${untrackedDiff}${staged}`.trim();
+		const merged = `${unstaged}${staged}`.trim();
 		return merged.length > 0 ? merged : undefined;
 	} catch {
 		try {
 			// Best-effort index restore even if a diff command failed mid-way.
-			if (untracked.length > 0) execFileSync("git", ["reset", "-q", "--", ...untracked], gitOpts(cwd));
+			if (untracked.length > 0) {
+				execFileSync(
+					"git",
+					["--literal-pathspecs", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
+					gitInputOpts(repoRoot, pathspecInput),
+				);
+			}
 		} catch { /* ignore */ }
 		return undefined;
 	}
@@ -589,21 +719,11 @@ function classifyProbeFailure(cwd: string, err: unknown): WorktreeProbe {
 function countStatusEntries(porcelain: string): { dirty: number; staged: number } {
 	let dirty = 0;
 	let staged = 0;
-	let skipNext = false;
-	for (const field of porcelain.split("\0")) {
-		if (field.length === 0) continue;
-		if (skipNext) {
-			skipNext = false;
-			continue;
-		}
-		const x = field[0];
-		const y = field[1];
-		if (x === undefined || y === undefined) continue;
+	for (const { x, y } of parsePorcelainZ(porcelain)) {
 		if (x === "?") {
 			dirty++; // untracked file (or, with -uall, every file in an untracked dir)
 			continue;
 		}
-		if (x === "R" || x === "C") skipNext = true;
 		if (y !== " ") dirty++;
 		if (x !== " ") staged++;
 	}
