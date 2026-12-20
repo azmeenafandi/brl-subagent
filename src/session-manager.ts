@@ -19,6 +19,7 @@ import {
 	type GitMode,
 	type RecoveryMode,
 	type RetryCause,
+	type SandboxMode,
 	type SubagentResult,
 	type SubagentRun,
 	type SubagentUsageGroup,
@@ -69,6 +70,9 @@ import { buildEngineeringBarSection } from './engineering-bar';
 import { prepareRunScratch, markSettled } from './scratch-spawn';
 import { readRequiredGuard, resolveGuardPath, verifyGuardLoaded } from './background-guard';
 import { clearArmedRetry, isRetryCancelRequested } from './retry-armed';
+import { createBackgroundEnvExtensionFactory, createSandboxExtensionFactory, verifySandboxExtensionLoaded } from './sandbox-extension';
+import { createOsSandboxBackend, probeOsSandbox } from './sandbox-os';
+import { resolveSandboxPolicy, type SandboxBackend } from './sandbox-policy';
 import {
 	attachExistingWorktree,
 	prepareWorktreeRun,
@@ -1814,6 +1818,12 @@ export async function spawnBackgroundSession(
      *  agent record + run entry so the boot notice reads the posture the run
      *  was actually dispatched under. Absent reads as "offer". */
     recoveryPosture?: RecoveryMode;
+    /** Tier 1 OS execution sandbox mode ("none" | "os"). */
+    sandbox?: SandboxMode;
+    /** Whether network access is permitted inside sandbox: "os" (default false). */
+    sandboxNetwork?: boolean;
+    /** Extra host read-only paths admitted into sandbox: "os". */
+    sandboxReadOnlyPaths?: string[];
   }
 ): Promise<BackgroundAgent> {
   // Serialize access to pi API to prevent concurrent import races
@@ -1856,6 +1866,13 @@ export async function spawnBackgroundSession(
   const guardName = readRequiredGuard(ctx.cwd);
   const guardPath = guardName === null ? null : resolveGuardPath(ctx.cwd, guardName);
   const effectiveCwd = params.cwd ?? ctx.cwd;
+  const useOsSandbox = params.sandbox === 'os';
+  if (useOsSandbox) {
+    const probe = probeOsSandbox();
+    if (!probe.ok) {
+      throw new Error(`Sandbox pre-flight failed (${probe.code}): ${probe.error}`);
+    }
+  }
   const owner = currentProcessOwner();
   // Dynamic import — static import fails under concurrent jiti loads
   const { getAgentDir, createAgentSession, SessionManager, SettingsManager, DefaultResourceLoader } = await import('@earendil-works/pi-coding-agent');
@@ -1876,7 +1893,22 @@ export async function spawnBackgroundSession(
   }
 
   let worktreeHandle: WorktreeHandle | undefined;
+  let sandboxBackend: SandboxBackend | undefined;
+  let runScratchDir = '';
   let sessionCwd = effectiveCwd;
+
+  const disposeSandboxBackend = (): void => {
+    if (!sandboxBackend) return;
+    const target = sandboxBackend;
+    sandboxBackend = undefined;
+    try {
+      target.dispose?.();
+    } catch (disposeErr) {
+      safeLog(() => log.warn(`spawnBackgroundSession: sandbox dispose failed for ${id}`, {
+        error: thrownMessage(disposeErr),
+      }));
+    }
+  };
 
   const rollbackPreRecordWorktree = (): void => {
     if (!worktreeHandle || worktreeHandle.settled) return;
@@ -2029,7 +2061,25 @@ export async function spawnBackgroundSession(
       ...(sections.length ? { appendSystemPrompt: sections } : {}),
       noExtensions: true,
       noSkills: true,
+      ...(useOsSandbox ? { disabledBuiltinExtensions: ['mcp'] } : {}),
       ...(guardPath === null ? {} : { additionalExtensionPaths: [guardPath] }),
+      extensionFactories: [
+        useOsSandbox
+          ? createSandboxExtensionFactory(
+              () => {
+                if (!sandboxBackend) {
+                  throw new Error('OS sandbox backend is not initialized');
+                }
+                return sandboxBackend;
+              },
+              { cwd: sessionCwd, noBuiltinTools: params.toolOptions?.noBuiltinTools === true },
+            )
+          : createBackgroundEnvExtensionFactory(
+              sessionCwd,
+              () => runScratchDir,
+              params.toolOptions?.noBuiltinTools === true,
+            ),
+      ],
     });
     await loader.reload();
     // Issue #620: loading is not registration (F9: `reload()` never throws). The
@@ -2045,6 +2095,9 @@ export async function spawnBackgroundSession(
         handlers: ["tool_call", "before_agent_start"],
       });
     }
+    if (useOsSandbox) {
+      verifySandboxExtensionLoaded(loader, params.toolOptions?.noBuiltinTools !== true);
+    }
     // Issue #511 (U2): the scratch seam for the BACKGROUND surface, reached only
     // once the guard is verified (F3 of the PR #627 review: a refused spawn must not
     // leave an orphan run directory). This function is the single place a background
@@ -2058,16 +2111,34 @@ export async function spawnBackgroundSession(
     // ordinary "Failed to spawn background agent: …" result — the same shape as
     // every other spawn failure.
     //
-    // NOTE, stated rather than implied: a background run is an IN-PROCESS SDK
-    // session, so there is no child environment to carry `BRL_SCRATCH` (the SDK
-    // composes the shell env from `process.env` at command time, which a per-run
-    // value cannot vary without race). The directory and the record's
-    // `scratchDir` are this surface's whole carrier.
+    // Per-run `BRL_SCRATCH` and allowlisted `getSafeEnv()` are supplied to child
+    // `bash` commands via the inline `spawnHook` extension above without mutating
+    // the host `process.env`.
     const preparedScratch = prepareRunScratch(id, { log });
     if (!preparedScratch.ok) {
       throw new Error(`scratch root unavailable (${preparedScratch.code}): ${preparedScratch.message}`);
     }
     scratch = preparedScratch;
+    runScratchDir = scratch.runDir;
+    if (useOsSandbox) {
+      const resolvedPolicy = resolveSandboxPolicy({
+        runId: id,
+        tier: 'os',
+        cwd: sessionCwd,
+        runScratchDir: scratch.runDir,
+        repoRoot: worktreeHandle?.repoRoot ?? getRepoRoot(sessionCwd) ?? undefined,
+        projectRoot: effectiveCwd,
+        sharedLinks: worktreeHandle?.sharedLinks,
+        explicitReadOnlyPaths: params.sandboxReadOnlyPaths,
+        network: params.sandboxNetwork,
+        noBuiltinTools: params.toolOptions?.noBuiltinTools,
+        log,
+      });
+      if (!resolvedPolicy.ok) {
+        throw new Error(`Sandbox policy rejected: ${resolvedPolicy.error}`);
+      }
+      sandboxBackend = createOsSandboxBackend(resolvedPolicy.policy);
+    }
     const resourceLoader: InstanceType<typeof DefaultResourceLoader> = loader;
 
     // Create the session — honor the resolved tool restrictions so the
@@ -2138,6 +2209,7 @@ export async function spawnBackgroundSession(
       // record and the completion wake can read it.
       cwd: effectiveCwd,
       ...(worktreeHandle ? { workBranch: worktreeHandle.workBranch } : {}),
+      ...(useOsSandbox ? { sandbox: 'os' as const } : {}),
       dispatchId,
       resumeOf: params.resumeOf,
       attempt,
@@ -2186,6 +2258,7 @@ export async function spawnBackgroundSession(
       // created above. Persisted at spawn so the retry preamble (U3) and the
       // settle path read one value rather than re-deriving a location.
       scratchDir: scratch.runDir,
+      ...(useOsSandbox ? { sandbox: "os" as const } : {}),
       // Issue #447: the acceptance marker starts `null` — the dispatch is
       // TRACKED from here on (agent record + registry entry) but the prompt has
       // not been issued. Only the write immediately above `session.prompt()`
@@ -2195,6 +2268,7 @@ export async function spawnBackgroundSession(
     };
     persistRunRecord(pi, run, "background");
   } catch (err) {
+    disposeSandboxBackend();
     rollbackPreRecordWorktree();
     throw err;
   }
@@ -2316,6 +2390,7 @@ export async function spawnBackgroundSession(
     // it cannot change the run's outcome. A run with no directory (a pre-U2
     // record) is a no-op.
     markSettled(run, log);
+    if (terminal?.prune !== false) disposeSandboxBackend();
     const usage = agent.result?.usage ?? EMPTY_USAGE;
     const finalOutput = agent.finalOutput ?? "";
     // The TRUE category of THIS call — see the note on `classifyFailure`.

@@ -142,6 +142,11 @@ const PRESET_FIELD_MAPPERS = {
 		Array.isArray(meta.excludeTools) ? (meta.excludeTools as string[]) : undefined,
 	noBuiltinTools: (meta) => (meta.noBuiltinTools === "true" ? true : undefined),
 	promptGuideline: (meta) => (meta.promptGuideline as string) || undefined,
+	sandbox: (meta) => (meta.sandbox === "os" || meta.sandbox === "none" ? meta.sandbox : undefined),
+	sandboxNetwork: (meta) =>
+		meta.sandboxNetwork === "true" ? true : meta.sandboxNetwork === "false" ? false : undefined,
+	sandboxReadOnlyPaths: (meta) =>
+		Array.isArray(meta.sandboxReadOnlyPaths) ? (meta.sandboxReadOnlyPaths as string[]) : undefined,
 } satisfies PresetFieldMappers;
 
 // ---------------------------------------------------------------------------
@@ -371,6 +376,12 @@ export function buildFrontmatter(preset: SubagentPreset): string {
 	if (preset.excludeTools?.length) {
 		lines.push("excludeTools:");
 		for (const t of preset.excludeTools) lines.push(`  - ${t}`);
+	}
+	if (preset.sandbox) lines.push(`sandbox: ${preset.sandbox}`);
+	if (preset.sandboxNetwork !== undefined) lines.push(`sandboxNetwork: "${preset.sandboxNetwork}"`);
+	if (preset.sandboxReadOnlyPaths?.length) {
+		lines.push("sandboxReadOnlyPaths:");
+		for (const p of preset.sandboxReadOnlyPaths) lines.push(`  - ${p}`);
 	}
 	if (preset.promptGuideline) lines.push(`promptGuideline: "${preset.promptGuideline}"`);
 	return lines.join("\n");

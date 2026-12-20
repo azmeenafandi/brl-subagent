@@ -33,6 +33,7 @@ import {
 	type SubagentUsageGroup,
 	type UsageStats,
 	type ThinkingLevel,
+	type SandboxMode,
 } from "./types";
 import {
 	escalateKill,
@@ -47,6 +48,10 @@ import { findByMarker, pidAlive, pidHasMarker, pidGone, groupHasMembers, killPro
 import { getSafeEnv, DEPTH_ENV_KEY, CHILD_MARKER_ENV_KEY, sanitizeErrorMessage } from "./sanitize";
 import { createLogger, type Logger } from "./logging";
 import { buildEngineeringBarSection } from "./engineering-bar";
+import { readRequiredGuard, resolveGuardPath } from "./background-guard";
+import { sandboxExtensionEntryPath } from "./sandbox-extension";
+import { probeOsSandbox } from "./sandbox-os";
+import { SANDBOX_POLICY_ENV_KEY, removeSandboxManifest, resolveSandboxPolicy, writeSandboxManifest } from "./sandbox-policy";
 import { SCRATCH_ENV_KEY, prepareRunScratch } from "./scratch-spawn";
 import { extractMessages, formatPendingMessages, type Intercom } from "./messaging";
 
@@ -1355,6 +1360,18 @@ export function enrichFailureDiagnostics(result: SubagentResult, cwd?: string): 
 // Process runner
 // ---------------------------------------------------------------------------
 
+/** Foreground execution sandbox options passed from dispatchers to `runSubagent`. */
+export interface RunSubagentSandboxOptions {
+	sandbox: SandboxMode;
+	network?: boolean;
+	readOnlyPaths?: readonly string[];
+	repoRoot?: string;
+	projectRoot?: string;
+	sharedLinks?: readonly string[];
+	/** Conductor project root for resolving `brl-subagent.backgroundGuard` under `--no-extensions`. */
+	conductorCwd?: string;
+}
+
 export async function runSubagent(
 	cwd: string,
 	systemPrompt: string,
@@ -1382,6 +1399,7 @@ export async function runSubagent(
 	 * `scratch-spawn.test.ts` closes by asserting each dispatch site passes one.
 	 */
 	runId?: string,
+	sandboxOptions?: RunSubagentSandboxOptions,
 ): Promise<SubagentResult> {
 	// Issue #511 (U2): resolve the scratch root, create this run's directory and
 	// admit `BRL_SCRATCH` into the child's environment — HERE, at the one
@@ -1404,6 +1422,69 @@ export async function runSubagent(
 		};
 	}
 
+	// #684 M2: Foreground Tier 1 OS sandbox preparation (fail-closed pre-spawn).
+	let sandboxManifestPath: string | undefined;
+	let sandboxExtraArgs: string[] = [];
+	const useOsSandbox = sandboxOptions?.sandbox === "os";
+	if (useOsSandbox) {
+		const sandboxFail = (error: string): SubagentResult => ({
+			messages: [],
+			usage: { ...EMPTY_USAGE },
+			exitCode: 1,
+			stderr: error,
+			errorMessage: error,
+			errorCategory: "crash",
+		});
+		if (!runId || !scratch?.ok) {
+			return sandboxFail("OS sandbox requires a runId and writable per-run scratch directory.");
+		}
+		const probe = probeOsSandbox();
+		if (!probe.ok) {
+			return sandboxFail(`Sandbox pre-flight failed (${probe.code}): ${probe.error}`);
+		}
+		let guardPath: string | null = null;
+		const guardRoot = sandboxOptions.conductorCwd ?? sandboxOptions.projectRoot ?? cwd;
+		try {
+			const guardName = readRequiredGuard(guardRoot);
+			if (guardName !== null) {
+				guardPath = resolveGuardPath(guardRoot, guardName);
+			}
+		} catch (err) {
+			return sandboxFail(err instanceof Error ? err.message : String(err));
+		}
+
+		const policyEnvOverrides: Record<string, string> = {};
+		if (depth !== undefined) policyEnvOverrides[DEPTH_ENV_KEY] = String(depth);
+		if (childMarker) policyEnvOverrides[CHILD_MARKER_ENV_KEY] = childMarker;
+
+		const resolvedPolicy = resolveSandboxPolicy({
+			runId,
+			tier: "os",
+			cwd,
+			runScratchDir: scratch.runDir,
+			repoRoot: sandboxOptions.repoRoot,
+			projectRoot: sandboxOptions.projectRoot,
+			sharedLinks: sandboxOptions.sharedLinks,
+			explicitReadOnlyPaths: sandboxOptions.readOnlyPaths,
+			network: sandboxOptions.network,
+			noBuiltinTools: toolOptions?.noBuiltinTools,
+			envOverrides: policyEnvOverrides,
+			log,
+		});
+		if (!resolvedPolicy.ok) {
+			return sandboxFail(`Sandbox policy refused: ${resolvedPolicy.error}`);
+		}
+		const written = writeSandboxManifest(resolvedPolicy.policy, { log });
+		if (!written.ok) {
+			return sandboxFail(`Sandbox manifest refused: ${written.error}`);
+		}
+		sandboxManifestPath = written.manifestPath;
+		sandboxExtraArgs = ["--no-extensions", "--no-mcp", "-e", sandboxExtensionEntryPath()];
+		if (guardPath !== null) {
+			sandboxExtraArgs.push("-e", guardPath);
+		}
+	}
+
 	// E10: Inject pending intercom messages into the task prompt
 	if (intercom && subagentId && intercom.hasMessages(subagentId)) {
 		const pending = intercom.receiveAndClear(subagentId);
@@ -1418,6 +1499,9 @@ ${msgBlock}`;
 	}
 
 	const args = buildSubagentArgs(model, thinkingLevel, toolOptions);
+	if (sandboxExtraArgs.length > 0) {
+		args.push(...sandboxExtraArgs);
+	}
 
 		// Issue #421: the project's engineering bar rides the same
 		// --append-system-prompt channel as the caller's prompt, appended last.
@@ -1447,6 +1531,7 @@ ${msgBlock}`;
 			usage: { ...EMPTY_USAGE },
 			exitCode: 0,
 			stderr: "",
+			...(useOsSandbox ? { sandbox: "os" as const } : {}),
 		};
 
 		log?.info("Starting subagent process", {
@@ -1456,6 +1541,7 @@ ${msgBlock}`;
 			taskPreview: task.slice(0, 80),
 			hasSystemPrompt: childSystemPrompt.trim().length > 0,
 			timeout,
+			...(useOsSandbox ? { sandbox: "os" } : {}),
 		});
 
 		try {
@@ -1472,6 +1558,7 @@ ${msgBlock}`;
 				// inherited from the parent process must be replaced, and a grandchild
 				// must resolve its own run rather than inherit this one.
 				if (scratch) envOverrides[SCRATCH_ENV_KEY] = scratch.runDir;
+				if (sandboxManifestPath) envOverrides[SANDBOX_POLICY_ENV_KEY] = sandboxManifestPath;
 				const hasEnvOverrides = Object.keys(envOverrides).length > 0;
 				const proc = spawn(invocation.command, invocation.args, {
 					cwd,
@@ -1613,6 +1700,7 @@ ${msgBlock}`;
 			if (tmpDir && tmpFilePath) {
 				cleanupTempDir(tmpDir, tmpFilePath);
 			}
+			removeSandboxManifest(sandboxManifestPath);
 		}
 
 		// E10: Extract outgoing intercom messages from output

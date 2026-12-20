@@ -234,6 +234,9 @@ export interface SubagentPreset {
 	excludeTools?: string[];
 	noBuiltinTools?: boolean;
 	promptGuideline?: string;
+	sandbox?: SandboxMode;
+	sandboxNetwork?: boolean;
+	sandboxReadOnlyPaths?: string[];
 }
 
 export interface TaskTemplate {
@@ -275,6 +278,13 @@ export type WorktreePolicy = (typeof WORKTREE_POLICIES)[number];
 
 export function isWorktreePolicy(value: unknown): value is WorktreePolicy {
 	return typeof value === "string" && (WORKTREE_POLICIES as readonly string[]).includes(value);
+}
+
+export const SANDBOX_MODES = ["none", "os"] as const;
+export type SandboxMode = (typeof SANDBOX_MODES)[number];
+
+export function isSandboxMode(value: unknown): value is SandboxMode {
+	return typeof value === "string" && (SANDBOX_MODES as readonly string[]).includes(value);
 }
 
 export interface SLAMetrics {
@@ -335,6 +345,7 @@ export interface SubagentState {
 	maxParallel: number; // 0 = unlimited
 	maxSubagentDepth: number; // 0 = no recursion allowed, 1 = one level, etc.
 	gitMode: GitMode; // P3: branch-based git workflow
+	sandbox: SandboxMode; // #684 M2: default execution sandbox tier
 	approvalMode: ApprovalMode; // P4: change approval workflow
 	// Issue #147: completion-push wake knob — when a background run reaches a
 	// terminal state the conductor is woken (delivery is always-on, minimum
@@ -412,6 +423,9 @@ export interface SnapshotParams {
 	background?: boolean;
 	gitMode?: string;
 	worktreePolicy?: WorktreePolicy;
+	sandbox?: SandboxMode;
+	sandboxNetwork?: boolean;
+	sandboxReadOnlyPaths?: string[];
 	approvalMode?: string;
 	force?: boolean;
 	/**
@@ -520,6 +534,8 @@ export interface SubagentRun {
 	errorMessage?: string;
 	outputSummary?: string;
 	fullOutput?: string;
+	/** #684 M2: execution sandbox tier active for this run. */
+	sandbox?: SandboxMode;
 	originalParams?: SnapshotParams & {
 		/** Issue #179 (D1/D2): classification stamped by the failure paths. */
 		errorCategory?: ErrorCategory;
@@ -601,6 +617,8 @@ export interface SubagentResult {
 	gitBranch?: string;
 	gitDiff?: string;
 	worktreeOutcome?: string;
+	// #684 M2: Execution sandbox mode active for this run
+	sandbox?: SandboxMode;
 	// P4: Change approval workflow
 	approved?: boolean;
 }
@@ -911,7 +929,7 @@ export const RESERVED_NAME_PATTERN = /^__.*__$/;
 export const RESERVED_COMMAND_NAMES = new Set([
 	"model", "thinking", "concurrency", "depth", "history", "monitor",
 	"preset", "retry", "reset", "priority", "templates", "dashboard", "approval",
- "costlimit", "historyentries", "sla", "completionnotify", "recovery",
+	"sandbox", "costlimit", "historyentries", "sla", "completionnotify", "recovery",
 	"graph", "sla-stats", "compliance",
 ]);
 
@@ -962,6 +980,8 @@ export interface BackgroundAgent {
 	 * settle-only). Serializable on purpose — a refusal's message is built from it.
 	 */
 	workBranch?: string;
+	/** #684 M2: execution sandbox tier active for this background run. */
+	sandbox?: SandboxMode;
 	/** @internal — session reference for live monitor polling */
 	_sessionRef?: import('@earendil-works/pi-coding-agent').AgentSession;
 	/**
@@ -1358,6 +1378,11 @@ export function isSubagentStateShape(value: unknown): value is SubagentState {
 	// gitMode must be "branch", "worktree", or "none" if present
 	if (v.gitMode !== undefined) {
 		if (!isGitMode(v.gitMode)) return false;
+	}
+
+	// sandbox must be "none" or "os" if present
+	if (v.sandbox !== undefined) {
+		if (!isSandboxMode(v.sandbox)) return false;
 	}
 
 	// approvalMode must be "auto", "writes", or "always" if present

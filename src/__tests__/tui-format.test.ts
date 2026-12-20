@@ -150,6 +150,9 @@ describe("MENU_VALUE_TOKENS", () => {
 			approval: {
 				values: { auto: "Never ask", writes: "Ask on writes", always: "Ask every time" },
 			},
+			sandbox: {
+				values: { none: "Off", os: "OS sandbox" },
+			},
 			completionnotify: {
 				values: { all: "Every run", failed: "Failed only", off: "Off" },
 			},
@@ -169,6 +172,7 @@ describe("MENU_VALUE_TOKENS", () => {
 			"parallel",
 			"depth",
 			"approval",
+			"sandbox",
 			"completionnotify",
 			"recovery",
 			"historyentries",
