@@ -25,6 +25,7 @@ import {
 	classifyTerminalOutcome,
 	type BackgroundAgent,
 	type BackgroundAgentIdentity,
+	type SandboxMode,
 	type SubagentRun,
 	type CompletionNotifyMode,
 	type AgentStatus,
@@ -50,6 +51,7 @@ export interface CompletionMessageDetails {
 	label?: string;
 	gitBranch?: string;
 	worktreeOutcome?: string;
+	sandbox?: SandboxMode;
 }
 
 export interface CompletionMessagePayload {
@@ -230,6 +232,10 @@ export function buildCompletionMessage(
 	}
 	const worktreeOutcome = agent.result?.worktreeOutcome;
 	const gitBranch = worktreeOutcome ? agent.result?.gitBranch : undefined;
+	const sandbox = agent.sandbox ?? run?.sandbox;
+	if (sandbox === "os") {
+		parts.push("Sandbox: os");
+	}
 	if (headline) parts.push(headline);
 	if (tail) parts.push(tail);
 	// Surface worktree branch/outcome in completed wakes only when worktreeOutcome
@@ -257,6 +263,7 @@ export function buildCompletionMessage(
 		...(label ? { label } : {}),
 		...(gitBranch ? { gitBranch } : {}),
 		...(worktreeOutcome ? { worktreeOutcome } : {}),
+		...(sandbox === "os" ? { sandbox } : {}),
 	};
 
 	return { customType: "subagent-completion", content, display: true, details };
