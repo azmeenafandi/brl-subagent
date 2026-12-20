@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	probeOsSandbox: vi.fn(),
+	resolveHostToolBinary: vi.fn((name: "rg" | "fd") => `/usr/bin/${name}`),
 	spawn: vi.fn(),
 	createAgentSession: vi.fn(),
 	loaderOptions: [] as Array<Record<string, unknown>>,
@@ -25,6 +26,8 @@ vi.mock("../sandbox-os", async (importOriginal) => {
 	return {
 		...actual,
 		probeOsSandbox: (...args: Parameters<typeof actual.probeOsSandbox>) => mocks.probeOsSandbox(...args),
+		resolveHostToolBinary: (...args: Parameters<typeof actual.resolveHostToolBinary>) =>
+			mocks.resolveHostToolBinary(...args),
 	};
 });
 
