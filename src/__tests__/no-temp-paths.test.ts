@@ -160,6 +160,18 @@ const format = (hits: TempPathHit[]): string =>
 // The tree
 // ---------------------------------------------------------------------------
 
+/**
+ * Recorded allowlist for paths that name `/tmp` ONLY to isolate/mask it inside
+ * an OS sandbox container (never reading or writing the host's `/tmp`).
+ */
+const ALLOWED_TMP_MOUNTS: ReadonlyArray<{ file: string; lineMatch: RegExp; reason: string }> = [
+	{
+		file: join(SRC, "sandbox-os.ts"),
+		lineMatch: /^"\/tmp",$/,
+		reason: "bwrap `--tmpfs /tmp` mounts an empty private tmpfs inside the container to hide host /tmp (#684 M2)",
+	},
+];
+
 describe("no shipped module uses the system temp directory (issue #511, U5)", () => {
 	it("scans the real tree and finds no `tmpdir` identifier and no `/tmp` path", () => {
 		// The walk assertions matter as much as the scan: a silently empty file list
@@ -167,7 +179,14 @@ describe("no shipped module uses the system temp directory (issue #511, U5)", ()
 		const files = shippedSources(SRC);
 		expect(files.length).toBeGreaterThan(40);
 		expect(files).toContain(join(SRC, "preflight.ts"));
-		const hits = files.flatMap((file) => scanSource(file, readFileSync(file, "utf8")));
+		const hits = files
+			.flatMap((file) => scanSource(file, readFileSync(file, "utf8")))
+			.filter(
+				(hit) =>
+					!ALLOWED_TMP_MOUNTS.some(
+						(allowed) => hit.file === allowed.file && hit.form === "a `/tmp` path" && allowed.lineMatch.test(hit.text),
+					),
+			);
 		expect(hits, `forbidden system-temp forms:\n${format(hits)}`).toEqual([]);
 	});
 });

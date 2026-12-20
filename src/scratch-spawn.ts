@@ -51,10 +51,12 @@
 import { createLogger, type Logger } from "./logging";
 import {
 	ensureRunDir,
+	ensureSandboxManifestParent,
 	ensureWorktreeParent,
 	markRunDone,
 	pruneRuns,
 	resolveRoot,
+	sandboxManifestPath,
 	worktreeDirPath,
 	type RootOptions,
 	type RootWarningKind,
@@ -88,6 +90,11 @@ export type RunScratch =
 /** `prepareWorktreeParent`'s verdict: `<root>/worktrees` ensured at 0700, plus the uncreated `<runId>` target path. */
 export type WorktreeParent =
 	| { ok: true; root: string; worktreesDir: string; worktreePath: string }
+	| { ok: false; code: ScratchRootCode; message: string };
+
+/** `prepareSandboxManifestParent`'s verdict: `<root>/sandbox` ensured at 0700, plus the `<runId>.json` manifest path. */
+export type SandboxManifestParent =
+	| { ok: true; root: string; sandboxDir: string; manifestPath: string }
 	| { ok: false; code: ScratchRootCode; message: string };
 
 /** What a caller may inject. Production passes nothing but the logger. */
@@ -236,6 +243,37 @@ export function prepareWorktreeParent(runId: string, options: PrepareScratchOpti
 	}
 
 	return { ok: true, root: parent.root, worktreesDir: parent.worktreesDir, worktreePath: target.path };
+}
+
+/**
+ * Resolve the scratch root (honoring `__setScratchRoot`), validate `runId`, and
+ * create `<root>/sandbox` at `0700` so per-run `0600` sandbox policy manifests
+ * live outside `<root>/runs/<runId>`.
+ */
+export function prepareSandboxManifestParent(
+	runId: string,
+	options: PrepareScratchOptions = {},
+): SandboxManifestParent {
+	const log = options.log ?? fallbackLog;
+	const resolved = resolveScratchRoot(options, log);
+	if (!resolved.ok) return resolved;
+
+	const target = sandboxManifestPath(resolved.root, runId);
+	if (!target.ok) {
+		log.warn(`scratch sandbox manifest: refusing the spawn (${target.code}) — ${target.message}`);
+		return { ok: false, code: target.code, message: target.message };
+	}
+
+	const parent = ensureSandboxManifestParent(
+		resolved.root,
+		options.root?.platform ? { platform: options.root.platform } : {},
+	);
+	if (!parent.ok) {
+		log.warn(`scratch sandbox parent: refusing the spawn (${parent.code}) — ${parent.message}`);
+		return { ok: false, code: parent.code, message: parent.message };
+	}
+
+	return { ok: true, root: parent.root, sandboxDir: parent.sandboxDir, manifestPath: target.path };
 }
 
 /** The retention sweep: report what it removed, never throw, never fail the spawn. */

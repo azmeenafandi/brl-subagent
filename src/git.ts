@@ -19,6 +19,13 @@ import * as fs from "node:fs";
 /** Default bound for one git command (the long-standing 10 s). */
 const GIT_TIMEOUT_MS = 10_000;
 
+/**
+ * Config overrides prepended to every host-side git invocation so a tampered
+ * repository or linked worktree cannot execute `core.hooksPath` hooks or
+ * `core.fsmonitor` commands on the host during setup or teardown.
+ */
+export const GIT_HARDENED_ARGS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] as const;
+
 // ---------------------------------------------------------------------------
 // Options for git commands
 // ---------------------------------------------------------------------------
@@ -44,6 +51,13 @@ function gitInputOpts(cwd: string, input: string, timeoutMs: number = GIT_TIMEOU
 		input,
 		stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"],
 	};
+}
+
+function execGit(
+	args: readonly string[],
+	opts: ReturnType<typeof gitOpts> | ReturnType<typeof gitInputOpts> | ReturnType<typeof probeOpts>,
+): string {
+	return execFileSync("git", [...GIT_HARDENED_ARGS, ...args], opts);
 }
 
 // ---------------------------------------------------------------------------
@@ -123,7 +137,7 @@ function parsePorcelainZ(porcelain: string): PorcelainEntry[] {
  * Throws if the cwd is not a git repository.
  */
 export function getCurrentBranch(cwd: string): string {
-	const output = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], gitOpts(cwd));
+	const output = execGit(["rev-parse", "--abbrev-ref", "HEAD"], gitOpts(cwd));
 	return output.trim();
 }
 
@@ -157,10 +171,10 @@ export interface HeadState {
  * Throws if the cwd is not a git repository.
  */
 export function getHeadState(cwd: string): HeadState {
-	const sha = execFileSync("git", ["rev-parse", "HEAD"], gitOpts(cwd)).trim();
+	const sha = execGit(["rev-parse", "HEAD"], gitOpts(cwd)).trim();
 	try {
 		// Exits non-zero when HEAD is detached — that is the discriminator.
-		const branch = execFileSync("git", ["symbolic-ref", "--short", "-q", "HEAD"], gitOpts(cwd)).trim();
+		const branch = execGit(["symbolic-ref", "--short", "-q", "HEAD"], gitOpts(cwd)).trim();
 		return { sha, detached: false, branch };
 	} catch {
 		return { sha, detached: true, branch: "HEAD" };
@@ -174,7 +188,7 @@ export function getHeadState(cwd: string): HeadState {
  */
 export function getRepoRoot(cwd: string): string | undefined {
 	try {
-		const output = execFileSync("git", ["rev-parse", "--show-toplevel"], gitOpts(cwd));
+		const output = execGit(["rev-parse", "--show-toplevel"], gitOpts(cwd));
 		const root = output.trim();
 		return root.length > 0 ? root : undefined;
 	} catch {
@@ -188,8 +202,7 @@ export function getRepoRoot(cwd: string): string | undefined {
  * tracked statuses and non-runtime untracked files always report dirty.
  */
 export function hasUncommittedChanges(cwd: string): boolean {
-	const output = execFileSync(
-		"git",
+	const output = execGit(
 		["status", "--porcelain", "-z", "--untracked-files=all"],
 		gitOpts(cwd),
 	);
@@ -239,14 +252,14 @@ export interface HeadBranch {
 export function getHeadBranch(cwd: string, timeoutMs: number = GIT_TIMEOUT_MS): HeadBranch {
 	let branch: string | undefined;
 	try {
-		branch = execFileSync("git", ["symbolic-ref", "--short", "-q", "HEAD"], gitOpts(cwd, timeoutMs)).trim() || undefined;
+		branch = execGit(["symbolic-ref", "--short", "-q", "HEAD"], gitOpts(cwd, timeoutMs)).trim() || undefined;
 	} catch {
 		// Detached (or not a repo): no symbolic ref to read.
 		branch = undefined;
 	}
 	let unborn = false;
 	try {
-		execFileSync("git", ["rev-parse", "--verify", "-q", "HEAD"], gitOpts(cwd, timeoutMs));
+		execGit(["rev-parse", "--verify", "-q", "HEAD"], gitOpts(cwd, timeoutMs));
 	} catch {
 		unborn = true;
 	}
@@ -255,7 +268,7 @@ export function getHeadBranch(cwd: string, timeoutMs: number = GIT_TIMEOUT_MS): 
 
 /** The repository's work branches (`brl-subagent-*`), short names. */
 export function listWorkBranches(cwd: string): string[] {
-	const output = execFileSync("git", ["branch", "--list", "brl-subagent-*", "--format=%(refname:short)"], gitOpts(cwd));
+	const output = execGit(["branch", "--list", "brl-subagent-*", "--format=%(refname:short)"], gitOpts(cwd));
 	return output
 		.split("\n")
 		.map((line) => line.trim())
@@ -275,7 +288,7 @@ export function createWorkBranch(
 	branch: string = newWorkBranchName(),
 ): { ok: true; branch: string } | { ok: false; error: string } {
 	try {
-		execFileSync("git", ["checkout", "-b", branch, baseBranch], gitOpts(cwd));
+		execGit(["checkout", "-b", branch, baseBranch], gitOpts(cwd));
 		return { ok: true, branch };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -291,7 +304,7 @@ export function captureDiff(
 	baseBranch: string,
 ): { ok: true; diff: string } | { ok: false; error: string } {
 	try {
-		const output = execFileSync("git", ["diff", `${baseBranch}...HEAD`], gitOpts(cwd));
+		const output = execGit(["diff", `${baseBranch}...HEAD`], gitOpts(cwd));
 		return { ok: true, diff: output };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -307,7 +320,7 @@ export function switchToBranch(
 	branch: string,
 ): { ok: true } | { ok: false; error: string } {
 	try {
-		execFileSync("git", ["checkout", branch], gitOpts(cwd));
+		execGit(["checkout", branch], gitOpts(cwd));
 		return { ok: true };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -329,7 +342,7 @@ export function restoreHead(
 		const args = state.detached
 			? ["checkout", "--detach", state.sha]
 			: ["checkout", state.branch];
-		execFileSync("git", args, gitOpts(cwd));
+		execGit(args, gitOpts(cwd));
 		return { ok: true };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -346,7 +359,7 @@ export function mergeWorkBranch(
 	branch: string,
 ): { ok: true } | { ok: false; error: string } {
 	try {
-		execFileSync("git", ["merge", branch, "--no-edit"], gitOpts(cwd));
+		execGit(["merge", branch, "--no-edit"], gitOpts(cwd));
 		return { ok: true };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -362,7 +375,7 @@ export function deleteBranch(
 	branch: string,
 ): { ok: true } | { ok: false; error: string } {
 	try {
-		execFileSync("git", ["branch", "-D", branch], gitOpts(cwd));
+		execGit(["branch", "-D", branch], gitOpts(cwd));
 		return { ok: true };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -395,7 +408,7 @@ export function addWorktree(
 	baseSha: string,
 ): { ok: true; path: string; branch: string } | { ok: false; error: string } {
 	try {
-		execFileSync("git", ["worktree", "add", "-b", branch, worktreePath, baseSha], gitOpts(repoRoot));
+		execGit(["worktree", "add", "-b", branch, worktreePath, baseSha], gitOpts(repoRoot));
 		return { ok: true, path: worktreePath, branch };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -412,7 +425,7 @@ export function removeWorktree(
 	worktreePath: string,
 ): { ok: true } | { ok: false; error: string } {
 	try {
-		execFileSync("git", ["worktree", "remove", "--force", worktreePath], gitOpts(repoRoot));
+		execGit(["worktree", "remove", "--force", worktreePath], gitOpts(repoRoot));
 		return { ok: true };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -424,7 +437,7 @@ export function pruneWorktrees(
 	repoRoot: string,
 ): { ok: true } | { ok: false; error: string } {
 	try {
-		execFileSync("git", ["worktree", "prune"], gitOpts(repoRoot));
+		execGit(["worktree", "prune"], gitOpts(repoRoot));
 		return { ok: true };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -468,7 +481,7 @@ function parseWorktreeListPorcelain(output: string): WorktreeListEntry[] {
 
 /** List all worktrees registered for `repoRoot` (`git worktree list --porcelain`). */
 export function listWorktrees(repoRoot: string): WorktreeListEntry[] {
-	const output = execFileSync("git", ["worktree", "list", "--porcelain"], gitOpts(repoRoot));
+	const output = execGit(["worktree", "list", "--porcelain"], gitOpts(repoRoot));
 	return parseWorktreeListPorcelain(output);
 }
 
@@ -483,12 +496,12 @@ export function mergeBranchIntoRepo(
 	branch: string,
 ): { ok: true } | { ok: false; error: string; conflicted?: boolean } {
 	try {
-		execFileSync("git", ["merge", "--no-edit", branch], gitOpts(repoRoot));
+		execGit(["merge", "--no-edit", branch], gitOpts(repoRoot));
 		return { ok: true };
 	} catch (err) {
 		let aborted = false;
 		try {
-			execFileSync("git", ["merge", "--abort"], gitOpts(repoRoot));
+			execGit(["merge", "--abort"], gitOpts(repoRoot));
 			aborted = true;
 		} catch {
 			// No merge in progress (e.g. pre-merge refusal on dirty tree or bad ref).
@@ -521,9 +534,8 @@ export function commitAll(
 	try {
 		// Stage all tracked modifications/deletions across the whole tree
 		// (preserving edits/deletions to tracked files even under `.pi/`).
-		execFileSync("git", ["add", "-u"], gitOpts(repoRoot));
-		const status = execFileSync(
-			"git",
+		execGit(["add", "-u"], gitOpts(repoRoot));
+		const status = execGit(
 			["status", "--porcelain", "-z", "--untracked-files=all"],
 			gitOpts(repoRoot),
 		);
@@ -531,14 +543,13 @@ export function commitAll(
 			.filter((entry) => entry.x === "?" && entry.y === "?" && !isRuntimeArtifactPath(entry.path))
 			.map((entry) => entry.path);
 		if (untracked.length > 0) {
-			execFileSync(
-				"git",
+			execGit(
 				["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"],
 				gitInputOpts(repoRoot, untracked.join("\0")),
 			);
 		}
-		execFileSync("git", ["commit", "-m", message], gitOpts(repoRoot));
-		const sha = execFileSync("git", ["rev-parse", "HEAD"], gitOpts(repoRoot)).trim();
+		execGit(["commit", "-m", message], gitOpts(repoRoot));
+		const sha = execGit(["rev-parse", "HEAD"], gitOpts(repoRoot)).trim();
 		return { ok: true, sha };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -559,8 +570,7 @@ export function captureWorkingDiff(cwd: string): string | undefined {
 	let untracked: string[] = [];
 	try {
 		// Identify non-runtime untracked files FIRST — only these need intent-to-add marks.
-		untracked = execFileSync(
-			"git",
+		untracked = execGit(
 			["ls-files", "--others", "--exclude-standard", "-z"],
 			gitOpts(repoRoot),
 		)
@@ -572,24 +582,22 @@ export function captureWorkingDiff(cwd: string): string | undefined {
 	}
 	const pathspecInput = untracked.join("\0");
 	try {
-		const staged = execFileSync("git", ["diff", "--cached"], gitOpts(repoRoot)).toString();
+		const staged = execGit(["diff", "--cached"], gitOpts(repoRoot)).toString();
 		let unstaged = "";
 		if (untracked.length > 0) {
 			// Surface untracked files via intent-to-add, WITHOUT staging content.
-			execFileSync(
-				"git",
+			execGit(
 				["--literal-pathspecs", "add", "-N", "--pathspec-from-file=-", "--pathspec-file-nul"],
 				gitInputOpts(repoRoot, pathspecInput),
 			);
-			unstaged = execFileSync("git", ["diff"], gitOpts(repoRoot)).toString();
+			unstaged = execGit(["diff"], gitOpts(repoRoot)).toString();
 			// Remove ONLY the intent-to-add marks — real staged entries are preserved.
-			execFileSync(
-				"git",
+			execGit(
 				["--literal-pathspecs", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
 				gitInputOpts(repoRoot, pathspecInput),
 			);
 		} else {
-			unstaged = execFileSync("git", ["diff"], gitOpts(repoRoot)).toString();
+			unstaged = execGit(["diff"], gitOpts(repoRoot)).toString();
 		}
 		const merged = `${unstaged}${staged}`.trim();
 		return merged.length > 0 ? merged : undefined;
@@ -597,8 +605,7 @@ export function captureWorkingDiff(cwd: string): string | undefined {
 		try {
 			// Best-effort index restore even if a diff command failed mid-way.
 			if (untracked.length > 0) {
-				execFileSync(
-					"git",
+				execGit(
 					["--literal-pathspecs", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
 					gitInputOpts(repoRoot, pathspecInput),
 				);
@@ -756,7 +763,7 @@ function parseShortstat(output: string): { insertions: number; deletions: number
 export function probeWorktree(cwd: string): WorktreeProbe {
 	let inside: string;
 	try {
-		inside = execFileSync("git", ["rev-parse", "--is-inside-work-tree"], probeOpts(cwd)).trim();
+		inside = execGit(["rev-parse", "--is-inside-work-tree"], probeOpts(cwd)).trim();
 	} catch (err) {
 		return classifyProbeFailure(cwd, err);
 	}
@@ -765,7 +772,7 @@ export function probeWorktree(cwd: string): WorktreeProbe {
 
 	let porcelain: string;
 	try {
-		porcelain = execFileSync("git", ["status", "--porcelain", "-z", "-uall"], probeOpts(cwd));
+		porcelain = execGit(["status", "--porcelain", "-z", "-uall"], probeOpts(cwd));
 	} catch (err) {
 		return { kind: "unavailable", reason: probeFailureReason(cwd, err) };
 	}
@@ -777,7 +784,7 @@ export function probeWorktree(cwd: string): WorktreeProbe {
 	// the report, so a failed `diff` degrades the block instead of emptying it.
 	let lineCounts: { insertions: number; deletions: number } | undefined;
 	try {
-		lineCounts = parseShortstat(execFileSync("git", ["diff", "--shortstat"], probeOpts(cwd)));
+		lineCounts = parseShortstat(execGit(["diff", "--shortstat"], probeOpts(cwd)));
 	} catch {
 		lineCounts = undefined;
 	}

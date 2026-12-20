@@ -229,7 +229,7 @@ describe("describeWorktreeState (issue #474)", () => {
 			// that only guards its first call throws here, and one that maps any
 			// failure to "not a git repository" misreports the repo it just proved.
 			faultOn(
-				/^git status/,
+				/^git (?:-c \S+ )*status/,
 				Object.assign(new Error("Command failed: git status"), {
 					status: 128,
 					stderr: "fatal: unable to read tree 0000\n",
