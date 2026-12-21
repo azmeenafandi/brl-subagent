@@ -39,6 +39,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
 import {
 	commitAll,
+	deleteBranch,
 	getHeadBranch,
 	getRepoRoot,
 	hasUncommittedChanges,
@@ -310,6 +311,7 @@ export function createBootRecovery(rt: RuntimeContext): BootRecovery {
 			commitAll,
 			removeWorktree,
 			pruneWorktrees,
+			deleteBranch,
 		};
 	}
 

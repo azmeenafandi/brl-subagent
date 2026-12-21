@@ -428,9 +428,10 @@ const SEED: Parameters<typeof snapshotOriginalParams>[0] = {
 	sandboxReadOnlyPaths: ["/sentinel/ro-path"],
 	approvalMode: "always",
 	force: true,
+	dryRun: true,
 };
 
-/** The 23 keys resolveRetryParams' return literal declares. ABSOLUTE ratchet:
+/** The 24 keys resolveRetryParams' return literal declares. ABSOLUTE ratchet:
  *  update it deliberately when the param surface changes (same spirit as the
  *  KNOWN_DELEGATE_KEYS ratchet in per-step-model.test.ts). */
 const RESOLVE_KEYS = [
@@ -438,7 +439,7 @@ const RESOLVE_KEYS = [
 	"thinkingLevel", "priority", "outputFile", "timeout", "cwd", "tools",
 	"excludeTools", "noBuiltinTools", "retryOnTimeout", "background", "gitMode",
 	"worktreePolicy", "sandbox", "sandboxNetwork", "sandboxReadOnlyPaths",
-	"approvalMode", "force",
+	"approvalMode", "force", "dryRun",
 ];
 
 function snapshotSeed() {
@@ -450,13 +451,13 @@ function resolveSeed() {
 }
 
 describe("snapshot ↔ resolve key-set drift guard (issue #229 item 3)", () => {
-	it("3a: resolve ⊇ snapshot, and the resolve key-set matches the pinned 23", () => {
+	it("3a: resolve ⊇ snapshot, and the resolve key-set matches the pinned 24", () => {
 		const snapshotKeys = Object.keys(snapshotSeed()).sort();
 		const resolveKeys = Object.keys(resolveSeed()).sort();
 
 		// Directional: every snapshot-recorded key is restorable.
 		expect(resolveKeys).toEqual(expect.arrayContaining(snapshotKeys));
-		// Absolute ratchet on the resolve side (all 23 literal entries are
+		// Absolute ratchet on the resolve side (all 24 literal entries are
 		// present even when their value is undefined — key-set, not value-set).
 		expect(resolveKeys).toEqual([...RESOLVE_KEYS].sort());
 	});

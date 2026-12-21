@@ -47,6 +47,7 @@ import { preflightCheck } from "./preflight";
 import {
 	depthLimitRejection,
 	gateSessionCost,
+	invalidDryRunRejection,
 	invalidSandboxRejection,
 	rejection,
 	runPreTaskValidation,
@@ -63,6 +64,8 @@ export interface ModePrologueInput {
 	log: Logger;
 	/** Mode name, used as the warning/log lead: "Chain" | "Parallel" | "Graph". */
 	label: string;
+	/** Dispatch shape (defaults from `label` when omitted). */
+	shape?: "chain" | "parallel" | "graph";
 	/** Units this dispatch would spawn — the cost estimate's multiplier (IN2). */
 	units: number;
 	/**
@@ -102,6 +105,11 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 	// 0b. Explicit invalid sandbox mode rejected before cost/spawn.
 	const sandboxInvalid = invalidSandboxRejection(params.sandbox);
 	if (sandboxInvalid) return { ok: false, error: sandboxInvalid };
+
+	// 0c. dryRun conflicts (explicit gitMode none/branch, chain/graph) rejected pre-spawn.
+	const shape = input.shape ?? (label.toLowerCase() === "parallel" ? "parallel" : label.toLowerCase() === "graph" ? "graph" : "chain");
+	const dryRunInvalid = invalidDryRunRejection({ dryRun: params.dryRun, gitMode: params.gitMode, shape });
+	if (dryRunInvalid) return { ok: false, error: dryRunInvalid };
 
 	// 1. Session cost gate (R5) — the first gate of every batch mode.
 	const costError = gateSessionCost({
@@ -145,7 +153,7 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 	}
 
 	// 5b. Fail-closed OS sandbox preflight (D6) — applies to all sources (call, preset, config).
-	const sbPreflight = validateSandboxPreflight(globalParams.resolvedSandbox, log);
+	const sbPreflight = validateSandboxPreflight(globalParams.resolvedSandbox, log, { projectRoot: targets.cwd });
 	if (!sbPreflight.ok) return { ok: false, error: sbPreflight.error };
 
 	// 6. H1 at mode entry — mode-level params only, never prefixed and never

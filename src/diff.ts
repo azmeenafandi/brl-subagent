@@ -1,6 +1,6 @@
 // Purpose: Parses git unified diffs into structured per-file summaries and hunks for the result UI.
 /**
- * brl-subagent — Git Diff Parser (P5)
+ * brl-subagent — Git Diff Parser (P5) and bounded structured diff summary (#684 M3)
  *
  * Parses standard git unified diff output into structured file-level summaries.
  */
@@ -100,4 +100,34 @@ export function parseDiff(rawDiff: string): FileDiff[] {
 	files.sort((a, b) => a.path.localeCompare(b.path));
 
 	return files;
+}
+
+/**
+ * Render a bounded, human-readable summary of structured `FileDiff[]` for a
+ * dry-run preview (result text and completion wake). The structured array
+ * itself rides the result/wake `details.diffFiles`; this text is bounded to
+ * `maxBytes` so a large preview cannot overwhelm the conductor's context.
+ */
+export function formatStructuredDiffSummary(
+	files: readonly FileDiff[],
+	maxBytes: number = 8000,
+): string {
+	if (files.length === 0) return "";
+	const header = `Dry-run diff (${files.length} file${files.length === 1 ? "" : "s"}):`;
+	const lines: string[] = [];
+	let used = header.length;
+	let omitted = 0;
+	for (let i = 0; i < files.length; i++) {
+		const file = files[i];
+		const line = `- ${file.path} (+${file.additions}/-${file.deletions})`;
+		const extra = 1 + line.length;
+		if (used + extra > maxBytes - 40) {
+			omitted = files.length - i;
+			break;
+		}
+		lines.push(line);
+		used += extra;
+	}
+	if (omitted > 0) lines.push(`…[${omitted} file${omitted === 1 ? "" : "s"} omitted — summary truncated]`);
+	return `${header}\n${lines.join("\n")}`;
 }

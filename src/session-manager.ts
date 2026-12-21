@@ -72,6 +72,8 @@ import { readRequiredGuard, resolveGuardPath, verifyGuardLoaded } from './backgr
 import { clearArmedRetry, isRetryCancelRequested } from './retry-armed';
 import { createBackgroundEnvExtensionFactory, createSandboxExtensionFactory, verifySandboxExtensionLoaded } from './sandbox-extension';
 import { createOsSandboxBackend, probeOsSandbox } from './sandbox-os';
+import { createDockerSandboxBackend, probeDockerSandbox } from './sandbox-docker';
+import { parseDiff } from './diff';
 import { resolveSandboxPolicy, type SandboxBackend } from './sandbox-policy';
 import {
 	attachExistingWorktree,
@@ -1797,6 +1799,8 @@ export async function spawnBackgroundSession(
     buildSystemPrompt?: (outputFile: string | undefined) => string;
     /** Retained attempt-1 WorktreeRecord handed off to attempt 2 on transport auto-retry. */
     reuseWorktree?: WorktreeRecord;
+    /** #684 M3: preview mode — worktree only, unconditional diff-and-discard. */
+    dryRun?: boolean;
     /** Issue #98: snapshot of the caller's raw params — lets retryRunId restore
      *  the original model/thinkingLevel/preset for background runs (mirrors the
      *  foreground run-record creation in index.ts). */
@@ -1818,11 +1822,11 @@ export async function spawnBackgroundSession(
      *  agent record + run entry so the boot notice reads the posture the run
      *  was actually dispatched under. Absent reads as "offer". */
     recoveryPosture?: RecoveryMode;
-    /** Tier 1 OS execution sandbox mode ("none" | "os"). */
+    /** Execution sandbox tier ("none" | "os" | "docker"). */
     sandbox?: SandboxMode;
-    /** Whether network access is permitted inside sandbox: "os" (default false). */
+    /** Whether network access is permitted inside a sandbox (default false). */
     sandboxNetwork?: boolean;
-    /** Extra host read-only paths admitted into sandbox: "os". */
+    /** Extra host read-only paths admitted into a sandbox. */
     sandboxReadOnlyPaths?: string[];
   }
 ): Promise<BackgroundAgent> {
@@ -1866,12 +1870,20 @@ export async function spawnBackgroundSession(
   const guardName = readRequiredGuard(ctx.cwd);
   const guardPath = guardName === null ? null : resolveGuardPath(ctx.cwd, guardName);
   const effectiveCwd = params.cwd ?? ctx.cwd;
-  const useOsSandbox = params.sandbox === 'os';
-  if (useOsSandbox) {
+  const sandboxTier = params.sandbox === 'os' || params.sandbox === 'docker' ? params.sandbox : undefined;
+  const useSandbox = sandboxTier !== undefined;
+  let dockerImage: string | undefined;
+  if (sandboxTier === 'os') {
     const probe = probeOsSandbox();
     if (!probe.ok) {
       throw new Error(`Sandbox pre-flight failed (${probe.code}): ${probe.error}`);
     }
+  } else if (sandboxTier === 'docker') {
+    const probe = probeDockerSandbox({ projectRoot: effectiveCwd });
+    if (!probe.ok) {
+      throw new Error(`Sandbox pre-flight failed (${probe.code}): ${probe.error}`);
+    }
+    dockerImage = probe.image;
   }
   const owner = currentProcessOwner();
   // Dynamic import — static import fails under concurrent jiti loads
@@ -1954,7 +1966,8 @@ export async function spawnBackgroundSession(
           repoRoot,
           hostCwd: effectiveCwd,
           kind: 'background',
-          worktreePolicy: params.worktreePolicy,
+          worktreePolicy: params.dryRun ? 'diff-and-discard' : params.worktreePolicy,
+          ...(params.dryRun ? { dryRun: true } : {}),
           owner,
           log,
         });
@@ -2061,14 +2074,14 @@ export async function spawnBackgroundSession(
       ...(sections.length ? { appendSystemPrompt: sections } : {}),
       noExtensions: true,
       noSkills: true,
-      ...(useOsSandbox ? { disabledBuiltinExtensions: ['mcp'] } : {}),
+      ...(useSandbox ? { disabledBuiltinExtensions: ['mcp'] } : {}),
       ...(guardPath === null ? {} : { additionalExtensionPaths: [guardPath] }),
       extensionFactories: [
-        useOsSandbox
+        useSandbox
           ? createSandboxExtensionFactory(
               () => {
                 if (!sandboxBackend) {
-                  throw new Error('OS sandbox backend is not initialized');
+                  throw new Error('Sandbox backend is not initialized');
                 }
                 return sandboxBackend;
               },
@@ -2095,7 +2108,7 @@ export async function spawnBackgroundSession(
         handlers: ["tool_call", "before_agent_start"],
       });
     }
-    if (useOsSandbox) {
+    if (useSandbox) {
       verifySandboxExtensionLoaded(loader, params.toolOptions?.noBuiltinTools !== true);
     }
     // Issue #511 (U2): the scratch seam for the BACKGROUND surface, reached only
@@ -2120,10 +2133,10 @@ export async function spawnBackgroundSession(
     }
     scratch = preparedScratch;
     runScratchDir = scratch.runDir;
-    if (useOsSandbox) {
+    if (sandboxTier) {
       const resolvedPolicy = resolveSandboxPolicy({
         runId: id,
-        tier: 'os',
+        tier: sandboxTier,
         cwd: sessionCwd,
         runScratchDir: scratch.runDir,
         repoRoot: worktreeHandle?.repoRoot ?? getRepoRoot(sessionCwd) ?? undefined,
@@ -2132,12 +2145,15 @@ export async function spawnBackgroundSession(
         explicitReadOnlyPaths: params.sandboxReadOnlyPaths,
         network: params.sandboxNetwork,
         noBuiltinTools: params.toolOptions?.noBuiltinTools,
+        ...(dockerImage ? { dockerImage } : {}),
         log,
       });
       if (!resolvedPolicy.ok) {
         throw new Error(`Sandbox policy rejected: ${resolvedPolicy.error}`);
       }
-      sandboxBackend = createOsSandboxBackend(resolvedPolicy.policy);
+      sandboxBackend = resolvedPolicy.policy.tier === 'docker'
+        ? createDockerSandboxBackend(resolvedPolicy.policy)
+        : createOsSandboxBackend(resolvedPolicy.policy);
     }
     const resourceLoader: InstanceType<typeof DefaultResourceLoader> = loader;
 
@@ -2215,7 +2231,8 @@ export async function spawnBackgroundSession(
       // record and the completion wake can read it.
       cwd: effectiveCwd,
       ...(worktreeHandle ? { workBranch: worktreeHandle.workBranch } : {}),
-      ...(useOsSandbox ? { sandbox: 'os' as const } : {}),
+      ...(sandboxTier ? { sandbox: sandboxTier } : {}),
+      ...(params.dryRun ? { dryRun: true } : {}),
       dispatchId,
       resumeOf: params.resumeOf,
       attempt,
@@ -2264,7 +2281,8 @@ export async function spawnBackgroundSession(
       // created above. Persisted at spawn so the retry preamble (U3) and the
       // settle path read one value rather than re-deriving a location.
       scratchDir: scratch.runDir,
-      ...(useOsSandbox ? { sandbox: "os" as const } : {}),
+      ...(sandboxTier ? { sandbox: sandboxTier } : {}),
+      ...(params.dryRun ? { dryRun: true } : {}),
       // Issue #447: the acceptance marker starts `null` — the dispatch is
       // TRACKED from here on (agent record + registry entry) but the prompt has
       // not been issued. Only the write immediately above `session.prompt()`
@@ -2648,7 +2666,12 @@ export async function spawnBackgroundSession(
   type GitTeardownInfo = { gitBranch?: string; gitDiff?: string; worktreeOutcome?: string };
 
   const effectiveWorktreePolicy = (): WorktreePolicy =>
-    worktreeHandle?.worktreePolicy ?? params.worktreePolicy ?? 'keep-branch';
+    params.dryRun ? 'diff-and-discard' : worktreeHandle?.worktreePolicy ?? params.worktreePolicy ?? 'keep-branch';
+
+  const worktreeDryRunMeta = (gitInfo: GitTeardownInfo): Partial<SubagentResult> => ({
+    ...(params.dryRun ? { dryRun: true } : {}),
+    ...(params.dryRun && gitInfo.gitDiff ? { diffFiles: parseDiff(gitInfo.gitDiff) } : {}),
+  });
 
   const settleWorktreeAsync = async (opts: {
     failed?: boolean;
@@ -2696,6 +2719,7 @@ export async function spawnBackgroundSession(
       ...(wtInfo.gitBranch ? { gitBranch: wtInfo.gitBranch } : {}),
       ...(wtInfo.gitDiff !== undefined ? { gitDiff: wtInfo.gitDiff } : {}),
       ...(wtInfo.worktreeOutcome ? { worktreeOutcome: wtInfo.worktreeOutcome } : {}),
+      ...worktreeDryRunMeta(wtInfo),
     } as SubagentResult;
   };
 
@@ -3209,6 +3233,7 @@ export async function spawnBackgroundSession(
         gitBranch: gitInfo.gitBranch,
         gitDiff: gitInfo.gitDiff,
         ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
+        ...worktreeDryRunMeta(gitInfo),
       } as SubagentResult;
       agents.set(id, agent);
       persistAgent(agent);
@@ -3615,7 +3640,7 @@ export async function spawnBackgroundSession(
               : NO_ASSISTANT_OUTPUT_REASON
             : (providerErrorMessage ?? defaultTerminalMessage(terminalStopReason));
         const sanitizedError = sanitizeErrorMessage(failureReason, effectiveCwd);
-        const retainForTransportRetry = isTransportRetryable({
+        const retainForTransportRetry = !params.dryRun && isTransportRetryable({
           status: 'failed',
           errorCategory: outcome.errorCategory,
           errorMessage: sanitizedError,
@@ -3646,6 +3671,7 @@ export async function spawnBackgroundSession(
                 ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
               }
             : {}),
+          ...worktreeDryRunMeta(gitInfo),
         } as SubagentResult;
         // Issue #31: capture the final output while the session is still live.
         // Issue #179 (D4): surface the failure as the HEADLINE — the extracted
@@ -3685,6 +3711,7 @@ export async function spawnBackgroundSession(
           gitBranch: gitInfo.gitBranch,
           gitDiff: gitInfo.gitDiff,
           ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
+          ...worktreeDryRunMeta(gitInfo),
         } as SubagentResult;
       }
       // Issue #31: capture the final output while the session is still live,
@@ -3738,7 +3765,7 @@ export async function spawnBackgroundSession(
       // result errorMessage, and the subagent:failed event (DRY, PR #63 review).
       const sanitizedError = sanitizeErrorMessage(err.message, effectiveCwd);
       const faultErrorCategory = classifyFailure('failed', sanitizedError);
-      const retainForTransportRetry = isTransportRetryable({
+      const retainForTransportRetry = !params.dryRun && isTransportRetryable({
         status: 'failed',
         errorCategory: faultErrorCategory,
         errorMessage: sanitizedError,
@@ -3774,6 +3801,7 @@ export async function spawnBackgroundSession(
               ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
             }
           : {}),
+        ...worktreeDryRunMeta(gitInfo),
       } as SubagentResult;
       // Issue #31: capture the final output while the session is still live,
       // then release the ref before the branch's persist — the persisted

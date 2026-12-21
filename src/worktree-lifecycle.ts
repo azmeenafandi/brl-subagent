@@ -56,6 +56,7 @@ export interface WorktreeHandle {
 	base: HeadState;
 	sharedLinks: string[];
 	worktreePolicy?: WorktreePolicy;
+	dryRun?: boolean;
 	settled: boolean;
 }
 
@@ -96,6 +97,7 @@ export function defaultWorktreeCleanupDeps(): WorktreeCleanupDeps {
 		commitAll,
 		removeWorktree,
 		pruneWorktrees,
+		deleteBranch,
 	};
 }
 
@@ -273,6 +275,8 @@ export interface PrepareWorktreeInput {
 	hostCwd: string;
 	kind: "background" | "foreground";
 	worktreePolicy?: WorktreePolicy;
+	/** #684 M3: preview mode — record carries dryRun so crash cleanup deletes the branch too. */
+	dryRun?: boolean;
 	owner: ProcessOwner;
 	log?: Logger;
 }
@@ -291,7 +295,7 @@ export function prepareWorktreeRun(
 	deps?: Partial<WorktreeLifecycleDeps>,
 ): WorktreeHandle {
 	const d = resolveLifecycleDeps(deps);
-	const { runId, repoRoot, hostCwd, kind, worktreePolicy, owner, log } = input;
+	const { runId, repoRoot, hostCwd, kind, worktreePolicy, dryRun, owner, log } = input;
 
 	const rawRel = relative(canonicalOrResolve(repoRoot), canonicalOrResolve(hostCwd));
 	const relativeCwd = rawRel === "." ? "" : rawRel;
@@ -316,6 +320,7 @@ export function prepareWorktreeRun(
 		base,
 		kind,
 		...(worktreePolicy ? { worktreePolicy } : {}),
+		...(dryRun ? { dryRun: true } : {}),
 		sharedLinks: [],
 		owner,
 		createdAt: new Date().toISOString(),
@@ -399,6 +404,7 @@ export function prepareWorktreeRun(
 		base,
 		sharedLinks,
 		worktreePolicy,
+		...(dryRun ? { dryRun: true } : {}),
 		settled: false,
 	};
 }
@@ -430,6 +436,7 @@ export function attachExistingWorktree(
 		base: oldRecord.base,
 		kind: oldRecord.kind,
 		...(oldRecord.worktreePolicy ? { worktreePolicy: oldRecord.worktreePolicy } : {}),
+		...(oldRecord.dryRun ? { dryRun: true } : {}),
 		sharedLinks: [...oldRecord.sharedLinks],
 		owner,
 		createdAt: new Date().toISOString(),
@@ -454,6 +461,7 @@ export function attachExistingWorktree(
 		base: oldRecord.base,
 		sharedLinks: [...oldRecord.sharedLinks],
 		worktreePolicy: oldRecord.worktreePolicy,
+		...(oldRecord.dryRun ? { dryRun: true } : {}),
 		settled: false,
 	};
 }
@@ -525,7 +533,7 @@ function prepareSettle(
 	}
 
 	// Step 1: Attempt-1 transport drop — retain dir, shares, branch, and record.
-	if (opts.retainForTransportRetry) {
+	if (opts.retainForTransportRetry && !handle.dryRun) {
 		handle.settled = true;
 		return {
 			done: true,
@@ -824,7 +832,11 @@ export function settleWorktreeRunSync(
 	const d = resolveLifecycleDeps(deps);
 	const prep = prepareSettle(handle, opts, d);
 	if (prep.done) return prep.result;
-	const effectivePolicy: WorktreePolicy = opts.policy === "auto-merge" ? "keep-branch" : opts.policy;
+	const effectivePolicy: WorktreePolicy = handle.dryRun
+		? "diff-and-discard"
+		: opts.policy === "auto-merge"
+			? "keep-branch"
+			: opts.policy;
 	return finishNonMergeTeardown(handle, prep, effectivePolicy, opts, d);
 }
 
@@ -851,8 +863,8 @@ export function settleWorktreeRun(
 		// before `opts.resolvePolicy` executes (guards even reentrant callers).
 		await Promise.resolve();
 		try {
-			let effectivePolicy: WorktreePolicy = opts.policy;
-			if (!opts.failed && !opts.aborted && opts.resolvePolicy) {
+			let effectivePolicy: WorktreePolicy = handle.dryRun ? "diff-and-discard" : opts.policy;
+			if (!opts.failed && !opts.aborted && opts.resolvePolicy && !handle.dryRun) {
 				try {
 					effectivePolicy = await opts.resolvePolicy({
 						gitDiff: prep.gitDiff ?? "",

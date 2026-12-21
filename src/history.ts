@@ -201,6 +201,7 @@ export function resolveRetryParams(
 		sandbox?: SandboxMode;
 		sandboxNetwork?: boolean;
 		sandboxReadOnlyPaths?: string[];
+		dryRun?: boolean;
 		approvalMode?: string;
 		force?: boolean;
 	},
@@ -229,6 +230,7 @@ export function resolveRetryParams(
 		sandbox: params.sandbox ?? orig?.sandbox ?? run.sandbox,
 		sandboxNetwork: params.sandboxNetwork ?? orig?.sandboxNetwork,
 		sandboxReadOnlyPaths: params.sandboxReadOnlyPaths ?? orig?.sandboxReadOnlyPaths,
+		dryRun: params.dryRun ?? orig?.dryRun ?? run.dryRun,
 		approvalMode: params.approvalMode ?? orig?.approvalMode,
 		force: params.force ?? orig?.force,
 	};

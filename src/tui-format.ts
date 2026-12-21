@@ -492,7 +492,7 @@ export const MENU_VALUE_TOKENS = {
 		values: { auto: "Never ask", writes: "Ask on writes", always: "Ask every time" },
 	},
 	sandbox: {
-		values: { none: "Off", os: "OS sandbox" },
+		values: { none: "Off", os: "OS sandbox", docker: "Docker sandbox" },
 	},
 	completionnotify: {
 		values: { all: "Every run", failed: "Failed only", off: "Off" },

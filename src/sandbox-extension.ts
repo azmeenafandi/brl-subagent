@@ -25,6 +25,7 @@ import { dirname, relative, sep } from "node:path";
 import { pkgPath } from "./paths";
 import { assertReadablePath } from "./sandbox-fs";
 import { createOsSandboxBackend, resolveHostToolBinary } from "./sandbox-os";
+import { createDockerSandboxBackend } from "./sandbox-docker";
 import { SANDBOX_POLICY_ENV_KEY, readSandboxManifest, type SandboxBackend } from "./sandbox-policy";
 import { getSafeEnv } from "./sanitize";
 import { SCRATCH_ENV_KEY } from "./scratch-spawn";
@@ -116,7 +117,9 @@ export async function createContainedGrepToolDefinition(
 				throw new Error(`Path not found: ${verifiedTarget}`);
 			}
 
-			const rgBin = resolveHostToolBinary("rg");
+			// Tier 2 runs `rg` inside the container image (resolved on the
+			// container PATH); Tier 1 executes the host binary through the sandbox.
+			const rgBin = backend.tier === "docker" ? "rg" : resolveHostToolBinary("rg");
 			if (!rgBin) {
 				throw new Error("ripgrep (rg) is not installed on the host and cannot run inside the OS sandbox.");
 			}
@@ -330,7 +333,7 @@ export async function registerSandboxTools(
 }
 
 /**
- * Create an in-memory `InlineExtension` for background `sandbox: "os"` sessions
+ * Create an in-memory `InlineExtension` for background sandboxed (`"os"` or `"docker"`) sessions
  * (loaded via `DefaultResourceLoader({ extensionFactories })` — zero temp
  * manifest on disk). Supports a lazy `() => SandboxBackend` getter so guard and
  * extension verification complete before `prepareRunScratch` creates `runs/<id>`.
@@ -446,6 +449,8 @@ export default async function sandboxExtension(pi: ExtensionAPI): Promise<void> 
 	if (!loaded.ok) {
 		throw new Error(`sandbox extension refused to start: ${loaded.error}`);
 	}
-	const backend = createOsSandboxBackend(loaded.policy);
+	const backend = loaded.policy.tier === "docker"
+		? createDockerSandboxBackend(loaded.policy)
+		: createOsSandboxBackend(loaded.policy);
 	await registerSandboxTools(pi, backend);
 }

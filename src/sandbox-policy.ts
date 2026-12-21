@@ -1,4 +1,4 @@
-// Purpose: SandboxBackend contract, Tier 1 OS sandbox policy resolution, credential denylist, and 0o600 per-run manifest I/O.
+// Purpose: SandboxBackend contract, sandbox policy resolution (Tier 1 OS + Tier 2 Docker), credential denylist, and 0o600 per-run manifest I/O.
 /**
  * Shared execution-sandbox policy contract and manifest I/O.
  *
@@ -29,8 +29,8 @@ import { getSafeEnv } from "./sanitize";
 import { FILE_MODE } from "./scratch-root";
 import { SCRATCH_ENV_KEY, prepareSandboxManifestParent, type PrepareScratchOptions } from "./scratch-spawn";
 
-/** Supported execution sandbox backend tiers (Tier 1 OS now; extensible for Tier 2). */
-export type SandboxTier = "os";
+/** Supported execution sandbox backend tiers (Tier 1 OS + Tier 2 Docker). */
+export type SandboxTier = "os" | "docker";
 
 /** Current persisted policy manifest schema version. */
 export const SANDBOX_POLICY_VERSION = 1 as const;
@@ -39,11 +39,17 @@ export const SANDBOX_POLICY_VERSION = 1 as const;
 export const SANDBOX_POLICY_ENV_KEY = "BRL_SANDBOX_POLICY";
 
 /** Named failure codes returned by sandbox preflight probes. */
-export type SandboxPreflightCode = "binary-missing" | "probe-failed" | "unsupported-platform";
+export type SandboxPreflightCode =
+	| "binary-missing"
+	| "probe-failed"
+	| "unsupported-platform"
+	| "image-config-missing"
+	| "daemon-unavailable"
+	| "image-missing";
 
 /** Result of checking whether a requested sandbox tier is usable on this host. */
 export type SandboxPreflightResult =
-	| { ok: true; tier: SandboxTier; binaryPath: string; detail?: string }
+	| { ok: true; tier: SandboxTier; binaryPath: string; detail?: string; image?: string }
 	| { ok: false; code: SandboxPreflightCode; error: string };
 
 /** Options for spawning a binary inside a sandbox backend. */
@@ -82,6 +88,8 @@ export interface SandboxPolicy {
 	network: boolean;
 	/** True when caller passed `noBuiltinTools: true` (sandbox extension must not re-enable built-in tools). */
 	noBuiltinTools: boolean;
+	/** Explicit Docker image for Tier 2 (`tier: "docker"`); absent for Tier 1. */
+	dockerImage?: string;
 	/** Pre-computed allowlisted environment for sandboxed commands (includes `BRL_SCRATCH`, never `BRL_SANDBOX_POLICY`). */
 	env: Record<string, string>;
 }
@@ -283,6 +291,8 @@ export interface ResolveSandboxPolicyInput {
 	projectReadOnlyPaths?: readonly string[];
 	network?: boolean;
 	noBuiltinTools?: boolean;
+	/** Explicit Docker image for `tier: "docker"` (resolved preflight; fail-closed if absent). */
+	dockerImage?: string;
 	envOverrides?: Record<string, string>;
 	homeDir?: string;
 	log?: Logger;
@@ -395,6 +405,18 @@ export function resolveSandboxPolicy(input: ResolveSandboxPolicyInput): ResolveS
 	// Never expose the foreground policy manifest path inside sandboxed commands.
 	delete env[SANDBOX_POLICY_ENV_KEY];
 
+	let dockerImage: string | undefined;
+	if (input.tier === "docker") {
+		const trimmedImage = input.dockerImage?.trim();
+		if (!trimmedImage || /[\s\0]/.test(trimmedImage)) {
+			return {
+				ok: false,
+				error: "Docker sandbox requires an explicit image (brl-subagent.sandboxDockerImage or BRL_SANDBOX_DOCKER_IMAGE).",
+			};
+		}
+		dockerImage = trimmedImage;
+	}
+
 	const policy: SandboxPolicy = {
 		version: SANDBOX_POLICY_VERSION,
 		runId: input.runId,
@@ -407,6 +429,7 @@ export function resolveSandboxPolicy(input: ResolveSandboxPolicyInput): ResolveS
 		deniedPaths,
 		network: input.network === true,
 		noBuiltinTools: input.noBuiltinTools === true,
+		...(dockerImage ? { dockerImage } : {}),
 		env,
 	};
 
@@ -434,7 +457,11 @@ export function isSandboxPolicy(value: unknown): value is SandboxPolicy {
 		v.version === SANDBOX_POLICY_VERSION &&
 		typeof v.runId === "string" &&
 		v.runId.length > 0 &&
-		v.tier === "os" &&
+		(v.tier === "os" || v.tier === "docker") &&
+		(v.tier !== "docker" ||
+			(typeof v.dockerImage === "string" && v.dockerImage.length > 0 && !/[\s\0]/.test(v.dockerImage))) &&
+		(v.dockerImage === undefined ||
+			(typeof v.dockerImage === "string" && v.dockerImage.length > 0 && !/[\s\0]/.test(v.dockerImage))) &&
 		typeof v.cwd === "string" &&
 		v.cwd.length > 0 &&
 		typeof v.runScratchDir === "string" &&
