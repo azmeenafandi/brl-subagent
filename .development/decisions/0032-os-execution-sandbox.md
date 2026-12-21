@@ -39,7 +39,7 @@ Signed brief: `briefs/os-execution-sandbox.md`.
 
 - `sandbox: "os"` composes orthogonally with any `gitMode` (`none`, `branch`, `worktree`).
 - Writable roots are strictly `[effectiveCwd, runScratchDir]` (plus a private `--tmpfs /tmp` in `bwrap` and a run-private temp directory under Seatbelt).
-- `worktreeShare` symlink targets are automatically admitted read-only; network egress is disabled by default (`--unshare-net` / `(deny network*)`) and controlled by boolean `sandboxNetwork`. Per-domain allowlist proxying is deferred to Milestone 3.
+- `worktreeShare` symlink targets are automatically admitted read-only; network egress is disabled by default (`--unshare-net` / `(deny network*)`) and controlled by boolean `sandboxNetwork`. Per-domain allowlist proxying is deferred to Milestone 3; ADR 0033 kept the policy boolean-only and Docker maps it to `--network=none` by default, so per-domain allowlist proxying remains deferred.
 
 ### D6. Fail-closed preflight boundary across all sources
 
