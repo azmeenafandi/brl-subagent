@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 21e440f (2026-12-21)
-In flight: nothing — #693/#694/#696/#697 merged (#684 Milestone 2 Tier 1 OS sandbox); carried nits live in review records, unfiled
-Next action: #684 (open) — Milestone 3: Tier 2 sandbox backend (gondolin/docker) and dryRun mode
+Verified: 9baf65d (2026-12-21)
+In flight: nothing — #684 Milestone 3 brief signed (9baf65d); no implementation dispatched yet
+Next action: #684 (open) — implement Milestone 3 per signed brief `docker-sandbox-and-dry-run`
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
