@@ -860,10 +860,10 @@ describe("friction-disposition — case 15: the seed against the real log, throu
 		const result = runCli(argv());
 		expect(result.code).toBe(EXIT.OK);
 		expect(result.out).toContain("coverage: 1/1 friction rows assigned");
-		expect(result.out).toContain("legacy: 196");
+		expect(result.out).toContain("legacy: 198");
 	});
 
-	it("exits 1 naming 197 when the class covering it is deleted, and 0 again when restored", () => {
+	it("exits 1 naming 199 when the class covering it is deleted, and 0 again when restored", () => {
 		const original = readFileSync(ledger, "utf8");
 		const without = original
 			.split("\n")
@@ -875,7 +875,7 @@ describe("friction-disposition — case 15: the seed against the real log, throu
 		writeFileSync(states, JSON.stringify({ version: 1, states: reduced }));
 		const deleted = runCli(argv());
 		expect(deleted.code).toBe(EXIT.LEDGER);
-		expect(deleted.err).toContain("row 197");
+		expect(deleted.err).toContain("row 199");
 		expect(deleted.err).toContain("no class");
 
 		writeFileSync(ledger, original);
