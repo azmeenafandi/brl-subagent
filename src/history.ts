@@ -226,7 +226,7 @@ export function resolveRetryParams(
 		background: params.background ?? orig?.background,
 		gitMode: params.gitMode ?? orig?.gitMode,
 		worktreePolicy: params.worktreePolicy ?? orig?.worktreePolicy,
-		sandbox: params.sandbox ?? orig?.sandbox,
+		sandbox: params.sandbox ?? orig?.sandbox ?? run.sandbox,
 		sandboxNetwork: params.sandboxNetwork ?? orig?.sandboxNetwork,
 		sandboxReadOnlyPaths: params.sandboxReadOnlyPaths ?? orig?.sandboxReadOnlyPaths,
 		approvalMode: params.approvalMode ?? orig?.approvalMode,

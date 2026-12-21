@@ -2147,6 +2147,13 @@ export async function spawnBackgroundSession(
     // toolset, so an agent told "read-only" by the prompt still had write.
     const bgTools = params.toolOptions?.tools;
     const bgExcludeTools = params.toolOptions?.excludeTools;
+    const bgEmptyTools = bgTools !== undefined && bgTools.length === 0;
+    const bgNoBuiltinTools = params.toolOptions?.noBuiltinTools === true;
+    const bgToolSessionOpts = bgEmptyTools
+      ? { noTools: 'all' as const }
+      : bgNoBuiltinTools
+        ? { noTools: 'builtin' as const }
+        : { tools: bgTools ?? ['read', 'bash', 'grep', 'find', 'ls', 'write', 'edit'] };
     ({ session } = await createAgentSession({
       cwd: sessionCwd,
       agentDir,
@@ -2158,9 +2165,8 @@ export async function spawnBackgroundSession(
       resourceLoader,
       model: resolvedModel,
       thinkingLevel: params.thinkingLevel,
-      tools: bgTools ?? ['read', 'bash', 'grep', 'find', 'ls', 'write', 'edit'],
+      ...bgToolSessionOpts,
       ...(bgExcludeTools ? { excludeTools: bgExcludeTools } : {}),
-      ...(params.toolOptions?.noBuiltinTools ? { noTools: 'builtin' as const } : {}),
     }));
     // Issue #408: the SDK's `SessionManager.create` made the per-run dir with the
     // process default mode (0o755). THE DIR MODE IS THE CONFIDENTIALITY BOUNDARY

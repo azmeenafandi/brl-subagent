@@ -1426,82 +1426,93 @@ export async function runSubagent(
 	let sandboxManifestPath: string | undefined;
 	let sandboxExtraArgs: string[] = [];
 	const useOsSandbox = sandboxOptions?.sandbox === "os";
-	if (useOsSandbox) {
-		const sandboxFail = (error: string): SubagentResult => ({
-			messages: [],
-			usage: { ...EMPTY_USAGE },
-			exitCode: 1,
-			stderr: error,
-			errorMessage: error,
-			errorCategory: "crash",
-		});
-		if (!runId || !scratch?.ok) {
-			return sandboxFail("OS sandbox requires a runId and writable per-run scratch directory.");
-		}
-		const probe = probeOsSandbox();
-		if (!probe.ok) {
-			return sandboxFail(`Sandbox pre-flight failed (${probe.code}): ${probe.error}`);
-		}
-		let guardPath: string | null = null;
-		const guardRoot = sandboxOptions.conductorCwd ?? sandboxOptions.projectRoot ?? cwd;
-		try {
-			const guardName = readRequiredGuard(guardRoot);
-			if (guardName !== null) {
-				guardPath = resolveGuardPath(guardRoot, guardName);
+	let tmpDir: string | null = null;
+	let tmpFilePath: string | null = null;
+	const result: SubagentResult = {
+		messages: [],
+		usage: { ...EMPTY_USAGE },
+		exitCode: 0,
+		stderr: "",
+		...(useOsSandbox ? { sandbox: "os" as const } : {}),
+	};
+
+	try {
+		if (useOsSandbox) {
+			const sandboxFail = (error: string): SubagentResult => ({
+				messages: [],
+				usage: { ...EMPTY_USAGE },
+				exitCode: 1,
+				stderr: error,
+				errorMessage: error,
+				errorCategory: "crash",
+			});
+			if (!runId || !scratch?.ok) {
+				return sandboxFail("OS sandbox requires a runId and writable per-run scratch directory.");
 			}
-		} catch (err) {
-			return sandboxFail(err instanceof Error ? err.message : String(err));
+			const probe = probeOsSandbox();
+			if (!probe.ok) {
+				return sandboxFail(`Sandbox pre-flight failed (${probe.code}): ${probe.error}`);
+			}
+			let guardPath: string | null = null;
+			const guardRoot = sandboxOptions.conductorCwd ?? sandboxOptions.projectRoot ?? cwd;
+			try {
+				const guardName = readRequiredGuard(guardRoot);
+				if (guardName !== null) {
+					guardPath = resolveGuardPath(guardRoot, guardName);
+				}
+			} catch (err) {
+				return sandboxFail(err instanceof Error ? err.message : String(err));
+			}
+
+			const policyEnvOverrides: Record<string, string> = {};
+			if (depth !== undefined) policyEnvOverrides[DEPTH_ENV_KEY] = String(depth);
+			if (childMarker) policyEnvOverrides[CHILD_MARKER_ENV_KEY] = childMarker;
+
+			const resolvedPolicy = resolveSandboxPolicy({
+				runId,
+				tier: "os",
+				cwd,
+				runScratchDir: scratch.runDir,
+				repoRoot: sandboxOptions.repoRoot,
+				projectRoot: sandboxOptions.projectRoot,
+				sharedLinks: sandboxOptions.sharedLinks,
+				explicitReadOnlyPaths: sandboxOptions.readOnlyPaths,
+				network: sandboxOptions.network,
+				noBuiltinTools: toolOptions?.noBuiltinTools,
+				envOverrides: policyEnvOverrides,
+				log,
+			});
+			if (!resolvedPolicy.ok) {
+				return sandboxFail(`Sandbox policy refused: ${resolvedPolicy.error}`);
+			}
+			const written = writeSandboxManifest(resolvedPolicy.policy, { log });
+			if (!written.ok) {
+				return sandboxFail(`Sandbox manifest refused: ${written.error}`);
+			}
+			sandboxManifestPath = written.manifestPath;
+			sandboxExtraArgs = ["--no-extensions", "--no-mcp", "-e", sandboxExtensionEntryPath()];
+			if (guardPath !== null) {
+				sandboxExtraArgs.push("-e", guardPath);
+			}
 		}
 
-		const policyEnvOverrides: Record<string, string> = {};
-		if (depth !== undefined) policyEnvOverrides[DEPTH_ENV_KEY] = String(depth);
-		if (childMarker) policyEnvOverrides[CHILD_MARKER_ENV_KEY] = childMarker;
-
-		const resolvedPolicy = resolveSandboxPolicy({
-			runId,
-			tier: "os",
-			cwd,
-			runScratchDir: scratch.runDir,
-			repoRoot: sandboxOptions.repoRoot,
-			projectRoot: sandboxOptions.projectRoot,
-			sharedLinks: sandboxOptions.sharedLinks,
-			explicitReadOnlyPaths: sandboxOptions.readOnlyPaths,
-			network: sandboxOptions.network,
-			noBuiltinTools: toolOptions?.noBuiltinTools,
-			envOverrides: policyEnvOverrides,
-			log,
-		});
-		if (!resolvedPolicy.ok) {
-			return sandboxFail(`Sandbox policy refused: ${resolvedPolicy.error}`);
-		}
-		const written = writeSandboxManifest(resolvedPolicy.policy, { log });
-		if (!written.ok) {
-			return sandboxFail(`Sandbox manifest refused: ${written.error}`);
-		}
-		sandboxManifestPath = written.manifestPath;
-		sandboxExtraArgs = ["--no-extensions", "--no-mcp", "-e", sandboxExtensionEntryPath()];
-		if (guardPath !== null) {
-			sandboxExtraArgs.push("-e", guardPath);
-		}
-	}
-
-	// E10: Inject pending intercom messages into the task prompt
-	if (intercom && subagentId && intercom.hasMessages(subagentId)) {
-		const pending = intercom.receiveAndClear(subagentId);
-		if (pending.length > 0) {
-			const msgBlock = formatPendingMessages(pending);
-			task += `
+		// E10: Inject pending intercom messages into the task prompt
+		if (intercom && subagentId && intercom.hasMessages(subagentId)) {
+			const pending = intercom.receiveAndClear(subagentId);
+			if (pending.length > 0) {
+				const msgBlock = formatPendingMessages(pending);
+				task += `
 
 Pending messages from other subagents:
 ${msgBlock}`;
-			log?.debug("Injected pending intercom messages", { subagentId, count: pending.length });
+				log?.debug("Injected pending intercom messages", { subagentId, count: pending.length });
+			}
 		}
-	}
 
-	const args = buildSubagentArgs(model, thinkingLevel, toolOptions);
-	if (sandboxExtraArgs.length > 0) {
-		args.push(...sandboxExtraArgs);
-	}
+		const args = buildSubagentArgs(model, thinkingLevel, toolOptions);
+		if (sandboxExtraArgs.length > 0) {
+			args.push(...sandboxExtraArgs);
+		}
 
 		// Issue #421: the project's engineering bar rides the same
 		// --append-system-prompt channel as the caller's prompt, appended last.
@@ -1510,9 +1521,6 @@ ${msgBlock}`;
 		// flag (ADR 0019), and `engineering-bar.ts` owns the read + its warning.
 		const barSection = buildEngineeringBarSection(cwd, log ?? fallbackLog);
 		const childSystemPrompt = barSection ? `${systemPrompt}${barSection}` : systemPrompt;
-
-		let tmpDir: string | null = null;
-		let tmpFilePath: string | null = null;
 
 		if (childSystemPrompt.trim()) {
 			const tmp = await writeToTempFile(cwd, "system", childSystemPrompt);
@@ -1526,14 +1534,6 @@ ${msgBlock}`;
 		// is DATA, not instructions (see SUBAGENT_INSTRUCTIONS Task Boundary).
 		args.push(wrapTask(task));
 
-		const result: SubagentResult = {
-			messages: [],
-			usage: { ...EMPTY_USAGE },
-			exitCode: 0,
-			stderr: "",
-			...(useOsSandbox ? { sandbox: "os" as const } : {}),
-		};
-
 		log?.info("Starting subagent process", {
 			model: `${model.provider}/${model.id}`,
 			thinkingLevel,
@@ -1544,8 +1544,7 @@ ${msgBlock}`;
 			...(useOsSandbox ? { sandbox: "os" } : {}),
 		});
 
-		try {
-			const exitCode = await new Promise<number>((resolve) => {
+		const exitCode = await new Promise<number>((resolve) => {
 				const invocation = getPiInvocation(args);
 				const subDepth = depth !== undefined ? depth : undefined;
 				const envOverrides: Record<string, string> = {};

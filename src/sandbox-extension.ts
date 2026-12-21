@@ -131,11 +131,25 @@ export async function createContainedGrepToolDefinition(
 			rgArgs.push("--", pattern, isDir ? "." : verifiedTarget);
 
 			const chunks: Buffer[] = [];
+			const stderrChunks: Buffer[] = [];
 			const runCwd = isDir ? verifiedTarget : dirname(verifiedTarget);
-			await backend.execBinary(rgBin, rgArgs, runCwd, {
+			const { exitCode } = await backend.execBinary(rgBin, rgArgs, runCwd, {
 				onData: (buf) => chunks.push(buf),
+				onStderr: (buf) => stderrChunks.push(buf),
 				signal,
 			});
+			if (signal?.aborted) {
+				throw new Error("Operation aborted");
+			}
+			// ripgrep exits 0 on matches, 1 on no matches, and >=2 (or null) on error.
+			if (exitCode !== 0 && exitCode !== 1) {
+				const errText = Buffer.concat(stderrChunks).toString("utf8").trim();
+				throw new Error(
+					errText
+						? `ripgrep failed (exit ${exitCode ?? "null"}): ${errText}`
+						: `ripgrep failed with exit code ${exitCode ?? "null"}`,
+				);
+			}
 
 			const rawOutput = Buffer.concat(chunks).toString("utf8");
 			const lines: string[] = [];
@@ -200,10 +214,14 @@ export async function createContainedGrepToolDefinition(
 /**
  * Register all swapped-operations sandbox tools on `pi` for `backend`.
  *
- * Honors `noBuiltinTools`: when `true`, skips built-in tool overrides so
- * Pi's `includeAllExtensionTools: true` never re-enables built-ins the caller
- * explicitly disabled, while still registering the `tool_call` verification
- * handler.
+ * All built-in tool overrides set `defaultActive: false` so Pi's
+ * `includeAllExtensionTools: true` never auto-activates tools disabled by
+ * `-name` modifiers, `excludeTools`, or Pi's default tool list, while still
+ * replacing every active built-in (including those named via `--tools`,
+ * `+name` modifiers, `defaultTools`, or `setActiveTools()`).
+ *
+ * Honors `noBuiltinTools`: when `true`, skips built-in tool overrides while
+ * still registering the `tool_call` verification handler.
  */
 export async function registerSandboxTools(
 	pi: ExtensionAPI,
@@ -223,74 +241,92 @@ export async function registerSandboxTools(
 	const piSdk = await import("@earendil-works/pi-coding-agent");
 	if (!isLazy) {
 		const backend = backendOrGetter;
-		pi.registerTool(piSdk.createReadToolDefinition(cwd, { operations: backend.createReadOperations() }));
-		pi.registerTool(piSdk.createWriteToolDefinition(cwd, { operations: backend.createWriteOperations() }));
-		pi.registerTool(piSdk.createEditToolDefinition(cwd, { operations: backend.createEditOperations() }));
-		pi.registerTool(piSdk.createLsToolDefinition(cwd, { operations: backend.createLsOperations() }));
-		pi.registerTool(piSdk.createFindToolDefinition(cwd, { operations: backend.createFindOperations() }));
-		pi.registerTool(await createContainedGrepToolDefinition(backend, cwd));
-		pi.registerTool(
-			piSdk.createBashToolDefinition(cwd, {
+		pi.registerTool({ ...piSdk.createReadToolDefinition(cwd, { operations: backend.createReadOperations() }), defaultActive: false });
+		pi.registerTool({ ...piSdk.createWriteToolDefinition(cwd, { operations: backend.createWriteOperations() }), defaultActive: false });
+		pi.registerTool({ ...piSdk.createEditToolDefinition(cwd, { operations: backend.createEditOperations() }), defaultActive: false });
+		pi.registerTool({ ...piSdk.createLsToolDefinition(cwd, { operations: backend.createLsOperations() }), defaultActive: false });
+		pi.registerTool({ ...piSdk.createFindToolDefinition(cwd, { operations: backend.createFindOperations() }), defaultActive: false });
+		pi.registerTool({ ...(await createContainedGrepToolDefinition(backend, cwd)), defaultActive: false });
+		pi.registerTool({
+			...piSdk.createBashToolDefinition(cwd, {
 				operations: backend.createBashOperations(),
 				spawnHook: backend.createBashSpawnHook(),
 			}),
-		);
+			defaultActive: false,
+		});
 		return;
 	}
 
-	pi.registerTool(
-		piSdk.createReadToolDefinition(cwd, {
+	pi.registerTool({
+		...piSdk.createReadToolDefinition(cwd, {
 			operations: {
 				readFile: (p) => getBackend().createReadOperations().readFile(p),
 				access: (p) => getBackend().createReadOperations().access(p),
 				detectImageMimeType: (p) => getBackend().createReadOperations().detectImageMimeType?.(p) ?? Promise.resolve(null),
-				createReadStream: (p, opts) => getBackend().createReadOperations().createReadStream!(p, opts),
+				createReadStream: (p, opts): AsyncIterable<Uint8Array> => {
+					const readOps = getBackend().createReadOperations();
+					if (readOps.createReadStream) {
+						return readOps.createReadStream(p, opts);
+					}
+					return (async function* () {
+						if (opts.signal?.aborted) return;
+						const buf = await readOps.readFile(p);
+						if (opts.signal?.aborted) return;
+						yield buf;
+					})();
+				},
 			},
 		}),
-	);
-	pi.registerTool(
-		piSdk.createWriteToolDefinition(cwd, {
+		defaultActive: false,
+	});
+	pi.registerTool({
+		...piSdk.createWriteToolDefinition(cwd, {
 			operations: {
 				writeFile: (p, c) => getBackend().createWriteOperations().writeFile(p, c),
 				mkdir: (d) => getBackend().createWriteOperations().mkdir(d),
 			},
 		}),
-	);
-	pi.registerTool(
-		piSdk.createEditToolDefinition(cwd, {
+		defaultActive: false,
+	});
+	pi.registerTool({
+		...piSdk.createEditToolDefinition(cwd, {
 			operations: {
 				readFile: (p) => getBackend().createEditOperations().readFile(p),
 				writeFile: (p, c) => getBackend().createEditOperations().writeFile(p, c),
 				access: (p) => getBackend().createEditOperations().access(p),
 			},
 		}),
-	);
-	pi.registerTool(
-		piSdk.createLsToolDefinition(cwd, {
+		defaultActive: false,
+	});
+	pi.registerTool({
+		...piSdk.createLsToolDefinition(cwd, {
 			operations: {
 				exists: (p) => getBackend().createLsOperations().exists(p),
 				stat: (p) => getBackend().createLsOperations().stat(p),
 				readdir: (p) => getBackend().createLsOperations().readdir(p),
 			},
 		}),
-	);
-	pi.registerTool(
-		piSdk.createFindToolDefinition(cwd, {
+		defaultActive: false,
+	});
+	pi.registerTool({
+		...piSdk.createFindToolDefinition(cwd, {
 			operations: {
 				exists: (p) => getBackend().createFindOperations().exists(p),
 				glob: (pat, dir, opts) => getBackend().createFindOperations().glob(pat, dir, opts),
 			},
 		}),
-	);
-	pi.registerTool(await createContainedGrepToolDefinition(getBackend, cwd));
-	pi.registerTool(
-		piSdk.createBashToolDefinition(cwd, {
+		defaultActive: false,
+	});
+	pi.registerTool({ ...(await createContainedGrepToolDefinition(getBackend, cwd)), defaultActive: false });
+	pi.registerTool({
+		...piSdk.createBashToolDefinition(cwd, {
 			operations: {
 				exec: (cmd, dir, opts) => getBackend().createBashOperations().exec(cmd, dir, opts),
 			},
 			spawnHook: (ctx) => getBackend().createBashSpawnHook()(ctx),
 		}),
-	);
+		defaultActive: false,
+	});
 }
 
 /**
@@ -328,11 +364,12 @@ export function createBackgroundEnvExtensionFactory(
 		factory: async (pi: ExtensionAPI) => {
 			if (noBuiltinTools) return;
 			const piSdk = await import("@earendil-works/pi-coding-agent");
-			pi.registerTool(
-				piSdk.createBashToolDefinition(cwd, {
+			pi.registerTool({
+				...piSdk.createBashToolDefinition(cwd, {
 					spawnHook: createBackgroundEnvSpawnHook(runScratchDir),
 				}),
-			);
+				defaultActive: false,
+			});
 		},
 	};
 }
@@ -370,17 +407,12 @@ export function verifySandboxExtensionLoaded(
 		);
 	}
 	const errors = reported.errors ?? [];
-	const failed = errors.find(
-		(entry) => entry.path === expectedMarker || entry.path.includes(SANDBOX_EXTENSION_ID),
-	);
+	const failed = errors.find((entry) => entry.path === expectedMarker);
 	if (failed) {
 		throw new Error(`sandbox extension failed to load: ${failed.error}`);
 	}
 	const loaded = (reported.extensions ?? []).find(
-		(ext) =>
-			ext.path === expectedMarker ||
-			ext.resolvedPath === expectedMarker ||
-			(ext.path ?? "").includes(SANDBOX_EXTENSION_ID),
+		(ext) => ext.path === expectedMarker || ext.resolvedPath === expectedMarker,
 	);
 	if (!loaded) {
 		throw new Error("sandbox extension did not load into the session — refusing unsandboxed spawn.");

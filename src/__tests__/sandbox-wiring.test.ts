@@ -46,6 +46,7 @@ import {
 	createBackgroundEnvExtensionFactory,
 	createBackgroundEnvSpawnHook,
 	createContainedGrepToolDefinition,
+	createSandboxExtensionFactory,
 	registerSandboxTools,
 	sandboxExtensionEntryPath,
 	verifySandboxExtensionLoaded,
@@ -156,16 +157,40 @@ describe("sandbox-extension: swapped tools, env hook, and fail-closed verificati
 		if (!resolved.ok) return;
 		const backend = createOsSandboxBackend(resolved.policy, { platform: "linux", binaryPath: "/usr/bin/bwrap" });
 
-		const tools: string[] = [];
+		const tools: Array<{ name: string; defaultActive?: boolean }> = [];
 		const events: string[] = [];
 		const fakePi = {
-			registerTool: (t: { name: string }) => tools.push(t.name),
+			registerTool: (t: { name: string; defaultActive?: boolean }) => tools.push(t),
 			on: (ev: string) => events.push(ev),
 		};
 
 		await registerSandboxTools(fakePi as never, backend);
 		expect(events).toContain("tool_call");
-		expect(tools.sort()).toEqual([...SANDBOXED_BUILTIN_TOOLS].sort());
+		expect(tools.map((t) => t.name).sort()).toEqual([...SANDBOXED_BUILTIN_TOOLS].sort());
+		expect(tools.every((t) => t.defaultActive === false)).toBe(true);
+
+		// Lazy backend omitting optional createReadStream falls back to readFile without crashing.
+		writeFileSync(join(workspace, "lazy.txt"), "hello-lazy\n", "utf8");
+		const lazyRegistered = new Map<string, { execute: Function }>();
+		const lazyBackendNoStream = {
+			...backend,
+			createReadOperations: () => {
+				const ops = backend.createReadOperations();
+				return { readFile: ops.readFile, access: ops.access, detectImageMimeType: ops.detectImageMimeType };
+			},
+		} as unknown as SandboxBackend;
+		await registerSandboxTools(
+			{
+				registerTool: (t: { name: string; execute: Function }) => lazyRegistered.set(t.name, t),
+				on: () => {},
+			} as never,
+			() => lazyBackendNoStream,
+			{ cwd: workspace },
+		);
+		const lazyReadRes = await lazyRegistered
+			.get("read")!
+			.execute("r1", { path: "lazy.txt", offset: 1, limit: 10 }, undefined, undefined, undefined as never);
+		expect(lazyReadRes.content[0].text).toContain("hello-lazy");
 
 		const noBuiltinTools: string[] = [];
 		const noBuiltinEvents: string[] = [];
@@ -181,14 +206,93 @@ describe("sandbox-extension: swapped tools, env hook, and fail-closed verificati
 		expect(noBuiltinTools).toEqual([]);
 	});
 
+	it("real Pi createAgentSession honors noTools: 'builtin', modifier syntax (['-bash']), and omitted tools without auto-activating overrides", async () => {
+		const workspace = temp("brl-sw-sdk-ws-");
+		const scratch = temp("brl-sw-sdk-scratch-");
+		const agentDir = temp("brl-sw-sdk-agent-");
+		const resolved = resolveSandboxPolicy({
+			runId: "sdk-1",
+			tier: "os",
+			cwd: workspace,
+			runScratchDir: scratch,
+		});
+		expect(resolved.ok).toBe(true);
+		if (!resolved.ok) return;
+		const backend = createOsSandboxBackend(resolved.policy, { platform: "linux", binaryPath: "/usr/bin/bwrap" });
+		const { DefaultResourceLoader, SessionManager, SettingsManager, createAgentSession } = await import(
+			"@earendil-works/pi-coding-agent"
+		);
+
+		const makeSession = async (
+			factory: ReturnType<typeof createBackgroundEnvExtensionFactory>,
+			sessionOpts: Record<string, unknown>,
+		) => {
+			const settingsManager = SettingsManager.inMemory();
+			const loader = new DefaultResourceLoader({
+				cwd: workspace,
+				agentDir,
+				settingsManager,
+				noExtensions: true,
+				noSkills: true,
+				extensionFactories: [factory],
+			});
+			await loader.reload();
+			const { session } = await createAgentSession({
+				cwd: workspace,
+				agentDir,
+				sessionManager: SessionManager.inMemory(workspace),
+				settingsManager,
+				resourceLoader: loader,
+				...sessionOpts,
+			});
+			return session.getActiveToolNames().sort();
+		};
+
+		// 1. OS sandbox + noTools: 'builtin' -> zero built-in tools active.
+		const noBuiltinActive = await makeSession(
+			createSandboxExtensionFactory(backend, { cwd: workspace, noBuiltinTools: true }),
+			{ noTools: "builtin" },
+		);
+		expect(noBuiltinActive).toEqual([]);
+
+		// 2. OS sandbox + tools: ['-bash'] -> bash, ls, find, grep stay inactive.
+		const minusBashActive = await makeSession(
+			createSandboxExtensionFactory(backend, { cwd: workspace }),
+			{ tools: ["-bash"] },
+		);
+		expect(minusBashActive).toEqual(["edit", "read", "write"]);
+
+		// 3. OS sandbox + omitted tools -> Pi defaults only (read, bash, edit, write).
+		const defaultActive = await makeSession(
+			createSandboxExtensionFactory(backend, { cwd: workspace }),
+			{},
+		);
+		expect(defaultActive).toEqual(["bash", "edit", "read", "write"]);
+
+		// 4. OS sandbox + explicit allowlist -> activates named defaultActive:false overrides.
+		const allowlistActive = await makeSession(
+			createSandboxExtensionFactory(backend, { cwd: workspace }),
+			{ tools: ["read", "grep"] },
+		);
+		expect(allowlistActive).toEqual(["grep", "read"]);
+
+		// 5. Background env extension + tools: ['-bash'] -> bash is NOT re-enabled.
+		const bgMinusBashActive = await makeSession(
+			createBackgroundEnvExtensionFactory(workspace, scratch, false),
+			{ tools: ["-bash"] },
+		);
+		expect(bgMinusBashActive).toEqual(["edit", "read", "write"]);
+	});
+
 	it("createBackgroundEnvExtensionFactory registers bash override unless noBuiltinTools is true", async () => {
 		const ext = createBackgroundEnvExtensionFactory("/work", "/scratch/r1", false);
 		expect(ext.name).toBe(SANDBOX_ENV_EXTENSION_ID);
 		expect(ext.hidden).toBe(true);
 
-		const registered: string[] = [];
-		await ext.factory({ registerTool: (t: { name: string }) => registered.push(t.name) } as never);
-		expect(registered).toEqual(["bash"]);
+		const registered: Array<{ name: string; defaultActive?: boolean }> = [];
+		await ext.factory({ registerTool: (t: { name: string; defaultActive?: boolean }) => registered.push(t) } as never);
+		expect(registered.map((t) => t.name)).toEqual(["bash"]);
+		expect(registered[0]?.defaultActive).toBe(false);
 
 		const skipped: string[] = [];
 		const extNoBuiltin = createBackgroundEnvExtensionFactory("/work", "/scratch/r1", true);
@@ -196,7 +300,7 @@ describe("sandbox-extension: swapped tools, env hook, and fail-closed verificati
 		expect(skipped).toEqual([]);
 	});
 
-	it("verifySandboxExtensionLoaded fails closed on missing extension, errors, missing handler, or missing tool override", () => {
+	it("verifySandboxExtensionLoaded fails closed on missing extension, errors, missing handler, missing tool override, or substring lookalike", () => {
 		const fullTools = new Map(SANDBOXED_BUILTIN_TOOLS.map((t) => [t, {}]));
 		const goodHandlers = new Map([["tool_call", [() => undefined]]]);
 		const marker = `<inline:${SANDBOX_EXTENSION_ID}>`;
@@ -207,6 +311,15 @@ describe("sandbox-extension: swapped tools, env hook, and fail-closed verificati
 				true,
 			),
 		).not.toThrow();
+
+		// Substring lookalike must NOT satisfy verification.
+		const lookalike = `<inline:${SANDBOX_EXTENSION_ID}-env>`;
+		expect(() =>
+			verifySandboxExtensionLoaded(
+				{ getExtensions: () => ({ extensions: [{ path: lookalike, handlers: goodHandlers, tools: fullTools }], errors: [] }) },
+				true,
+			),
+		).toThrow(/did not load/i);
 
 		// noBuiltinTools: expectToolOverrides = false allows empty tool map while still requiring tool_call handler.
 		expect(() =>
@@ -252,7 +365,7 @@ describe("sandbox-extension: swapped tools, env hook, and fail-closed verificati
 		await expect(sandboxExtension({} as never)).rejects.toThrow(/refused to start/i);
 	});
 
-	it("createContainedGrepToolDefinition enforces read containment and invokes backend.execBinary", async () => {
+	it("createContainedGrepToolDefinition enforces read containment, invokes backend.execBinary, and throws on rg exit code >= 2", async () => {
 		const workspace = temp("brl-sw-grep-ws-");
 		const scratch = temp("brl-sw-grep-scratch-");
 		writeFileSync(join(workspace, "hello.txt"), "sandbox-needle\n", "utf8");
@@ -265,17 +378,26 @@ describe("sandbox-extension: swapped tools, env hook, and fail-closed verificati
 		expect(resolved.ok).toBe(true);
 		if (!resolved.ok) return;
 
-		const execBinary = vi.fn(async (_bin: string, _args: readonly string[], _cwd: string, opts: { onData: (b: Buffer) => void }) => {
-			opts.onData(
-				Buffer.from(
-					JSON.stringify({
-						type: "match",
-						data: { path: { text: "./hello.txt" }, line_number: 1, lines: { text: "sandbox-needle\n" } },
-					}) + "\n",
-				),
-			);
-			return { exitCode: 0 };
-		});
+		let nextExecResult: { stdout?: string; stderr?: string; exitCode: number } = {
+			stdout:
+				JSON.stringify({
+					type: "match",
+					data: { path: { text: "./hello.txt" }, line_number: 1, lines: { text: "sandbox-needle\n" } },
+				}) + "\n",
+			exitCode: 0,
+		};
+		const execBinary = vi.fn(
+			async (
+				_bin: string,
+				_args: readonly string[],
+				_cwd: string,
+				opts: { onData?: (b: Buffer) => void; onStderr?: (b: Buffer) => void },
+			) => {
+				if (nextExecResult.stdout) opts.onData?.(Buffer.from(nextExecResult.stdout));
+				if (nextExecResult.stderr) opts.onStderr?.(Buffer.from(nextExecResult.stderr));
+				return { exitCode: nextExecResult.exitCode };
+			},
+		);
 		const fakeBackend = {
 			...createOsSandboxBackend(resolved.policy, { platform: "linux", binaryPath: "/usr/bin/bwrap" }),
 			execBinary,
@@ -286,11 +408,22 @@ describe("sandbox-extension: swapped tools, env hook, and fail-closed verificati
 		expect(execBinary).toHaveBeenCalledTimes(1);
 		expect(okRes.content[0]).toEqual({ type: "text", text: "hello.txt:1: sandbox-needle" });
 
+		// Exit code 1 means no matches found.
+		nextExecResult = { exitCode: 1 };
+		const noMatchRes = await grepTool.execute("c1b", { pattern: "absent" }, undefined, undefined, undefined as never);
+		expect(noMatchRes.content[0]).toEqual({ type: "text", text: "No matches found" });
+
+		// Exit code 2 (invalid regex / permission / sandbox error) must throw with stderr.
+		nextExecResult = { stderr: "regex parse error: unclosed character class", exitCode: 2 };
+		await expect(
+			grepTool.execute("c1c", { pattern: "[unclosed" }, undefined, undefined, undefined as never),
+		).rejects.toThrow(/regex parse error/);
+
 		// Attempting to grep outside workspace (e.g., ~/.ssh or /etc) is rejected before execBinary runs.
 		await expect(
 			grepTool.execute("c2", { pattern: "root", path: "/etc" }, undefined, undefined, undefined as never),
 		).rejects.toThrow(/sandbox/i);
-		expect(execBinary).toHaveBeenCalledTimes(1);
+		expect(execBinary).toHaveBeenCalledTimes(3);
 	});
 });
 
@@ -371,6 +504,10 @@ describe("params, presets, state, commands, and preflight wiring", () => {
 		expect(retried.sandbox).toBe("os");
 		expect(retried.sandboxNetwork).toBe(false);
 		expect(retried.sandboxReadOnlyPaths).toEqual(["/opt/fixtures"]);
+
+		// Config-derived run.sandbox is also restored when originalParams.sandbox is absent.
+		const retriedFromRun = resolveRetryParams({}, { id: "r2", task: "audit", sandbox: "os", originalParams: {} } as never);
+		expect(retriedFromRun.sandbox).toBe("os");
 	});
 
 	it("persists, restores, and resets state.config.sandbox, and exposes /brl-subagent sandbox", async () => {
