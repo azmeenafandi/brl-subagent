@@ -48,7 +48,7 @@ Signed brief: `briefs/os-execution-sandbox.md`.
 ### D7. Strict read containment, contained `grep`/`find`, and `sandboxReadOnlyPaths`
 
 - File tools (`read`, `write`, `edit`, `ls`, `find`, `grep`) canonicalize targets through `realpath` and permit reads only under `[effectiveCwd, runScratchDir]`, `worktreeShare` targets, and resolved `sandboxReadOnlyPaths`.
-- A hard credential denylist (`~/.pi/agent/auth.json`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`, `~/.docker`, `~/.kube`, `~/.azure`, `~/.config/gcloud`, etc.) **always** wins — both in file-tool checks and in OS sandbox overlays (`--tmpfs` for directories, `--ro-bind /dev/null` for files; Seatbelt `(deny file-read* ...)`).
+- A hard credential denylist (`~/.pi/agent/auth.json`, `~/.pi/agent/sessions`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.config/gcloud`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.docker`, `~/.kube`) **always** wins — both in file-tool checks and in OS sandbox overlays (`--tmpfs` for directories, `--ro-bind /dev/null` for files; Seatbelt `(deny file-read* ...)`).
 - `grep` executes `rg` and `find` executes `fd` (with a strictly contained pure-Node fallback when `fd` is absent) inside `backend.execBinary(...)`.
 - Call/preset `sandboxReadOnlyPaths` fail closed on missing or denied paths; project-manifest `package.json` `brl-subagent.sandboxReadOnlyPaths` warns and skips missing or denied entries fail-open while never admitting denied credentials.
 
