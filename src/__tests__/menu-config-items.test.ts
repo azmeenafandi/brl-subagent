@@ -1,5 +1,5 @@
-// Purpose: Pins the menu-polish U2 (umbrella #345) presentation contract — the 17 config rows,
-// the one `(current)` marker syntax, the six choice-screen titles, and the five canonical input
+// Purpose: Pins the menu-polish U2 (umbrella #345) presentation contract — the 18 config rows,
+// the one `(current)` marker syntax, the seven choice-screen titles, and the five canonical input
 // prompts. Presentation-only: nothing here asserts behavior, keys, actions, or row order.
 import { describe, expect, it, vi } from "vitest";
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
@@ -12,6 +12,7 @@ import {
 	getConfigMenuItems,
 	getModelSelectorItems,
 	getRecoveryItems,
+	getSandboxItems,
 	getSLAEnableItems,
 	getThinkingSelectorItems,
 	showApprovalModeSelector,
@@ -23,6 +24,7 @@ import {
 	showHistoryEntriesInput,
 	showModelSelector,
 	showRecoverySelector,
+	showSandboxSelector,
 	showSLAConfig,
 	showThinkingSelector,
 	withCurrentMarker,
@@ -41,6 +43,7 @@ const CONFIG_VALUES = [
 	"concurrency",
 	"depth",
 	"approval",
+	"sandbox",
 	"completionnotify",
 	"recovery",
 	"historyentries",
@@ -78,6 +81,7 @@ function fullyConfiguredState(): SessionState {
 	state.config.maxParallel = 4;
 	state.config.maxSubagentDepth = 2;
 	state.config.approvalMode = "auto";
+	state.config.sandbox = "os";
 	state.config.completionNotify = "failed";
 	state.config.recovery = "off";
 	state.config.maxHistoryEntries = 250;
@@ -102,6 +106,7 @@ function zeroUnlimitedState(): SessionState {
 	state.config.maxParallel = 0;
 	state.config.maxSubagentDepth = 0;
 	state.config.approvalMode = "writes";
+	state.config.sandbox = "none";
 	state.config.completionNotify = "off";
 	state.config.recovery = "offer";
 	state.config.maxHistoryEntries = 0;
@@ -187,7 +192,7 @@ function makeUi(options: { select?: string | null; input?: string | null } = {})
 const noop = () => {};
 
 // ---------------------------------------------------------------------------
-// 1. Value-set pin (17 rows, frozen order) across 3 fixture states
+// 1. Value-set pin (18 rows, frozen order) across 3 fixture states
 // ---------------------------------------------------------------------------
 
 describe("getConfigMenuItems — value-set pin", () => {
@@ -198,15 +203,15 @@ describe("getConfigMenuItems — value-set pin", () => {
 	];
 
 	for (const [name, build] of states) {
-		it(`pins the 17 handler values and their order (${name})`, () => {
+		it(`pins the 18 handler values and their order (${name})`, () => {
 			expect(configValues(getConfigMenuItems(build()))).toEqual([...CONFIG_VALUES]);
 		});
 	}
 
-	it("pins exactly 17 handler values plus 2 dividers", () => {
+	it("pins exactly 18 handler values plus 2 dividers", () => {
 		const items = getConfigMenuItems(defaultsState());
-		expect(items).toHaveLength(19);
-		expect(configValues(items)).toHaveLength(17);
+		expect(items).toHaveLength(20);
+		expect(configValues(items)).toHaveLength(18);
 		expect(items.filter((i) => i.value.startsWith("__divider__:"))).toHaveLength(2);
 	});
 });
@@ -243,7 +248,7 @@ describe("config menu section dividers", () => {
 		expect(values.indexOf("reset")).toBeGreaterThan(values.indexOf("templates"));
 	});
 
-	it("never dispatches: divider values are absent from the 17 handler values", () => {
+	it("never dispatches: divider values are absent from the 18 handler values", () => {
 		const dividers = getConfigMenuItems(defaultsState()).filter((i) =>
 			i.value.startsWith("__divider__:"),
 		);
@@ -283,10 +288,11 @@ describe("showConfigMenu render structure", () => {
 	it("uses the exported 15-row viewport cap", async () => {
 		expect(CONFIG_MENU_VIEWPORT).toBe(15);
 		const text = (await renderConfigMenu(120)).join("\n");
-		// Item 16 (index 15) is the second divider; item 17 ("Browse Presets")
-		// stays off-screen at selected index 0, pinning the exact cap. The last
-		// visible row is item 15 (index 14, "Retry Failed Run").
-		expect(text).toContain("Retry Failed Run");
+		// Item 16 (index 15, "Retry Failed Run") and the second divider stay
+		// off-screen at selected index 0, pinning the exact cap. The last
+		// visible row is item 15 (index 14, "View Observability Dashboard").
+		expect(text).toContain("View Observability Dashboard");
+		expect(text).not.toContain("Retry Failed Run");
 		expect(text).not.toContain("─── Presets & Templates ───");
 		expect(text).not.toContain("Browse Presets");
 	});
@@ -318,6 +324,7 @@ const PINNED_LABELS: Record<string, string> = {
 	concurrency: "Set Max Parallel Subagents",
 	depth: "Set Max Recursion Depth",
 	approval: "Set Change Approval Mode",
+	sandbox: "Set Execution Sandbox",
 	completionnotify: "Set Completion Notify Mode",
 	recovery: "Set Recovery Posture",
 	historyentries: "Set Max History Entries",
@@ -369,6 +376,7 @@ describe("config row descriptions use the canonical menu tokens", () => {
 				concurrency: "Unlimited",
 				depth: "3 levels",
 				approval: "Ask on writes",
+				sandbox: "Off",
 				completionnotify: "Every run",
 				recovery: "On",
 				historyentries: "500 entries",
@@ -392,6 +400,7 @@ describe("config row descriptions use the canonical menu tokens", () => {
 				concurrency: "4",
 				depth: "2 levels",
 				approval: "Never ask",
+				sandbox: "OS sandbox",
 				completionnotify: "Failed only",
 				recovery: "Off",
 				historyentries: "250 entries",
@@ -415,6 +424,7 @@ describe("config row descriptions use the canonical menu tokens", () => {
 				concurrency: "Unlimited",
 				depth: "Off",
 				approval: "Ask on writes",
+				sandbox: "Off",
 				completionnotify: "Off",
 				recovery: "On",
 				historyentries: "Unlimited",
@@ -451,7 +461,7 @@ describe("config row descriptions use the canonical menu tokens", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 4. One `(current)` marker syntax across the six choice lists
+// 4. One `(current)` marker syntax across the seven choice lists
 // ---------------------------------------------------------------------------
 
 /** Labels carrying the canonical marker. */
@@ -486,6 +496,11 @@ describe("choice-list current markers", () => {
 		expect(labels).toEqual(["auto (current)", "writes", "always"]);
 	});
 
+	it("sandbox: exactly one marker per list", () => {
+		expect(getSandboxItems(defaultsState()).map((i) => i.label)).toEqual(["none (current)", "os"]);
+		expect(getSandboxItems(fullyConfiguredState()).map((i) => i.label)).toEqual(["none", "os (current)"]);
+	});
+
 	it("completionnotify: exactly one marker per list", () => {
 		const labels = getCompletionNotifyItems(fullyConfiguredState()).map((i) => i.label);
 		expect(marked(labels)).toEqual(["failed (current)"]);
@@ -516,6 +531,7 @@ describe("choice-list current markers", () => {
 		const allLabels = [
 			...getThinkingSelectorItems(fullyConfiguredState()),
 			...getApprovalModeItems(fullyConfiguredState()),
+			...getSandboxItems(fullyConfiguredState()),
 			...getCompletionNotifyItems(fullyConfiguredState()),
 			...getRecoveryItems(fullyConfiguredState()),
 			...getSLAEnableItems(fullyConfiguredState()),
@@ -530,7 +546,7 @@ describe("choice-list current markers", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5. Six verb-led choice/config screen titles
+// 5. Seven verb-led choice/config screen titles
 // ---------------------------------------------------------------------------
 
 describe("choice/config screen titles", () => {
@@ -556,6 +572,11 @@ describe("choice/config screen titles", () => {
 	it("Select Change Approval Mode", async () => {
 		const lines = await titleOf(showApprovalModeSelector, fullyConfiguredState());
 		expect(lines.some((line) => line.includes("Select Change Approval Mode"))).toBe(true);
+	});
+
+	it("Select Execution Sandbox", async () => {
+		const lines = await titleOf((ctx, state) => showSandboxSelector(ctx, state, noop), fullyConfiguredState());
+		expect(lines.some((line) => line.includes("Select Execution Sandbox"))).toBe(true);
 	});
 
 	it("Select Completion Notify Mode", async () => {

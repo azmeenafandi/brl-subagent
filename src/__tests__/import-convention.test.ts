@@ -42,10 +42,11 @@ const SRC = join(ROOT, "src");
  * `dispatch-line.ts` (issue #655, Unit 1), 67 after `worktree-state.ts` +
  * `worktree-provision.ts` (issue #684, Unit 1), 68 after `worktree-lifecycle.ts`
  * (issue #684, Unit 2), 71 after `sandbox-policy.ts` + `sandbox-fs.ts` +
- * `sandbox-os.ts` (issue #684, Milestone 2 Unit 1). Re-point it with the
+ * `sandbox-os.ts` (issue #684, Milestone 2 Unit 1), 72 after
+ * `sandbox-extension.ts` (issue #684, Milestone 2 Unit 2). Re-point it with the
  * commit that adds or removes a module — never to match a scan that silently
  * stopped matching. */
-const SRC_FILE_COUNT = 71;
+const SRC_FILE_COUNT = 72;
 
 const scratch = mkdtempSync(join(tmpdir(), "brl-476-imports-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));

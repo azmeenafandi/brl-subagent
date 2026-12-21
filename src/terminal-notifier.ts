@@ -380,6 +380,9 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 				retryParams.gitMode = "worktree";
 				retryParams.worktreePolicy = heldWorktree.worktreePolicy;
 			}
+			if (run.sandbox === "os" && !retryParams.sandbox) {
+				retryParams.sandbox = "os";
+			}
 			// Issue #404: point at the retained session ONLY when it is really
 			// there. Resolve this conductor-side: the child may run in another cwd.
 			// An invalid id cannot have a session dir (and `backgroundSessionDir`

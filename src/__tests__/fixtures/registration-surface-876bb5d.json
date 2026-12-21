@@ -149,6 +149,30 @@
 						],
 						"description": "Teardown policy when gitMode is 'worktree': 'keep-branch' removes the worktree and keeps a non-empty work branch; 'diff-and-discard' removes the worktree and deletes the branch after capturing the diff; 'auto-merge' removes the worktree and merges into the host base branch if clean (falling back to 'keep-branch' otherwise). Defaults to 'keep-branch' for background and tasks, and follows approvalMode for single foreground."
 					},
+					"sandbox": {
+						"anyOf": [
+							{
+								"type": "string",
+								"const": "none"
+							},
+							{
+								"type": "string",
+								"const": "os"
+							}
+						],
+						"description": "Execution sandbox tier for this subagent call: 'os' enforces Tier 1 OS containment (Linux bwrap / macOS sandbox-exec) across file tools, search tools, and bash, masking host credentials and blocking .git writes; 'none' (default) runs unsandboxed. Fails closed pre-spawn if 'os' is requested on an unsupported host or without a working sandbox binary."
+					},
+					"sandboxNetwork": {
+						"type": "boolean",
+						"description": "Allow outbound network access inside an OS sandbox (sandbox: 'os'). Default: false (network disabled)."
+					},
+					"sandboxReadOnlyPaths": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						},
+						"description": "Additional host paths to expose read-only inside an OS sandbox (sandbox: 'os'). Protected host credential paths are always denied even if listed here."
+					},
 					"retryOnTimeout": {
 						"type": "boolean",
 						"description": "If true and a FOREGROUND subagent times out, automatically retry with the same parameters. Only retries once — the second timeout is treated as a final failure. A background run is not retried on its deadline, but it is retried once automatically on a transport-class error; any other background failure needs an explicit retryRunId."

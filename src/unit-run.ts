@@ -23,6 +23,7 @@ import {
 	getFinalOutput,
 	classifyError,
 	DEFAULT_RECOVERY,
+	type SandboxMode,
 	type SubagentResult,
 	type SubagentRun,
 	type SubagentToolOptions,
@@ -112,6 +113,11 @@ export function createUnitRun(
 	// U3 (D4): the session recovery posture at dispatch. Optional so existing
 	// callers/tests stay valid; production passes `state.config.recovery`.
 	recoveryPosture: RecoveryMode = DEFAULT_RECOVERY,
+	sandboxMeta?: {
+		sandbox?: SandboxMode;
+		sandboxNetwork?: boolean;
+		sandboxReadOnlyPaths?: string[];
+	},
 ): { runId: string; run: SubagentRun } {
 	const runId = crypto.randomUUID();
 	// Issue #511 (U2): the unit's scratch directory is created HERE, at record
@@ -120,6 +126,7 @@ export function createUnitRun(
 	// start a child whose root could not be placed — this call only decides what
 	// the durable record says.
 	const scratch = prepareRunScratch(runId);
+	const isSandboxed = sandboxMeta?.sandbox === "os";
 	const run: SubagentRun = {
 		id: runId,
 		task: source.task,
@@ -153,6 +160,7 @@ export function createUnitRun(
 		// refusal here persists a record with no `scratchDir` and the runner reports
 		// the named code.
 		scratchDir: scratch.ok ? scratch.runDir : undefined,
+		...(isSandboxed ? { sandbox: "os" as const } : {}),
 		// The execution-shape fields (background/gitMode/approvalMode/force) are
 		// deliberately omitted: a fan-out unit retries as a SINGLE run, so it must
 		// not inherit the fan-out's background-ness. A retry that wants background
@@ -170,6 +178,9 @@ export function createUnitRun(
 			excludeTools: source.toolOptions?.excludeTools,
 			noBuiltinTools: source.toolOptions?.noBuiltinTools,
 			preset: presetName,
+			...(isSandboxed ? { sandbox: "os" as const } : {}),
+			...(sandboxMeta?.sandboxNetwork !== undefined ? { sandboxNetwork: sandboxMeta.sandboxNetwork } : {}),
+			...(sandboxMeta?.sandboxReadOnlyPaths !== undefined ? { sandboxReadOnlyPaths: sandboxMeta.sandboxReadOnlyPaths } : {}),
 		}),
 	};
 	return { runId, run };

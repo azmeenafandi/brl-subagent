@@ -59,6 +59,7 @@ import {
 	type ApprovalMode,
 	type GitMode,
 	type Priority,
+	type SandboxMode,
 	type SubagentResult,
 	type SubagentRun,
 	type SubagentPreset,
@@ -87,10 +88,12 @@ import {
 	depthLimitRejection,
 	formatValidationWarnings,
 	gateSessionCost,
+	invalidSandboxRejection,
 	invalidThinkingLevelRejection,
 	invalidWorktreePolicyRejection,
 	modelNotConfiguredRejection,
 	resolveSubagentModelPrecedence,
+	validateSandboxPreflight,
 	validateWorktreePreflight,
 } from "./prelude";
 import { loadBuiltinPresets, formatPresetRestriction, formatToolRestriction } from "./presets";
@@ -956,6 +959,9 @@ interface ForegroundPrepared {
 	resolvedWorktreePolicy: WorktreePolicy | undefined;
 	worktreeRepoRoot: string | undefined;
 	resolvedApprovalMode: ApprovalMode;
+	resolvedSandbox: SandboxMode;
+	resolvedSandboxNetwork: boolean | undefined;
+	resolvedSandboxReadOnlyPaths: string[] | undefined;
 	resolvedPreset: SubagentPreset | undefined;
 	autoRoutedPreset: SubagentPreset | undefined;
 	autoRouteKeyword: string | undefined;
@@ -1022,6 +1028,9 @@ function prepareForeground(
 	const policyError = invalidWorktreePolicyRejection(params.worktreePolicy);
 	if (policyError) return { ok: false, result: policyError };
 
+	const sandboxError = invalidSandboxRejection(params.sandbox);
+	if (sandboxError) return { ok: false, result: sandboxError };
+
 	const {
 		task,
 		label,
@@ -1036,6 +1045,9 @@ function prepareForeground(
 		gitModeExplicit,
 		resolvedWorktreePolicy,
 		resolvedApprovalMode,
+		resolvedSandbox,
+		resolvedSandboxNetwork,
+		resolvedSandboxReadOnlyPaths,
 		resolvedPreset,
 		autoRoutedPreset,
 		autoRouteKeyword,
@@ -1100,6 +1112,11 @@ function prepareForeground(
 			worktreeRepoRoot = wtPreflight.repoRoot;
 		}
 	}
+
+	// OS execution sandbox preflight (Seam E, fail-closed before Seam F run
+	// registration so unavailable backends leave zero dangling run rows).
+	const sandboxPreflight = validateSandboxPreflight(resolvedSandbox, log);
+	if (!sandboxPreflight.ok) return { ok: false, result: sandboxPreflight.error };
 
 	// H1: Pre-task validation — deterministic check that tools/thinking match task
 	// (`force` degrades capability errors to warnings — B2's override).
@@ -1166,6 +1183,9 @@ function prepareForeground(
 			resolvedWorktreePolicy,
 			worktreeRepoRoot,
 			resolvedApprovalMode,
+			resolvedSandbox,
+			resolvedSandboxNetwork,
+			resolvedSandboxReadOnlyPaths,
 			resolvedPreset,
 			autoRoutedPreset,
 			autoRouteKeyword,
@@ -1326,6 +1346,19 @@ async function runForeground(
 		// Start transcript for audit trail
 		startTranscript(runId, task);
 
+		const fgSandboxOptions =
+			prepared.resolvedSandbox === "os"
+				? {
+						sandbox: "os" as const,
+						network: prepared.resolvedSandboxNetwork,
+						readOnlyPaths: prepared.resolvedSandboxReadOnlyPaths,
+						repoRoot: worktreeHandle?.repoRoot ?? prepared.worktreeRepoRoot,
+						projectRoot: resolvedCwd,
+						sharedLinks: worktreeHandle?.sharedLinks,
+						conductorCwd: ctx.cwd,
+					}
+				: undefined;
+
 		let result = await runSubagent(
 			childCwd,
 			input.subagentPrompt,
@@ -1344,6 +1377,7 @@ async function runForeground(
 			run.childMarker,
 			// Issue #511 (U2): the run record's id names the scratch directory.
 			run.id,
+			fgSandboxOptions,
 		);
 
 		// Auto-retry on timeout
@@ -1396,6 +1430,7 @@ async function runForeground(
 				run.childMarker,
 				// Issue #511 (U2): the run record's id names the scratch directory.
 				run.id,
+				fgSandboxOptions,
 			);
 		}
 
@@ -1729,6 +1764,7 @@ function registerForegroundRun(
 		// Issue #511 (U2): absent only when the root could not be placed — the
 		// spawn seam then refuses the child and reports the named code.
 		scratchDir: scratch.ok ? scratch.runDir : undefined,
+		...(prepared.resolvedSandbox === "os" ? { sandbox: "os" as const } : {}),
 	};
 	state.persistRun(pi, run, "foreground");
 

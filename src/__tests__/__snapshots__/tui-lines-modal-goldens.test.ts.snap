@@ -37,6 +37,10 @@ exports[`config-menu golden (D11) > renders identically with current values popu
     ],
     [
       "muted",
+      "           Off",
+    ],
+    [
+      "muted",
       "      Failed only",
     ],
     [
@@ -68,12 +72,8 @@ exports[`config-menu golden (D11) > renders identically with current values popu
       "    Real-time metrics, SLA, errors, and cost trends",
     ],
     [
-      "muted",
-      "                Select a failed subagent to retry",
-    ],
-    [
       "dim",
-      "  (1/20)",
+      "  (1/21)",
     ],
     [
       "accent",
@@ -88,6 +88,7 @@ exports[`config-menu golden (D11) > renders identically with current values popu
     "  Set Max Parallel Subagents      4",
     "  Set Max Recursion Depth         2 levels",
     "  Set Change Approval Mode        Never ask",
+    "  Set Execution Sandbox           Off",
     "  Set Completion Notify Mode      Failed only",
     "  Set Recovery Posture            Off",
     "  Set Max History Entries         250 entries",
@@ -97,8 +98,7 @@ exports[`config-menu golden (D11) > renders identically with current values popu
     "  View Run History                Browse past subagent runs",
     "  View Live Monitor               Watch running subagents in real-time",
     "  View Observability Dashboard    Real-time metrics, SLA, errors, and cost trends",
-    "  Retry Failed Run                Select a failed subagent to retry",
-    "  (1/20)",
+    "  (1/21)",
     " ↑↓ navigate • enter select • esc cancel                                                            ",
     "────────────────────────────────────────────────────────────────────────────────────────────────────",
   ],

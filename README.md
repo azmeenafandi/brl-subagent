@@ -49,6 +49,7 @@ pi remove npm:brl-subagent    # uninstall
 | `/brl-subagent concurrency` | Set max parallel limit |
 | `/brl-subagent depth` | Set max recursion depth |
 | `/brl-subagent approval` | Set change approval mode |
+| `/brl-subagent sandbox` | Set default execution sandbox (`none` / `os`) |
 | `/brl-subagent completionnotify` | Set completion-push wake (all/failed/off) |
 | `/brl-subagent recovery` | Set recovery posture for interrupted runs (offer/off) |
 | `/brl-subagent costlimit` | Set session cost limit |

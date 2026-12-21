@@ -16,6 +16,7 @@ import {
 	CUSTOM_ENTRY_TYPES,
 	MAX_RUN_HISTORY_ENTRIES,
 	DEFAULT_OUTPUT_CAP_BYTES,
+	type SandboxMode,
 	type SubagentRun,
 	type SubagentResult,
 	type WorktreePolicy,
@@ -197,6 +198,9 @@ export function resolveRetryParams(
 		background?: boolean;
 		gitMode?: string;
 		worktreePolicy?: WorktreePolicy;
+		sandbox?: SandboxMode;
+		sandboxNetwork?: boolean;
+		sandboxReadOnlyPaths?: string[];
 		approvalMode?: string;
 		force?: boolean;
 	},
@@ -222,6 +226,9 @@ export function resolveRetryParams(
 		background: params.background ?? orig?.background,
 		gitMode: params.gitMode ?? orig?.gitMode,
 		worktreePolicy: params.worktreePolicy ?? orig?.worktreePolicy,
+		sandbox: params.sandbox ?? orig?.sandbox ?? run.sandbox,
+		sandboxNetwork: params.sandboxNetwork ?? orig?.sandboxNetwork,
+		sandboxReadOnlyPaths: params.sandboxReadOnlyPaths ?? orig?.sandboxReadOnlyPaths,
 		approvalMode: params.approvalMode ?? orig?.approvalMode,
 		force: params.force ?? orig?.force,
 	};
