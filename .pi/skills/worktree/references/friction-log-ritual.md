@@ -43,6 +43,14 @@ every row's prose — the class is the same whether it arrived via review, the
 prose guard, or a delegation failure, and past cycles' rows become countable
 after the fact.
 
+**Archives.** Entries older than a cutoff move verbatim to
+`.development/FRICTION_LOG_ARCHIVE-<date>.md`, with their closed windows and
+dispositions in the paired `.development/FRICTION_DISPOSITIONS_ARCHIVE-<date>.md`.
+The live log and ledger restart row numbering at 1 from the first retained entry;
+the archive pair keeps its own numbering and still validates through
+`--ledger`/`--log`. The first archive is `2026-12-01` (rows 1–245; the live log
+starts at 2026-12-05). Never split an archive mid-window: cut on a window boundary.
+
 ## Dispositions
 
 The log is a tripwire, not a record of outcomes. Rule 11's outcome lives in
