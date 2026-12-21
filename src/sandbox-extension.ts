@@ -133,7 +133,7 @@ export async function createContainedGrepToolDefinition(
 			const chunks: Buffer[] = [];
 			const stderrChunks: Buffer[] = [];
 			const runCwd = isDir ? verifiedTarget : dirname(verifiedTarget);
-			const { exitCode } = await backend.execBinary(rgBin, rgArgs, runCwd, {
+			const { exitCode: rgStatus } = await backend.execBinary(rgBin, rgArgs, runCwd, {
 				onData: (buf) => chunks.push(buf),
 				onStderr: (buf) => stderrChunks.push(buf),
 				signal,
@@ -142,12 +142,12 @@ export async function createContainedGrepToolDefinition(
 				throw new Error("Operation aborted");
 			}
 			// ripgrep exits 0 on matches, 1 on no matches, and >=2 (or null) on error.
-			if (exitCode !== 0 && exitCode !== 1) {
+			if (rgStatus !== 0 && rgStatus !== 1) {
 				const errText = Buffer.concat(stderrChunks).toString("utf8").trim();
 				throw new Error(
 					errText
-						? `ripgrep failed (exit ${exitCode ?? "null"}): ${errText}`
-						: `ripgrep failed with exit code ${exitCode ?? "null"}`,
+						? `ripgrep failed (exit ${rgStatus ?? "null"}): ${errText}`
+						: `ripgrep failed with exit code ${rgStatus ?? "null"}`,
 				);
 			}
 
