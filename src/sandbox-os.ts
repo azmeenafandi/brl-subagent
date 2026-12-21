@@ -23,14 +23,17 @@ import type { BashOperations, BashSpawnContext, BashSpawnHook, FindOperations } 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { accessSync, constants as fsConstants, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { constants as osConstants, homedir } from "node:os";
-import { delimiter, join, relative, sep } from "node:path";
+import { delimiter, join } from "node:path";
 import {
+	assertFdGlobSucceeded,
 	assertReadablePath,
+	buildFdGlobArgs,
 	createContainedFindFallback,
 	createSandboxEditOperations,
 	createSandboxLsOperations,
 	createSandboxReadOperations,
 	createSandboxWriteOperations,
+	parseFdGlobOutput,
 } from "./sandbox-fs";
 import {
 	SANDBOX_POLICY_ENV_KEY,
@@ -593,32 +596,19 @@ export function createOsSandboxBackend(
 				if (!fdBin) {
 					return fallback.glob(pattern, verifiedRoot, opts);
 				}
-				const fdArgs = ["--glob", "--color=never", "--hidden", "--exclude", ".git", "--max-results", String(opts.limit)];
-				if (pattern.includes("/")) {
-					fdArgs.push("--full-path");
-				}
-				for (const ig of opts.ignore) {
-					const cleaned = ig.replace(/^\*\*\/|\/\*\*$/g, "");
-					if (cleaned) fdArgs.push("--exclude", cleaned);
-				}
-				fdArgs.push("--", pattern, verifiedRoot);
+				const fdArgs = buildFdGlobArgs(pattern, verifiedRoot, opts);
 				const chunks: Buffer[] = [];
+				const stderrChunks: Buffer[] = [];
 				const { exitCode: fdStatus } = await execBinary(fdBin, fdArgs, verifiedRoot, {
 					onData: (buf) => chunks.push(buf),
-					onStderr: () => {},
+					onStderr: (buf) => stderrChunks.push(buf),
 				});
-				if (fdStatus !== 0 && chunks.length === 0) {
-					return [];
-				}
-				return Buffer.concat(chunks)
-					.toString("utf8")
-					.split(/\r?\n/)
-					.map((line) => line.trim())
-					.filter(Boolean)
-					.map((entry) => {
-						const rel = relative(verifiedRoot, entry);
-						return rel && !rel.startsWith("..") ? rel.split(sep).join("/") : entry;
-					});
+				assertFdGlobSucceeded(
+					fdStatus,
+					Buffer.concat(stderrChunks).toString("utf8"),
+					"the OS sandbox",
+				);
+				return parseFdGlobOutput(Buffer.concat(chunks).toString("utf8"), verifiedRoot);
 			},
 		};
 	};

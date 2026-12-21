@@ -60,6 +60,7 @@ import {
 	type RecoveryAgentLookup,
 } from "./recovery-surface";
 import { clearInflightRun, listInflightRuns, markInterrupted } from "./run-registry";
+import { sweepStaleDockerSandboxContainers } from "./sandbox-docker";
 import { resolveTerminalRunEntry } from "./state";
 import { pruneHistoryIfNeeded } from "./unit-run";
 import { unlinkWorktreeShares } from "./worktree-provision";
@@ -164,6 +165,18 @@ export function createBootRecovery(rt: RuntimeContext): BootRecovery {
 			} catch (err) {
 				log.warn("Boot recovery temp sweep failed", { error: (err as Error).message });
 			}
+		}
+		// #684 M3 review nit: a SIGKILLed conductor leaves its detached `docker run`
+		// container alive until the command exits naturally. Sweep `brl-sbx-*`
+		// containers whose recorded owner is provably dead; best-effort and
+		// fail-safe (missing Docker binary/daemon or a failed rm never breaks boot).
+		try {
+			const sweptContainers = sweepStaleDockerSandboxContainers();
+			if (sweptContainers.removed.length > 0 || sweptContainers.failed.length > 0) {
+				log.warn("Boot recovery swept stale Docker sandbox containers", { ...sweptContainers });
+			}
+		} catch (err) {
+			log.warn("Boot recovery Docker sandbox container sweep failed", { error: (err as Error).message });
 		}
 		try {
 			// `recoverProduction` owns the /proc platform guard (nothing is marked or

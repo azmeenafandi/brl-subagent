@@ -21,22 +21,28 @@
  * `sandbox-os.ts` (recorded in ADR 0033 and `src/__tests__/architecture-rules.test.ts`).
  */
 
+import type { ProcessOwner } from "./types";
 import type { BashOperations, BashSpawnHook, FindOperations } from "@earendil-works/pi-coding-agent";
 import { spawnSync } from "node:child_process";
 import { lstatSync } from "node:fs";
-import { relative, sep } from "node:path";
+import { currentProcessOwner, defaultRecoveryDeps } from "./proc";
 import { readSandboxDockerImage } from "./project-flags";
+import { classifyOwner } from "./recovery-engine";
 import {
+	assertFdGlobSucceeded,
 	assertReadablePath,
+	buildFdGlobArgs,
 	createContainedFindFallback,
 	createSandboxEditOperations,
 	createSandboxLsOperations,
 	createSandboxReadOperations,
 	createSandboxWriteOperations,
+	parseFdGlobOutput,
 } from "./sandbox-fs";
 import { buildSandboxedEnv, resolveExecutableOnPath, spawnSandboxedProcess, type BwrapPathInspector } from "./sandbox-os";
 import {
 	SANDBOX_POLICY_ENV_KEY,
+	validateDockerImage,
 	type SandboxBackend,
 	type SandboxExecOptions,
 	type SandboxExecResult,
@@ -78,6 +84,8 @@ export interface CreateDockerSandboxBackendOptions {
 	binaryPath?: string;
 	probeDeps?: DockerSandboxProbeDeps;
 	inspector?: BwrapPathInspector;
+	/** Conductor owner identity recorded on each container (defaults to the current process). */
+	owner?: ProcessOwner;
 	/** Test seam: replace the real `docker` CLI child process. */
 	exec?: DockerExecutor;
 	/** Test seam: replace the `docker rm -f` cleanup call on abort/timeout. */
@@ -105,15 +113,17 @@ export function resolveSandboxDockerImage(
 ): { ok: true; image: string; source: "env" | "config" } | { ok: false; error: string } {
 	const envImage = env[SANDBOX_DOCKER_IMAGE_ENV_KEY]?.trim();
 	if (envImage) {
-		if (/[\s\0]/.test(envImage)) {
-			return { ok: false, error: `Invalid Docker image in ${SANDBOX_DOCKER_IMAGE_ENV_KEY}: image must not contain whitespace or NUL.` };
+		const defect = validateDockerImage(envImage);
+		if (defect) {
+			return { ok: false, error: `Invalid Docker image in ${SANDBOX_DOCKER_IMAGE_ENV_KEY}: ${defect}.` };
 		}
 		return { ok: true, image: envImage, source: "env" };
 	}
 	const configImage = readSandboxDockerImage(projectRoot)?.trim();
 	if (configImage) {
-		if (/[\s\0]/.test(configImage)) {
-			return { ok: false, error: "Invalid brl-subagent.sandboxDockerImage in package.json: image must not contain whitespace or NUL." };
+		const defect = validateDockerImage(configImage);
+		if (defect) {
+			return { ok: false, error: `Invalid brl-subagent.sandboxDockerImage in package.json: ${defect}.` };
 		}
 		return { ok: true, image: configImage, source: "config" };
 	}
@@ -127,15 +137,8 @@ export function resolveSandboxDockerImage(
 }
 
 // ---------------------------------------------------------------------------
-// Cached live Docker preflight
+// Live Docker preflight (deliberately uncached)
 // ---------------------------------------------------------------------------
-
-const dockerProbeCache = new Map<string, SandboxPreflightResult>();
-
-/** TEST-ONLY: clear cached live Docker preflight results. */
-export function __resetDockerSandboxProbeCacheForTest(): void {
-	dockerProbeCache.clear();
-}
 
 function probeFailureDetail(proc: ReturnType<typeof spawnSync>): string {
 	if (proc.error) return proc.error.message;
@@ -147,19 +150,21 @@ function probeFailureDetail(proc: ReturnType<typeof spawnSync>): string {
 
 /**
  * Fail-closed Docker preflight: explicit image config + local Docker binary +
- * reachable daemon + locally present image (never pulls). Cached per process
- * for default production calls.
+ * reachable daemon + locally present image (never pulls).
+ *
+ * Deliberately uncached: an external `docker pull` (or image removal / daemon
+ * start) is not observable from this process, so a process-lifetime cache would
+ * pin a stale `image-missing` or success result until restart. Every call
+ * re-probes; the cost is two quick CLI calls per backend construction.
  */
 export function probeDockerSandbox(deps?: DockerSandboxProbeDeps): SandboxPreflightResult {
-	// Cache real probes; tests that inject spawnSync/findBinary must never share
-	// process-wide results.
-	const useCache = deps === undefined || (deps.spawnSync === undefined && deps.findBinary === undefined);
 	const env = deps?.env ?? process.env;
 	const explicitImage = deps?.image?.trim();
 	let image: string;
 	if (explicitImage) {
-		if (/[\s\0]/.test(explicitImage)) {
-			return { ok: false, code: "image-config-missing", error: "Invalid Docker sandbox image: must not contain whitespace or NUL." };
+		const defect = validateDockerImage(explicitImage);
+		if (defect) {
+			return { ok: false, code: "image-config-missing", error: `Invalid Docker sandbox image: ${defect}.` };
 		}
 		image = explicitImage;
 	} else {
@@ -180,12 +185,6 @@ export function probeDockerSandbox(deps?: DockerSandboxProbeDeps): SandboxPrefli
 				`Docker sandbox binary "docker" not found on PATH. ` +
 				`Install Docker or disable sandbox.`,
 		};
-	}
-
-	const cacheKey = `docker:${dockerPath}:${image}`;
-	if (useCache) {
-		const cached = dockerProbeCache.get(cacheKey);
-		if (cached) return cached;
 	}
 
 	const runSync = deps?.spawnSync ?? spawnSync;
@@ -209,21 +208,17 @@ export function probeDockerSandbox(deps?: DockerSandboxProbeDeps): SandboxPrefli
 		stdio: ["ignore", "pipe", "pipe"],
 		env: { ...env },
 	});
-	let result: SandboxPreflightResult;
 	if (imageCheck.error || imageCheck.status !== 0) {
-		result = {
+		return {
 			ok: false,
 			code: "image-missing",
 			error:
 				`Docker image "${image}" is not present locally (no implicit pull): ` +
 				`${probeFailureDetail(imageCheck)}. Pull it explicitly or configure another image.`,
 		};
-	} else {
-		result = { ok: true, tier: "docker", binaryPath: dockerPath, image, detail: `docker:${image}` };
 	}
 
-	if (useCache) dockerProbeCache.set(cacheKey, result);
-	return result;
+	return { ok: true, tier: "docker", binaryPath: dockerPath, image, detail: `docker:${image}` };
 }
 
 // ---------------------------------------------------------------------------
@@ -261,16 +256,28 @@ export function buildDockerRunArgs(
 		image?: string;
 		containerName?: string;
 		inspector?: BwrapPathInspector;
+		/** Conductor identity recorded on the container for boot-time orphan sweeps. */
+		owner?: ProcessOwner;
 	} = {},
 ): string[] {
 	const image = options.image ?? policy.dockerImage;
 	if (!image) {
 		throw new Error("Docker sandbox backend requires an explicit image.");
 	}
+	const imageDefect = validateDockerImage(image);
+	if (imageDefect) {
+		throw new Error(`Invalid Docker sandbox image "${image}": ${imageDefect}.`);
+	}
 	const inspector = options.inspector ?? { statKind: defaultStatKind };
 	const args: string[] = ["run", "--rm", "--pull=never"];
 	if (options.containerName) {
 		args.push("--name", options.containerName);
+	}
+	if (options.owner) {
+		args.push(
+			"--label",
+			`${DOCKER_SANDBOX_OWNER_LABEL}=${options.owner.pid}:${options.owner.start}`,
+		);
 	}
 	if (typeof process.getuid === "function" && typeof process.getgid === "function") {
 		args.push("--user", `${process.getuid()}:${process.getgid()}`);
@@ -337,6 +344,102 @@ function dockerCliEnv(): NodeJS.ProcessEnv {
 }
 
 // ---------------------------------------------------------------------------
+// Boot-time orphan container sweep
+// ---------------------------------------------------------------------------
+
+/** Container name prefix owned by this backend. */
+export const DOCKER_SANDBOX_CONTAINER_PREFIX = "brl-sbx-";
+
+/** Docker label carrying the conductor owner identity (`pid:startToken`). */
+export const DOCKER_SANDBOX_OWNER_LABEL = "brl-sbx.owner";
+
+/** Injectable seams for the boot-time container sweep (tests). */
+export interface DockerSandboxSweepDeps {
+	env?: NodeJS.ProcessEnv;
+	findBinary?: (name: string, extraPaths?: readonly string[]) => string | undefined;
+	spawnSync?: typeof spawnSync;
+	/** Owner liveness classifier; defaults to the recovery engine's /proc identity rule. */
+	classifyOwner?: (owner: ProcessOwner) => "alive" | "dead" | "unknown";
+}
+
+export interface DockerSandboxSweepResult {
+	scanned: number;
+	removed: string[];
+	failed: string[];
+}
+
+function parseOwnerLabel(raw: string | undefined): ProcessOwner | undefined {
+	if (!raw) return undefined;
+	const sep = raw.indexOf(":");
+	if (sep <= 0) return undefined;
+	const pidText = raw.slice(0, sep);
+	if (!/^\d+$/.test(pidText)) return undefined;
+	const pid = Number(pidText);
+	if (!Number.isInteger(pid) || pid <= 0) return undefined;
+	return { pid, start: raw.slice(sep + 1) };
+}
+
+/**
+ * Best-effort boot sweep for `brl-sbx-*` containers left behind when a
+ * conductor was SIGKILLed mid-exec (the detached `docker run` child cannot
+ * die with its parent). Lists containers carrying our owner label and removes
+ * only those whose recorded owner is PROVABLY dead; a live or unverifiable
+ * owner (including another concurrent conductor) is left untouched. Never
+ * throws — a missing Docker binary/daemon or a failed `rm` is reported in the
+ * result and ignored by the boot caller.
+ */
+export function sweepStaleDockerSandboxContainers(
+	deps: DockerSandboxSweepDeps = {},
+): DockerSandboxSweepResult {
+	const empty: DockerSandboxSweepResult = { scanned: 0, removed: [], failed: [] };
+	const env = deps.env ?? process.env;
+	const findBin = deps.findBinary ?? ((name, extra) => resolveExecutableOnPath(name, extra, env.PATH ?? ""));
+	const dockerPath = findBin("docker", ["/usr/bin/docker", "/usr/local/bin/docker", "/opt/homebrew/bin/docker"]);
+	if (!dockerPath) return empty;
+	const runSync = deps.spawnSync ?? spawnSync;
+	let classify = deps.classifyOwner;
+	if (!classify) {
+		const procDeps = defaultRecoveryDeps();
+		classify = (owner) => classifyOwner(owner, procDeps);
+	}
+
+	const listing = runSync(
+		dockerPath,
+		[
+			"ps",
+			"-a",
+			"--filter",
+			`label=${DOCKER_SANDBOX_OWNER_LABEL}`,
+			"--format",
+			`{{.Names}}|{{.Label "${DOCKER_SANDBOX_OWNER_LABEL}"}}`,
+		],
+		{ encoding: "utf8", timeout: DOCKER_PROBE_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"], env: { ...env } },
+	);
+	if (listing.error || listing.status !== 0) return empty;
+
+	const result: DockerSandboxSweepResult = { scanned: 0, removed: [], failed: [] };
+	const stdout = typeof listing.stdout === "string" ? listing.stdout : "";
+	for (const line of stdout.split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		const [name, ownerRaw] = line.split("|");
+		if (!name || !name.startsWith(DOCKER_SANDBOX_CONTAINER_PREFIX)) continue;
+		result.scanned++;
+		const owner = parseOwnerLabel(ownerRaw);
+		if (!owner) continue;
+		if (classify(owner) !== "dead") continue;
+		const rm = runSync(dockerPath, ["rm", "-f", name], {
+			encoding: "utf8",
+			timeout: DOCKER_PROBE_TIMEOUT_MS,
+			stdio: ["ignore", "pipe", "pipe"],
+			env: { ...env },
+		});
+		if (rm.error || rm.status !== 0) result.failed.push(name);
+		else result.removed.push(name);
+	}
+	return result;
+}
+
+// ---------------------------------------------------------------------------
 // Tier 2 Docker SandboxBackend factory
 // ---------------------------------------------------------------------------
 
@@ -344,7 +447,7 @@ let dockerContainerSeq = 0;
 
 function safeContainerName(runId: string): string {
 	const cleaned = runId.replace(/[^a-zA-Z0-9_.-]/g, "").slice(0, 32) || "run";
-	return `brl-sbx-${cleaned}-${process.pid}-${++dockerContainerSeq}`;
+	return `${DOCKER_SANDBOX_CONTAINER_PREFIX}${cleaned}-${process.pid}-${++dockerContainerSeq}`;
 }
 
 /**
@@ -376,6 +479,7 @@ export function createDockerSandboxBackend(
 	}
 
 	const inspector = options.inspector ?? { statKind: defaultStatKind };
+	const owner = options.owner ?? currentProcessOwner();
 	const runDocker: DockerExecutor =
 		options.exec ??
 		(async ({ args, cwd, execOpts, containerName }) => {
@@ -420,6 +524,7 @@ export function createDockerSandboxBackend(
 			image: policy.dockerImage,
 			containerName,
 			inspector,
+			owner,
 		});
 		return runDocker({ args: dockerArgs, cwd: verifiedCwd, execOpts, containerName });
 	};
@@ -448,32 +553,19 @@ export function createDockerSandboxBackend(
 			exists: fallback.exists,
 			async glob(pattern, cwd, opts) {
 				const verifiedRoot = assertReadablePath(cwd, policy);
-				const fdArgs = ["--glob", "--color=never", "--hidden", "--exclude", ".git", "--max-results", String(opts.limit)];
-				if (pattern.includes("/")) {
-					fdArgs.push("--full-path");
-				}
-				for (const ig of opts.ignore) {
-					const cleaned = ig.replace(/^\*\*\/|\/\*\*$/g, "");
-					if (cleaned) fdArgs.push("--exclude", cleaned);
-				}
-				fdArgs.push("--", pattern, verifiedRoot);
+				const fdArgs = buildFdGlobArgs(pattern, verifiedRoot, opts);
 				const chunks: Buffer[] = [];
+				const stderrChunks: Buffer[] = [];
 				const { exitCode: fdStatus } = await execBinary("fd", fdArgs, verifiedRoot, {
 					onData: (buf) => chunks.push(buf),
-					onStderr: () => {},
+					onStderr: (buf) => stderrChunks.push(buf),
 				});
-				if (fdStatus !== 0 && chunks.length === 0) {
-					return [];
-				}
-				return Buffer.concat(chunks)
-					.toString("utf8")
-					.split(/\r?\n/)
-					.map((line) => line.trim())
-					.filter(Boolean)
-					.map((entry) => {
-						const rel = relative(verifiedRoot, entry);
-						return rel && !rel.startsWith("..") ? rel.split(sep).join("/") : entry;
-					});
+				assertFdGlobSucceeded(
+					fdStatus,
+					Buffer.concat(stderrChunks).toString("utf8"),
+					"the Docker sandbox image",
+				);
+				return parseFdGlobOutput(Buffer.concat(chunks).toString("utf8"), verifiedRoot);
 			},
 		};
 	};

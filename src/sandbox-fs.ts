@@ -329,6 +329,63 @@ export function createSandboxLsOperations(policy: SandboxPolicy): LsOperations {
 }
 
 // ---------------------------------------------------------------------------
+// Shared `fd` glob argv/output/error contract (Tier 1 OS + Tier 2 Docker)
+// ---------------------------------------------------------------------------
+
+/**
+ * Build the deterministic `fd` argv for a sandbox-contained glob. Shared by
+ * both sandbox backends so flag placement (`--` before the pattern/root) and
+ * ignore normalization cannot drift.
+ */
+export function buildFdGlobArgs(
+	pattern: string,
+	root: string,
+	options: { ignore: readonly string[]; limit: number },
+): string[] {
+	const fdArgs = ["--glob", "--color=never", "--hidden", "--exclude", ".git", "--max-results", String(options.limit)];
+	if (pattern.includes("/")) {
+		fdArgs.push("--full-path");
+	}
+	for (const ig of options.ignore) {
+		const cleaned = ig.replace(/^\*\*\/|\/\*\*$/g, "");
+		if (cleaned) fdArgs.push("--exclude", cleaned);
+	}
+	fdArgs.push("--", pattern, root);
+	return fdArgs;
+}
+
+/** Parse `fd`'s newline-delimited output into sandbox-relative POSIX paths. */
+export function parseFdGlobOutput(stdout: string, root: string): string[] {
+	return stdout
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean)
+		.map((entry) => {
+			const rel = relative(root, entry);
+			return rel && !rel.startsWith("..") ? rel.split(sep).join("/") : entry;
+		});
+}
+
+/** Exit codes `fd` uses for a completed search: 0 (matches) and 1 (no matches). */
+const FD_COMPLETED_STATUSES = new Set<number | null>([0, 1]);
+
+/**
+ * Throw a named error when `fd` did not complete its search. A missing `fd`
+ * (exit 127 / "not found" stderr) names the scope so a Docker image lacking the
+ * binary surfaces a clear failure instead of an empty result.
+ */
+export function assertFdGlobSucceeded(status: number | null, stderr: string, scope: string): void {
+	if (FD_COMPLETED_STATUSES.has(status)) return;
+	const detail = stderr.trim();
+	const missing = status === 127 || /(?:not found|no such file|executable file not found)/i.test(detail);
+	throw new Error(
+		`fd (find) failed in ${scope} (exit ${status ?? "null"})` +
+			(detail ? `: ${detail}` : "") +
+			(missing ? ` — 'fd' is not available in ${scope}; install it or use a sandbox that provides it.` : ""),
+	);
+}
+
+// ---------------------------------------------------------------------------
 // Contained pure-Node FindOperations fallback (used when `fd` is unavailable)
 // ---------------------------------------------------------------------------
 

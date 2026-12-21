@@ -5,6 +5,7 @@
  */
 import * as fs from "node:fs";
 import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Theme } from "@earendil-works/pi-coding-agent";
@@ -33,7 +34,21 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
 		options: Record<string, unknown>;
 		reload = h.reload;
 		constructor(options: Record<string, unknown>) { this.options = options; }
-		getExtensions = () => ({ extensions: [], errors: [] });
+		getExtensions = () => {
+			const factories =
+				(this.options.extensionFactories as Array<{ name?: string }> | undefined) ?? [];
+			return {
+				extensions: factories.map((factory) => {
+					const name = factory?.name ?? "inline";
+					return {
+						path: `<inline:${name}>`,
+						handlers: new Map([["tool_call", [() => {}]]]),
+						tools: new Map(["read", "write", "edit", "ls", "find", "grep", "bash"].map((tool) => [tool, {}])),
+					};
+				}),
+				errors: [],
+			};
+		};
 	}
 	return {
 		getAgentDir: () => "/tmp/brl-test-agentdir",
@@ -77,7 +92,7 @@ import { SessionState } from "../state";
 import { createLogger } from "../logging";
 import { listWorktrees } from "../git";
 import { __testResetWorktreeMergeLocks, defaultWorktreeCleanupDeps, prepareWorktreeRun } from "../worktree-lifecycle";
-import { cleanupRecordedWorktree } from "../worktree-state";
+import { cleanupRecordedWorktree, readWorktreeState } from "../worktree-state";
 import { CUSTOM_ENTRY_TYPES, EMPTY_USAGE, type ParallelDetails, type SubagentResult } from "../types";
 
 type ToolFn = (
@@ -146,6 +161,7 @@ function makeHarness(cwd: string) {
 			delegate("call", params, undefined, undefined, customCtx),
 		ctx,
 		messages,
+		entries,
 		start: () => onStart?.({}, ctx),
 		shutdown: () => onShutdown?.(),
 	};
@@ -374,6 +390,167 @@ describe("dryRun worktree lifecycle: structured diff and unconditional discard",
 			expect(gitRun(repo, ["branch", "--list", "brl-subagent-*"])).toBe("");
 			expect(listWorktrees(repo)).toHaveLength(1);
 		} finally {
+			await harness.shutdown();
+		}
+	});
+
+	it("dryRun transport auto-retry prepares a fresh worktree on attempt 2 because attempt 1 discarded record+branch", async () => {
+		const repo = await makeRepo("brl-dry-retry-");
+		const harness = makeHarness(repo);
+		await harness.start();
+		const seenCwds: string[] = [];
+		let attempt = 0;
+		h.createAgentSession.mockImplementation(async (opts: { cwd: string }) => {
+			attempt += 1;
+			const current = attempt;
+			seenCwds.push(opts.cwd);
+			if (current === 1) {
+				return {
+					session: {
+						sessionId: "sess-dry-retry-1",
+						messages: [],
+						setSessionName: vi.fn(),
+						abort: vi.fn().mockResolvedValue(undefined),
+						getSessionStats: () => ({ tokens: { input: 3, output: 0 } }),
+						prompt: async () => {
+							fs.writeFileSync(path.join(opts.cwd, "attempt1.txt"), "attempt 1\n");
+							throw new Error("Connection error.");
+						},
+					},
+				};
+			}
+			return {
+				session: {
+					sessionId: "sess-dry-retry-2",
+					messages: [{ role: "assistant", content: [{ type: "text", text: "retry done" }] }],
+					setSessionName: vi.fn(),
+					abort: vi.fn().mockResolvedValue(undefined),
+					getSessionStats: () => ({ tokens: { input: 4, output: 2 } }),
+					prompt: async () => {
+						// Attempt 1's worktree, branch, and durable record must already be gone.
+						expect(opts.cwd).not.toBe(seenCwds[0]);
+						expect(fs.existsSync(seenCwds[0])).toBe(false);
+						expect(fs.existsSync(path.join(opts.cwd, "attempt1.txt"))).toBe(false);
+						expect(readWorktreeState(firstId).state).toBe("absent");
+						expect(gitRun(repo, ["branch", "--list", firstBranch])).toBe("");
+						fs.writeFileSync(path.join(opts.cwd, "attempt2.txt"), "attempt 2\n");
+					},
+				},
+			};
+		});
+		let firstId = "";
+		let firstBranch = "";
+		try {
+			const res = await harness.run({ task: "preview retry", dryRun: true, background: true });
+			expect(res.isError).toBeFalsy();
+			firstId = /Background agent started: ([a-f0-9-]+)/.exec(res.content[0].text)?.[1] ?? "";
+			expect(firstId).not.toBe("");
+			firstBranch = getAgent(firstId)?.workBranch ?? "";
+			expect(firstBranch).not.toBe("");
+
+			const runRecords = (): SubagentRun[] =>
+				harness.entries
+					.filter((entry) => entry.customType === CUSTOM_ENTRY_TYPES.run)
+					.map((entry) => entry.data as SubagentRun);
+			await waitFor(() =>
+				runRecords().some((run) => run.id !== firstId && run.status === "done"),
+			);
+			await waitFor(() => harness.messages.some((m) => m.customType === "subagent-completion"));
+
+			expect(seenCwds).toHaveLength(2);
+			expect(seenCwds[1]).not.toBe(seenCwds[0]);
+			const retry = runRecords().find((run) => run.id !== firstId && run.status === "done")!;
+			expect(retry.dryRun).toBe(true);
+			expect(retry.attempt).toBe(2);
+			expect(retry.resumeOf).toBe(firstId);
+			expect(retry.retryCause).toBe("transport");
+			const retryAgent = getAgent(retry.id)!;
+			expect(retryAgent.dryRun).toBe(true);
+			expect(retryAgent.result?.dryRun).toBe(true);
+			expect(retryAgent.result?.worktreeOutcome).toBe("discarded");
+			expect(retryAgent.result?.diffFiles).toEqual([
+				expect.objectContaining({ path: "attempt2.txt", additions: 1, deletions: 0 }),
+			]);
+			expect(readWorktreeState(firstId).state).toBe("absent");
+			expect(readWorktreeState(retry.id).state).toBe("absent");
+			expect(gitRun(repo, ["status", "--porcelain"])).toBe("");
+			expect(gitRun(repo, ["branch", "--list", "brl-subagent-*"])).toBe("");
+			expect(listWorktrees(repo)).toHaveLength(1);
+		} finally {
+			await harness.shutdown();
+		}
+	});
+
+	it("composes dryRun with sandbox docker: docker preflight, backend wiring, structured diff, unconditional discard", async () => {
+		const repo = await makeRepo("brl-dry-docker-");
+		fs.writeFileSync(
+			path.join(repo, "package.json"),
+			JSON.stringify({ "brl-subagent": { sandboxDockerImage: "fake:dry-run" } }),
+		);
+		gitRun(repo, ["add", "package.json"]);
+		gitRun(repo, ["commit", "-q", "-m", "configure docker image"]);
+		const binDir = fs.mkdtempSync(path.join(tmpdir(), "brl-dry-docker-bin-"));
+		extraDirs.push(binDir);
+		const logFile = path.join(binDir, "docker-calls.log");
+		fs.writeFileSync(
+			path.join(binDir, "docker"),
+			`#!/bin/sh
+printf '%s\n' "$*" >> "${logFile}"
+if [ "$1" = "info" ]; then echo "27.0.0"; exit 0; fi
+if [ "$1" = "image" ]; then echo "sha256:fake"; exit 0; fi
+exit 0
+`,
+			{ mode: 0o755 },
+		);
+		const prevPath = process.env.PATH;
+		process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+		const harness = makeHarness(repo);
+		try {
+			await harness.start();
+			h.createAgentSession.mockImplementation(async (opts: { cwd: string }) => ({
+				session: {
+					sessionId: "sess-dry-docker",
+					messages: [{ role: "assistant", content: [{ type: "text", text: "docker preview" }] }],
+					setSessionName: vi.fn(),
+					abort: vi.fn().mockResolvedValue(undefined),
+					getSessionStats: () => ({ tokens: { input: 5, output: 2 } }),
+					prompt: async () => {
+						fs.writeFileSync(path.join(opts.cwd, "docker-added.txt"), "sandboxed preview\n");
+					},
+				},
+			}));
+			const res = await harness.run({
+				task: "preview in docker",
+				dryRun: true,
+				background: true,
+				sandbox: "docker",
+			});
+			expect(res.isError).toBeFalsy();
+			const id = /Background agent started: ([a-f0-9-]+)/.exec(res.content[0].text)?.[1];
+			expect(id).toBeTruthy();
+			await waitFor(() => getAgent(id!)?.status === "completed");
+			const agent = getAgent(id!)!;
+			expect(agent.dryRun).toBe(true);
+			expect(agent.sandbox).toBe("docker");
+			expect(agent.result?.dryRun).toBe(true);
+			expect(agent.result?.worktreeOutcome).toBe("discarded");
+			expect(agent.result?.diffFiles).toEqual([
+				expect.objectContaining({ path: "docker-added.txt", additions: 1, deletions: 0 }),
+			]);
+			// The background loader received the sandbox extension factory, and Docker
+			// preflight actually ran against the configured image.
+			const sessionOpts = h.createAgentSession.mock.calls[0][0] as {
+				resourceLoader?: { options?: { extensionFactories?: Array<{ name?: string }> } };
+			};
+			expect(sessionOpts.resourceLoader?.options?.extensionFactories?.[0]?.name).toBe("brl-subagent-sandbox");
+			const dockerCalls = fs.readFileSync(logFile, "utf8");
+			expect(dockerCalls).toContain("info --format");
+			expect(dockerCalls).toContain("image inspect fake:dry-run");
+			expect(gitRun(repo, ["status", "--porcelain"])).toBe("");
+			expect(gitRun(repo, ["branch", "--list", "brl-subagent-*"])).toBe("");
+			expect(listWorktrees(repo)).toHaveLength(1);
+		} finally {
+			process.env.PATH = prevPath;
 			await harness.shutdown();
 		}
 	});

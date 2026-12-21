@@ -7,12 +7,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	DOCKER_SANDBOX_OWNER_LABEL,
 	SANDBOX_DOCKER_IMAGE_ENV_KEY,
-	__resetDockerSandboxProbeCacheForTest,
 	buildDockerRunArgs,
 	createDockerSandboxBackend,
 	probeDockerSandbox,
 	resolveSandboxDockerImage,
+	sweepStaleDockerSandboxContainers,
 } from "../sandbox-docker";
 import {
 	buildSandboxedEnv,
@@ -71,9 +72,6 @@ function dockerPolicy(name: string, overrides: Partial<SandboxPolicy> = {}): San
 	return { ...res.policy, ...overrides };
 }
 
-beforeEach(() => {
-	__resetDockerSandboxProbeCacheForTest();
-});
 afterEach(() => {
 	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
@@ -192,6 +190,82 @@ describe("docker image configuration and fail-closed preflight", () => {
 		if (readBack.ok) expect(readBack.policy).toEqual(ok.policy);
 		__setScratchRoot(undefined);
 	});
+
+	it("rejects images starting with '-' in config, env, explicit probe, policy, manifest validation, and argv", () => {
+		const project = join(tmpBase, "dash-image-project");
+		mkdirSync(project, { recursive: true });
+		const badEnv = resolveSandboxDockerImage(project, { [SANDBOX_DOCKER_IMAGE_ENV_KEY]: "--privileged" });
+		expect(badEnv.ok).toBe(false);
+		if (!badEnv.ok) expect(badEnv.error).toMatch(/start with '-'/);
+		writeFileSync(
+			join(project, "package.json"),
+			JSON.stringify({ "brl-subagent": { sandboxDockerImage: "--privileged" } }),
+		);
+		const badConfig = resolveSandboxDockerImage(project, {});
+		expect(badConfig.ok).toBe(false);
+		if (!badConfig.ok) expect(badConfig.error).toMatch(/start with '-'/);
+
+		const probed = probeDockerSandbox({
+			image: "--privileged",
+			findBinary: () => "/usr/bin/docker",
+			spawnSync: (() => ({ status: 0, stdout: "", stderr: "" })) as never,
+		});
+		expect(probed.ok).toBe(false);
+		if (!probed.ok) {
+			expect(probed.code).toBe("image-config-missing");
+			expect(probed.error).toMatch(/start with '-'/);
+		}
+
+		const fx = fixture("dash-policy");
+		const policy = resolveSandboxPolicy({
+			runId: "docker-dash",
+			tier: "docker",
+			dockerImage: "--privileged",
+			cwd: fx.work,
+			runScratchDir: fx.scratch,
+			homeDir: fx.home,
+		});
+		expect(policy.ok).toBe(false);
+		if (!policy.ok) expect(policy.error).toMatch(/start with '-'/);
+
+		const valid = dockerPolicy("dash-argv");
+		expect(() =>
+			buildDockerRunArgs({ ...valid, dockerImage: "--privileged" }, ["/bin/true"], valid.cwd, {}),
+		).toThrow(/start with '-'/);
+	});
+
+	it("does not cache a missing/success Docker image probe across a later docker pull", () => {
+		const project = join(tmpBase, "uncached-probe-project");
+		const binDir = join(tmpBase, "fake-docker-bin");
+		const marker = join(tmpBase, "image-present.marker");
+		mkdirSync(project, { recursive: true });
+		mkdirSync(binDir, { recursive: true });
+		const script = join(binDir, "docker");
+		writeFileSync(
+			script,
+			`#!/bin/sh
+if [ "$1" = "info" ]; then echo "27.0.0"; exit 0; fi
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  if [ -f "${marker}" ]; then echo "present"; exit 0; fi
+  echo "No such image: node:20" >&2; exit 1
+fi
+exit 1
+`,
+			{ mode: 0o755 },
+		);
+		const probeWithFakePath = () =>
+			probeDockerSandbox({
+				projectRoot: project,
+				env: { [SANDBOX_DOCKER_IMAGE_ENV_KEY]: "node:20", PATH: binDir },
+			});
+		expect(probeWithFakePath()).toMatchObject({ ok: false, code: "image-missing" });
+		// Simulate an external `docker pull`: the very next probe must observe the image.
+		writeFileSync(marker, "pulled");
+		expect(probeWithFakePath()).toMatchObject({ ok: true, tier: "docker", image: "node:20" });
+		// And removal is observed too — success is not pinned either.
+		rmSync(marker, { force: true });
+		expect(probeWithFakePath()).toMatchObject({ ok: false, code: "image-missing" });
+	});
 });
 
 describe("docker run argv builder: same-path mounts, isolation, credential masking, env", () => {
@@ -249,6 +323,84 @@ describe("docker run argv builder: same-path mounts, isolation, credential maski
 		expect(masked).toContain(`--volume /dev/null:${deniedFile}:ro`);
 		expect(masked).not.toContain(`--volume ${deniedFile}:`);
 	});
+
+	it("records the conductor owner label before the image for boot-time orphan sweeps", () => {
+		const policy = dockerPolicy("owner-label");
+		const args = buildDockerRunArgs(policy, ["/bin/true"], policy.cwd, {}, {
+			containerName: "brl-sbx-owner-1",
+			owner: { pid: 4242, start: "987654" },
+		});
+		const labelAt = args.indexOf("--label");
+		expect(labelAt).toBeGreaterThan(-1);
+		expect(args[labelAt + 1]).toBe(`${DOCKER_SANDBOX_OWNER_LABEL}=4242:987654`);
+		expect(labelAt).toBeLessThan(args.indexOf("node:20-bookworm-slim"));
+	});
+});
+
+describe("boot-time sweep for orphaned brl-sbx-* containers", () => {
+	it("removes only containers whose recorded owner is provably dead and skips everything else", () => {
+		const calls: Array<{ args: readonly string[] }> = [];
+		const psOutput = [
+			"brl-sbx-run-1-111-1|111:start-a",
+			"brl-sbx-run-2-222-1|222:start-b",
+			"brl-sbx-run-3-333-1|333:start-c",
+			"brl-sbx-run-4-444-1|not-an-owner",
+			"other-container|555:start-d",
+		].join("\n");
+		const result = sweepStaleDockerSandboxContainers({
+			env: { PATH: "/nonexistent" },
+			findBinary: () => "/usr/bin/docker",
+			classifyOwner: (owner) =>
+				owner.pid === 111 ? "dead" : owner.pid === 222 ? "alive" : "unknown",
+			spawnSync: ((_bin: string, args: readonly string[]) => {
+				calls.push({ args });
+				if (args[0] === "ps") return { status: 0, stdout: psOutput, stderr: "" };
+				if (args[0] === "rm") return { status: args.includes("brl-sbx-run-3-333-1") ? 1 : 0, stdout: "", stderr: "" };
+				return { status: 1, stdout: "", stderr: "" };
+			}) as never,
+		});
+		expect(result).toEqual({ scanned: 4, removed: ["brl-sbx-run-1-111-1"], failed: [] });
+		expect(calls[0].args).toEqual([
+			"ps",
+			"-a",
+			"--filter",
+			`label=${DOCKER_SANDBOX_OWNER_LABEL}`,
+			"--format",
+			`{{.Names}}|{{.Label "${DOCKER_SANDBOX_OWNER_LABEL}"}}`,
+		]);
+		expect(calls.map((c) => c.args[0])).toEqual(["ps", "rm"]);
+		expect(calls[1].args).toEqual(["rm", "-f", "brl-sbx-run-1-111-1"]);
+	});
+
+	it("reports a failed rm without throwing, and is a silent no-op when Docker/ps is unavailable", () => {
+		const failed = sweepStaleDockerSandboxContainers({
+			env: { PATH: "/nonexistent" },
+			findBinary: () => "/usr/bin/docker",
+			classifyOwner: () => "dead",
+			spawnSync: ((_bin: string, args: readonly string[]) => {
+				if (args[0] === "ps") return { status: 0, stdout: "brl-sbx-fail-1-1-1|11:22\n", stderr: "" };
+				return { status: 1, stdout: "", stderr: "rm failed" };
+			}) as never,
+		});
+		expect(failed).toEqual({ scanned: 1, removed: [], failed: ["brl-sbx-fail-1-1-1"] });
+
+		expect(
+			sweepStaleDockerSandboxContainers({
+				env: { PATH: "/nonexistent" },
+				findBinary: () => undefined,
+				spawnSync: (() => ({ status: 0, stdout: "", stderr: "" })) as never,
+			}),
+		).toEqual({ scanned: 0, removed: [], failed: [] });
+
+		expect(
+			sweepStaleDockerSandboxContainers({
+				env: { PATH: "/nonexistent" },
+				findBinary: () => "/usr/bin/docker",
+				classifyOwner: () => "dead",
+				spawnSync: (() => ({ status: 1, stdout: "", stderr: "daemon unavailable" })) as never,
+			}),
+		).toEqual({ scanned: 0, removed: [], failed: [] });
+	});
 });
 
 describe("Docker SandboxBackend contract with fake executor", () => {
@@ -258,6 +410,7 @@ describe("Docker SandboxBackend contract with fake executor", () => {
 		let nextStdout = "";
 		const backend = createDockerSandboxBackend(policy, {
 			binaryPath: "/usr/bin/docker",
+			owner: { pid: 4242, start: "999" },
 			exec: async ({ args, cwd, containerName, execOpts }) => {
 				calls.push({ args, cwd, containerName });
 				if (nextStdout) execOpts.onData?.(Buffer.from(nextStdout));
@@ -290,6 +443,7 @@ describe("Docker SandboxBackend contract with fake executor", () => {
 		expect(bashArgs.slice(-4)).toEqual(["node:20-bookworm-slim", "/bin/sh", "-c", "echo hi"]);
 		expect(calls[0].cwd).toBe(policy.cwd);
 		expect(calls[0].containerName).toMatch(/^brl-sbx-/);
+		expect(calls[0].args).toContain(`${DOCKER_SANDBOX_OWNER_LABEL}=4242:999`);
 
 		// find: fd executes inside the container (no host fallback path).
 		nextStdout = `${join(policy.cwd, "sub", "a.ts")}\n`;
@@ -314,6 +468,30 @@ describe("Docker SandboxBackend contract with fake executor", () => {
 			grepTool.execute("grep-2", { pattern: "x", path: "/etc" }, undefined, undefined, undefined as never),
 		).rejects.toThrow(/sandbox/i);
 		expect(calls).toHaveLength(3);
+	});
+
+	it("find returns [] for fd's no-match exit 1 but surfaces a clear error when the image lacks fd", async () => {
+		const policy = dockerPolicy("find-no-fd");
+		let exitCode = 1;
+		let stderr = "";
+		const backend = createDockerSandboxBackend(policy, {
+			binaryPath: "/usr/bin/docker",
+			exec: async ({ execOpts }) => {
+				if (stderr) execOpts.onStderr?.(Buffer.from(stderr));
+				return { exitCode };
+			},
+		});
+		const findOps = backend.createFindOperations();
+
+		// fd exit 1 means "no matches" — an ordinary empty result.
+		expect(await findOps.glob("**/*.ts", policy.cwd, { ignore: [], limit: 10 })).toEqual([]);
+
+		// A Docker image without fd exits 127 with an exec error; never silently return [].
+		exitCode = 127;
+		stderr = 'exec: "fd": executable file not found in $PATH\n';
+		await expect(
+			findOps.glob("**/*.ts", policy.cwd, { ignore: [], limit: 10 }),
+		).rejects.toThrow(/fd \(find\) failed in the Docker sandbox image.*not available/i);
 	});
 
 	it("createBashSpawnHook strips host secrets and preserves per-run BRL_SCRATCH", () => {

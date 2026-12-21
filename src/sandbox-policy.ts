@@ -32,6 +32,21 @@ import { SCRATCH_ENV_KEY, prepareSandboxManifestParent, type PrepareScratchOptio
 /** Supported execution sandbox backend tiers (Tier 1 OS + Tier 2 Docker). */
 export type SandboxTier = "os" | "docker";
 
+/**
+ * Validate a Docker image value for use in argv flag position. Rejects
+ * whitespace/NUL and a leading `-` (which would be parsed as a flag such as
+ * `--privileged`). Returns a human-readable defect, or undefined when valid.
+ */
+export function validateDockerImage(image: string): string | undefined {
+	if (/[\s\0]/.test(image)) return "image must not contain whitespace or NUL";
+	if (image.startsWith("-")) return "image must not start with '-'";
+	return undefined;
+}
+
+function isValidDockerImage(value: unknown): value is string {
+	return typeof value === "string" && value.length > 0 && validateDockerImage(value) === undefined;
+}
+
 /** Current persisted policy manifest schema version. */
 export const SANDBOX_POLICY_VERSION = 1 as const;
 
@@ -408,10 +423,13 @@ export function resolveSandboxPolicy(input: ResolveSandboxPolicyInput): ResolveS
 	let dockerImage: string | undefined;
 	if (input.tier === "docker") {
 		const trimmedImage = input.dockerImage?.trim();
-		if (!trimmedImage || /[\s\0]/.test(trimmedImage)) {
+		const imageDefect = trimmedImage ? validateDockerImage(trimmedImage) : "image is missing";
+		if (!trimmedImage || imageDefect) {
 			return {
 				ok: false,
-				error: "Docker sandbox requires an explicit image (brl-subagent.sandboxDockerImage or BRL_SANDBOX_DOCKER_IMAGE).",
+				error:
+					"Docker sandbox requires an explicit image (brl-subagent.sandboxDockerImage or BRL_SANDBOX_DOCKER_IMAGE)" +
+					(imageDefect && trimmedImage ? `: ${imageDefect}.` : "."),
 			};
 		}
 		dockerImage = trimmedImage;
@@ -458,10 +476,8 @@ export function isSandboxPolicy(value: unknown): value is SandboxPolicy {
 		typeof v.runId === "string" &&
 		v.runId.length > 0 &&
 		(v.tier === "os" || v.tier === "docker") &&
-		(v.tier !== "docker" ||
-			(typeof v.dockerImage === "string" && v.dockerImage.length > 0 && !/[\s\0]/.test(v.dockerImage))) &&
-		(v.dockerImage === undefined ||
-			(typeof v.dockerImage === "string" && v.dockerImage.length > 0 && !/[\s\0]/.test(v.dockerImage))) &&
+		(v.tier !== "docker" || isValidDockerImage(v.dockerImage)) &&
+		(v.dockerImage === undefined || isValidDockerImage(v.dockerImage)) &&
 		typeof v.cwd === "string" &&
 		v.cwd.length > 0 &&
 		typeof v.runScratchDir === "string" &&
