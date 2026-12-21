@@ -50,18 +50,22 @@ import type { SessionState } from "./state";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	approvalBlocksBackground,
+	isSandboxMode,
 	isThinkingLevel,
 	isWorktreePolicy,
+	SANDBOX_MODES,
 	THINKING_LEVELS,
 	WORKTREE_POLICIES,
 	type ApprovalMode,
 	type GitMode,
+	type SandboxMode,
 	type SubagentPreset,
 	type SubagentToolOptions,
 	type ThinkingLevel,
 	type ToolResult,
 } from "./types";
 import { getHeadBranch, getRepoRoot } from "./git";
+import { probeOsSandbox } from "./sandbox-os";
 import { validateCwd, validateOutputFile } from "./sanitize";
 import { validatePreTask, type ValidateConfig } from "./validate";
 import { modelIsAvailable, parseModelString } from "./model-availability";
@@ -254,6 +258,52 @@ export function validateWorktreePreflight(
 	}
 
 	return { ok: true, effectiveGitMode: "worktree", repoRoot };
+}
+
+/**
+ * Runtime guard for `sandbox` (mirroring `invalidWorktreePolicyRejection`).
+ * Rejects any non-omitted value outside `SANDBOX_MODES`.
+ */
+export function invalidSandboxRejection(
+	raw: unknown,
+	prefix?: string,
+): ToolResult<undefined> | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	if (isSandboxMode(raw)) return undefined;
+	return rejection(
+		`${prefix ? `${prefix}: ` : ""}Invalid sandbox ${renderDeclaredThinkingLevel(raw)}. ` +
+			`Valid sandbox modes: ${SANDBOX_MODES.join(", ")}.`,
+	);
+}
+
+/** Injectable sandbox preflight probe seam for unit tests. */
+export interface SandboxPreflightDeps {
+	probeOsSandbox?: typeof probeOsSandbox;
+}
+
+/**
+ * Fail-closed pre-registration OS sandbox preflight (D6): refuses pre-spawn for
+ * ALL sources (explicit call param, preset, and `SubagentState.config.sandbox`)
+ * whenever `sandbox === "os"` and the host lacks a working OS sandbox binary.
+ */
+export function validateSandboxPreflight(
+	sandbox: SandboxMode,
+	log: Logger,
+	deps: SandboxPreflightDeps = {},
+): { ok: true } | { ok: false; error: ToolResult<undefined> } {
+	if (sandbox !== "os") return { ok: true };
+	const probe = (deps.probeOsSandbox ?? probeOsSandbox)();
+	if (!probe.ok) {
+		log.warn("OS sandbox preflight failed — refusing spawn (fail-closed)", {
+			code: probe.code,
+			error: probe.error,
+		});
+		return {
+			ok: false,
+			error: rejection(`Sandbox pre-flight failed (${probe.code}): ${probe.error}`),
+		};
+	}
+	return { ok: true };
 }
 
 export type UnitWorktreePreflightOutcome =

@@ -19,11 +19,13 @@ import {
 	approvalBlocksBackground,
 	declaredThinkingLevel,
 	isGitMode,
+	isSandboxMode,
 	isWorktreePolicy,
 	resolveThinkingLevel,
 	type ThinkingLevel,
 	type SubagentPreset,
 	type GitMode,
+	type SandboxMode,
 	type WorktreePolicy,
 	type ApprovalMode,
 	type SubagentToolOptions,
@@ -56,7 +58,8 @@ export const KNOWN_DELEGATE_KEYS = new Set([
 	"task", "systemPrompt", "inheritSystemPrompt", "thinkingLevel",
 	"outputFile", "label", "model", "timeout", "cwd", "tools",
 	"excludeTools", "noBuiltinTools", "preset", "template", "params",
-	"retryRunId", "gitMode", "worktreePolicy", "retryOnTimeout", "approvalMode", "background",
+	"retryRunId", "gitMode", "worktreePolicy", "sandbox", "sandboxNetwork",
+	"sandboxReadOnlyPaths", "retryOnTimeout", "approvalMode", "background",
 	"priority", "chain", "tasks", "graph", "force",
 ] as const);
 
@@ -111,6 +114,9 @@ export function snapshotOriginalParams(params: SnapshotParams): Record<string, u
 		background: params.background,
 		gitMode: params.gitMode,
 		worktreePolicy: params.worktreePolicy,
+		sandbox: params.sandbox,
+		sandboxNetwork: params.sandboxNetwork,
+		sandboxReadOnlyPaths: params.sandboxReadOnlyPaths,
 		approvalMode: params.approvalMode,
 		force: params.force,
 	};
@@ -463,6 +469,9 @@ export type ResolveInputParams = Pick<
 	| "noBuiltinTools"
 	| "gitMode"
 	| "worktreePolicy"
+	| "sandbox"
+	| "sandboxNetwork"
+	| "sandboxReadOnlyPaths"
 	| "approvalMode"
 	| "template"
 	// Capability-block override: carried here so the validation call sites
@@ -541,6 +550,20 @@ export function resolveGitMode(
 	return configGitMode;
 }
 
+/**
+ * Resolve effective execution sandbox mode: explicit per-call param > preset >
+ * session config default (`"none"`).
+ */
+export function resolveSandboxMode(
+	rawSandbox: unknown,
+	presetSandbox: SandboxMode | undefined,
+	configSandbox: SandboxMode,
+): SandboxMode {
+	if (isSandboxMode(rawSandbox)) return rawSandbox;
+	if (isSandboxMode(presetSandbox)) return presetSandbox;
+	return isSandboxMode(configSandbox) ? configSandbox : "none";
+}
+
 export function resolveSubagentParams(
 	params: ResolveInputParams,
 	state: SessionState,
@@ -550,6 +573,9 @@ export function resolveSubagentParams(
 	resolvedGitMode: GitMode;
 	gitModeExplicit: boolean;
 	resolvedWorktreePolicy?: WorktreePolicy;
+	resolvedSandbox: SandboxMode;
+	resolvedSandboxNetwork: boolean;
+	resolvedSandboxReadOnlyPaths: string[];
 	resolvedApprovalMode: ApprovalMode;
 	resolvedPreset?: SubagentPreset;
 	autoRoutedPreset?: SubagentPreset; // set only when autoRoutePreset chose it
@@ -600,6 +626,9 @@ export function resolveSubagentParams(
 	const resolvedWorktreePolicy: WorktreePolicy | undefined = isWorktreePolicy(params.worktreePolicy)
 		? params.worktreePolicy
 		: undefined;
+	const resolvedSandbox = resolveSandboxMode(params.sandbox, preset?.sandbox, state.config.sandbox);
+	const resolvedSandboxNetwork = (params.sandboxNetwork ?? preset?.sandboxNetwork) === true;
+	const resolvedSandboxReadOnlyPaths = params.sandboxReadOnlyPaths ?? preset?.sandboxReadOnlyPaths ?? [];
 
 	// P4: Resolve approval mode: per-call param > state config > default "writes"
 	// (shared with the dispatch chokepoint's background default, issue #361).
@@ -635,6 +664,9 @@ export function resolveSubagentParams(
 		resolvedGitMode,
 		gitModeExplicit,
 		resolvedWorktreePolicy,
+		resolvedSandbox,
+		resolvedSandboxNetwork,
+		resolvedSandboxReadOnlyPaths,
 		resolvedApprovalMode,
 		resolvedPreset: preset,
 		autoRoutedPreset,

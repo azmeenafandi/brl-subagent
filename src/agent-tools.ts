@@ -147,6 +147,9 @@ export function createAgentTools(): ToolDefinition<any, any, any>[] {
 			
 			let resultText = `Agent: ${agent.description}\n`;
 			resultText += `Status: ${agent.status}\n`;
+			if (agent.sandbox === "os") {
+				resultText += `Sandbox: ${agent.sandbox}\n`;
+			}
 			resultText += `Started: ${new Date(agent.startedAt).toISOString()}\n`;
 			
 			if (agent.completedAt) {

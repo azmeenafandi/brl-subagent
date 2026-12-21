@@ -938,7 +938,7 @@ describe("main — the two streams and the exit codes", () => {
 		// its own test, so the src floor follows the tree 65 → 67 → 68 — the same rule, never a relaxed floor.
 		// Re-pointed by #684 (M2 Unit 1): `sandbox-policy.ts` + `sandbox-fs.ts` + `sandbox-os.ts`, all reached
 		// by `sandbox-core.test.ts`, so the src floor follows the tree 68 → 71.
-		expect(/\bsrc (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["71", "71"]);
+		expect(/\bsrc (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["72", "72"]);
 		// Re-pointed by #591: `scripts/require-executed.mjs` is a new source module, and the floor is
 		// "every module reachable" — its test imports it, so 14 becomes 15 rather than the floor relaxing.
 		// Re-pointed by #606 (Unit 1): `verify-dispatch-header.mjs` joins the scripts surface and its test

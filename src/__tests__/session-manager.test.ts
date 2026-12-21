@@ -424,7 +424,7 @@ describe("spawnBackgroundSession systemPrompt injection", () => {
 			expect(options.excludeTools).toEqual(["write", "edit", "bash"]);
 		});
 
-		it("passes noTools: 'builtin' when noBuiltinTools is set", async () => {
+		it("passes noTools: 'builtin' without tools when noBuiltinTools is set", async () => {
 			await spawnBackgroundSession(fakePi as never, fakeCtx as never, {
 				task: "do the thing",
 				toolOptions: { noBuiltinTools: true },
@@ -432,6 +432,18 @@ describe("spawnBackgroundSession systemPrompt injection", () => {
 
 			const options = mocks.createAgentSession.mock.calls[0][0];
 			expect(options.noTools).toBe("builtin");
+			expect(options.tools).toBeUndefined();
+		});
+
+		it("passes noTools: 'all' without tools when tools is explicitly empty", async () => {
+			await spawnBackgroundSession(fakePi as never, fakeCtx as never, {
+				task: "do the thing",
+				toolOptions: { tools: [], noBuiltinTools: true },
+			});
+
+			const options = mocks.createAgentSession.mock.calls[0][0];
+			expect(options.noTools).toBe("all");
+			expect(options.tools).toBeUndefined();
 		});
 
 		it("defaults to the full toolset when no toolOptions are given", async () => {

@@ -48,6 +48,7 @@ import { resolveDispatchPreset, resolveSubagentParams, snapshotOriginalParams } 
 import {
 	formatValidationWarnings,
 	gateSessionCost,
+	invalidSandboxRejection,
 	invalidThinkingLevelRejection,
 	invalidWorktreePolicyRejection,
 	rejectApprovalAlwaysInBackground,
@@ -55,6 +56,7 @@ import {
 	resolveUnitWorktreePreflight,
 	runPreTaskValidation,
 	validateDelegationTargets,
+	validateSandboxPreflight,
 	validateWorktreePreflight,
 } from "./prelude";
 import { formatPresetRestriction, formatToolRestriction } from "./presets";
@@ -71,6 +73,7 @@ import {
 	type GitMode,
 	type RecoveryMode,
 	type RetryCause,
+	type SandboxMode,
 	type SubagentResult,
 	type SubagentRun,
 	type SubagentToolOptions,
@@ -157,6 +160,10 @@ interface BackgroundAgentSpawnRequest {
 	retryCause?: RetryCause;
 	// Option B U3 (D4): recovery posture snapshot for the background run.
 	recoveryPosture?: RecoveryMode;
+	// #684 M2: Tier 1 OS execution sandbox options.
+	sandbox?: SandboxMode;
+	sandboxNetwork?: boolean;
+	sandboxReadOnlyPaths?: string[];
 }
 
 /**
@@ -298,6 +305,10 @@ export function createBackgroundPipeline(
 		}
 		const callPolicyError = invalidWorktreePolicyRejection(params.worktreePolicy);
 		if (callPolicyError) return callPolicyError;
+		const callSandboxError = invalidSandboxRejection(params.sandbox);
+		if (callSandboxError) return callSandboxError;
+		const fanOutSandboxPreflight = validateSandboxPreflight(globalParams.resolvedSandbox, log);
+		if (!fanOutSandboxPreflight.ok) return fanOutSandboxPreflight.error;
 
 		// Per-task pre-pass: resolve + validate EVERYTHING before any spawn, so a
 		// single bad task rejects the whole batch with nothing started.
@@ -462,6 +473,9 @@ export function createBackgroundPipeline(
 								buildSystemPrompt: buildUnitPrompt,
 							}
 						: {}),
+					sandbox: globalParams.resolvedSandbox,
+					sandboxNetwork: globalParams.resolvedSandboxNetwork,
+					sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
 					// Retry parity with createUnitRun: snapshot this unit's resolved
 					// values so a retry restores them. The execution-shape fields
 					// (background/gitMode/approvalMode/force) are deliberately NOT
@@ -481,6 +495,9 @@ export function createBackgroundPipeline(
 						excludeTools: merged.toolOptions?.excludeTools,
 						noBuiltinTools: merged.toolOptions?.noBuiltinTools,
 						preset: globalParams.resolvedPreset?.name,
+						...(globalParams.resolvedSandbox === "os" ? { sandbox: "os" as const } : {}),
+						...(globalParams.resolvedSandboxNetwork !== undefined ? { sandboxNetwork: globalParams.resolvedSandboxNetwork } : {}),
+						...(globalParams.resolvedSandboxReadOnlyPaths !== undefined ? { sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths } : {}),
 					}),
 					sanitizeCwd: merged.effectiveCwd,
 					recoveryPosture: state.config.recovery,
@@ -592,6 +609,9 @@ export function createBackgroundPipeline(
 			// Issue #616: the retry cause rides the spawn onto the agent record, the
 			// run entry and the registry entry.
 			retryCause: spawn.retryCause,
+			sandbox: spawn.sandbox,
+			sandboxNetwork: spawn.sandboxNetwork,
+			sandboxReadOnlyPaths: spawn.sandboxReadOnlyPaths,
 		});
 		
 		// -----------------------------------------------------------------
@@ -930,6 +950,9 @@ export function createBackgroundPipeline(
 		const bgPolicyError = invalidWorktreePolicyRejection(params.worktreePolicy);
 		if (bgPolicyError) return bgPolicyError;
 
+		const bgSandboxError = invalidSandboxRejection(params.sandbox);
+		if (bgSandboxError) return bgSandboxError;
+
 		// Phase 6.5: Background execution — spawn session and return ID immediately.
 		// Resolve the preset and its model BEFORE the background branch so the
 		// preset's model (and system prompt) are honored in background mode.
@@ -1009,6 +1032,10 @@ export function createBackgroundPipeline(
 				}
 			}
 
+			// OS execution sandbox preflight — fail closed before any agent/run record exists.
+			const bgSandboxPreflight = validateSandboxPreflight(bgResolved.resolvedSandbox, log);
+			if (!bgSandboxPreflight.ok) return bgSandboxPreflight.error;
+
 			// C: H1 validation for background mode — reject capability blocks and
 			// outputFile-vs-write conflicts before spawning (same as single mode;
 			// `force` honors the same override foreground does).
@@ -1068,6 +1095,9 @@ export function createBackgroundPipeline(
 							reuseWorktree,
 						}
 					: {}),
+				sandbox: bgResolved.resolvedSandbox,
+				sandboxNetwork: bgResolved.resolvedSandboxNetwork,
+				sandboxReadOnlyPaths: bgResolved.resolvedSandboxReadOnlyPaths,
 				originalParams: attemptContext
 					? { ...snapshotOriginalParams(params), task: singleTask }
 					: snapshotOriginalParams(params),

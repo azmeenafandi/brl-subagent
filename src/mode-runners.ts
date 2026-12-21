@@ -579,7 +579,22 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				// so sweepStaleLiveSubagents finds a 'running' record for every
 				// foreground live entry (the #130 invariant gap that swept
 				// graph/chain entries immediately).
-				const { runId, run } = createUnitRun(merged, stepModel, chainPriority, globalParams.resolvedPreset?.name, state.config.recovery);
+				const chainSandboxMeta =
+					globalParams.resolvedSandbox === "os"
+						? {
+								sandbox: "os" as const,
+								sandboxNetwork: globalParams.resolvedSandboxNetwork,
+								sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+							}
+						: undefined;
+				const { runId, run } = createUnitRun(
+					merged,
+					stepModel,
+					chainPriority,
+					globalParams.resolvedPreset?.name,
+					state.config.recovery,
+					chainSandboxMeta,
+				);
 				state.persistRun(pi, run, "unit");
 
 				// R2: Prune old run entries if history exceeds limit
@@ -625,6 +640,15 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 						run.childMarker,
 						// Issue #511 (U2): the run record's id names the scratch directory.
 						run.id,
+						globalParams.resolvedSandbox === "os"
+							? {
+									sandbox: "os",
+									network: globalParams.resolvedSandboxNetwork,
+									readOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+									projectRoot: stepCwds[i],
+									conductorCwd: ctx.cwd,
+								}
+							: undefined,
 					);
 				} catch (err) {
 					// Issue #133 (mirrors the #119 R1/C1 discipline): finalize the
@@ -928,7 +952,22 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			// Issue #119: per-subtask run entry — created at spawn so the
 			// monitor drill-in shows per-unit priority and a post-hoc audit
 			// trail exists per subtask (mirrors single-mode run persistence).
-			const { runId, run } = createUnitRun(merged, stepModel, parallelPriority, globalParams.resolvedPreset?.name, state.config.recovery);
+			const parallelSandboxMeta =
+				globalParams.resolvedSandbox === "os"
+					? {
+							sandbox: "os" as const,
+							sandboxNetwork: globalParams.resolvedSandboxNetwork,
+							sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+						}
+					: undefined;
+			const { runId, run } = createUnitRun(
+				merged,
+				stepModel,
+				parallelPriority,
+				globalParams.resolvedPreset?.name,
+				state.config.recovery,
+				parallelSandboxMeta,
+			);
 			state.persistRun(pi, run, "unit");
 
 			// R2: Prune old run entries if history exceeds limit
@@ -1021,6 +1060,17 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					run.childMarker,
 					// Issue #511 (U2): the run record's id names the scratch directory.
 					run.id,
+					globalParams.resolvedSandbox === "os"
+						? {
+								sandbox: "os",
+								network: globalParams.resolvedSandboxNetwork,
+								readOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+								repoRoot: worktreeHandle?.repoRoot ?? unitRepoRoot,
+								projectRoot: unitCwd,
+								sharedLinks: worktreeHandle?.sharedLinks,
+								conductorCwd: ctx.cwd,
+							}
+						: undefined,
 				);
 
 				if (worktreeHandle) {
@@ -1503,7 +1553,22 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					// so sweepStaleLiveSubagents finds a 'running' record for every
 					// foreground live entry (the #130 invariant gap that swept
 					// graph/chain entries immediately).
-					const { runId, run } = createUnitRun(merged, stepModel, graphPriority, globalParams.resolvedPreset?.name, state.config.recovery);
+					const graphSandboxMeta =
+						globalParams.resolvedSandbox === "os"
+							? {
+									sandbox: "os" as const,
+									sandboxNetwork: globalParams.resolvedSandboxNetwork,
+									sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+								}
+							: undefined;
+					const { runId, run } = createUnitRun(
+						merged,
+						stepModel,
+						graphPriority,
+						globalParams.resolvedPreset?.name,
+						state.config.recovery,
+						graphSandboxMeta,
+					);
 					state.persistRun(pi, run, "unit");
 
 					// R2: Prune old run entries if history exceeds limit
@@ -1545,6 +1610,15 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 							run.childMarker,
 							// Issue #511 (U2): the run record's id names the scratch directory.
 							run.id,
+							globalParams.resolvedSandbox === "os"
+								? {
+										sandbox: "os",
+										network: globalParams.resolvedSandboxNetwork,
+										readOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+										projectRoot: nodeCwd,
+										conductorCwd: ctx.cwd,
+									}
+								: undefined,
 						);
 
 						// One shared field mapping — issue #376/D3 (the graph literal was a

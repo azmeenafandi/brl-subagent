@@ -248,6 +248,33 @@ export const delegateTaskParamsSchema = Type.Object({
 					},
 				),
 			),
+			sandbox: Type.Optional(
+				Type.Union(
+					[
+						Type.Literal("none"),
+						Type.Literal("os"),
+					],
+					{
+						description:
+							"Execution sandbox tier for this subagent call: " +
+							"'os' enforces Tier 1 OS containment (Linux bwrap / macOS sandbox-exec) across file tools, search tools, and bash, masking host credentials and blocking .git writes; " +
+							"'none' (default) runs unsandboxed. Fails closed pre-spawn if 'os' is requested on an unsupported host or without a working sandbox binary.",
+					},
+				),
+			),
+			sandboxNetwork: Type.Optional(
+				Type.Boolean({
+					description:
+						"Allow outbound network access inside an OS sandbox (sandbox: 'os'). Default: false (network disabled).",
+				}),
+			),
+			sandboxReadOnlyPaths: Type.Optional(
+				Type.Array(Type.String(), {
+					description:
+						"Additional host paths to expose read-only inside an OS sandbox (sandbox: 'os'). " +
+						"Protected host credential paths are always denied even if listed here.",
+				}),
+			),
 			retryOnTimeout: Type.Optional(
 				Type.Boolean({
 					description:
