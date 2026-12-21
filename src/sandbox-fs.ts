@@ -174,10 +174,17 @@ export function assertWritablePath(rawPath: string, policy: SandboxPolicy): stri
 
 	// Walk every existing path component below the matching writable root and
 	// reject any intermediate symlink so no symlink inside a writable root can
-	// redirect creation/writes elsewhere (e.g. worktreeShare symlinks).
+	// redirect creation/writes elsewhere (e.g. worktreeShare symlinks or
+	// dangling symlinks reached through a symlinked root alias).
 	const ownerRoot = policy.writableRoots.find((root) => isPathInsideOrEqual(root, canonical))!;
-	const relToRoot = relative(ownerRoot, resolved);
-	if (relToRoot && !relToRoot.startsWith("..") && !isAbsolute(relToRoot)) {
+	const walkRelTargets = new Set<string>();
+	for (const candidate of [canonical, resolved]) {
+		const rel = relative(ownerRoot, candidate);
+		if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
+			walkRelTargets.add(rel);
+		}
+	}
+	for (const relToRoot of walkRelTargets) {
 		const parts = relToRoot.split(/[\\/]+/).filter(Boolean);
 		let walk = ownerRoot;
 		for (const part of parts) {

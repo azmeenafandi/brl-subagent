@@ -63,12 +63,13 @@ export interface OsSandboxProbeDeps {
 
 /** Injectable seam for inspecting or stubbing `bwrap` / `sandbox-exec` filesystem checks. */
 export interface BwrapPathInspector {
-	statKind(target: string): "dir" | "file" | "missing";
+	statKind(target: string): "dir" | "file" | "symlink" | "missing";
 }
 
-function defaultStatKind(target: string): "dir" | "file" | "missing" {
+function defaultStatKind(target: string): "dir" | "file" | "symlink" | "missing" {
 	try {
 		const st = lstatSync(target);
+		if (st.isSymbolicLink()) return "symlink";
 		if (st.isDirectory()) return "dir";
 		return "file";
 	} catch {
@@ -259,13 +260,15 @@ export function buildBwrapArgs(
 	}
 
 	for (const root of policy.writableRoots) {
-		if (inspector.statKind(root) !== "missing") {
+		const kind = inspector.statKind(root);
+		if (kind === "dir" || kind === "file") {
 			args.push("--bind", root, root);
 		}
 	}
 
 	for (const gitPath of policy.readOnlyGitPaths) {
-		if (inspector.statKind(gitPath) !== "missing") {
+		const kind = inspector.statKind(gitPath);
+		if (kind === "dir" || kind === "file") {
 			args.push("--ro-bind", gitPath, gitPath);
 		}
 	}
@@ -298,6 +301,9 @@ export function buildBwrapArgs(
 
 /** Escape a filesystem path for safe interpolation inside an SBPL double-quoted string. */
 export function escapeSbplString(value: string): string {
+	if (/[\0\r\n]/.test(value)) {
+		throw new Error("SBPL path must not contain NUL, CR, or LF control characters");
+	}
 	return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
@@ -306,6 +312,9 @@ export function escapeSbplString(value: string): string {
  *   - deny-default with read-only filesystem visibility minus `deniedPaths`,
  *   - writes strictly confined to `policy.writableRoots` + `privateTmpDir` + `/dev/{null,tty,zero}`,
  *   - explicit `(deny file-write* ...)` on every `.git` path in `policy.readOnlyGitPaths`,
+ *   - explicit `(deny file-read* file-write* ...)` on `policy.deniedPaths` emitted LAST
+ *     because Seatbelt `(version 1)` is last-match-wins (prevents an ancestor
+ *     `writableRoot` like `$HOME` from overriding credential or `.git` denials),
  *   - `(deny network*)` unless `policy.network === true`.
  */
 export function buildSeatbeltProfile(policy: SandboxPolicy, privateTmpDir?: string): string {
@@ -315,11 +324,6 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, privateTmpDir?: stri
 		"(allow process-exec process-fork signal sysctl-read mach-lookup ipc-posix-shm)",
 		"(allow file-read*)",
 	];
-
-	for (const denied of policy.deniedPaths) {
-		const esc = escapeSbplString(denied);
-		lines.push(`(deny file-read* file-write* (literal "${esc}") (subpath "${esc}"))`);
-	}
 
 	const writeTargets = privateTmpDir ? [...policy.writableRoots, privateTmpDir] : [...policy.writableRoots];
 	for (const root of writeTargets) {
@@ -331,6 +335,12 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, privateTmpDir?: stri
 	for (const gitPath of policy.readOnlyGitPaths) {
 		const esc = escapeSbplString(gitPath);
 		lines.push(`(deny file-write* (literal "${esc}") (subpath "${esc}"))`);
+	}
+
+	// Emitted LAST among filesystem rules: Seatbelt (version 1) is last-match-wins.
+	for (const denied of policy.deniedPaths) {
+		const esc = escapeSbplString(denied);
+		lines.push(`(deny file-read* file-write* (literal "${esc}") (subpath "${esc}"))`);
 	}
 
 	lines.push(policy.network ? "(allow network*)" : "(deny network*)");
@@ -476,7 +486,12 @@ export function createOsSandboxBackend(
 
 			if (execOpts.onData) {
 				child.stdout?.on("data", execOpts.onData);
-				child.stderr?.on("data", execOpts.onData);
+				if (!execOpts.onStderr) {
+					child.stderr?.on("data", execOpts.onData);
+				}
+			}
+			if (execOpts.onStderr) {
+				child.stderr?.on("data", execOpts.onStderr);
 			}
 
 			child.once("error", (err) => {
@@ -534,14 +549,19 @@ export function createOsSandboxBackend(
 				if (!fdBin) {
 					return fallback.glob(pattern, verifiedRoot, opts);
 				}
-				const fdArgs = ["--glob", "--color=never", "--hidden", "--max-results", String(opts.limit)];
-				for (const ig of opts.ignore) {
-					fdArgs.push("--exclude", ig.replace(/^\*\*\/|\/\*\*$/g, ""));
+				const fdArgs = ["--glob", "--color=never", "--hidden", "--exclude", ".git", "--max-results", String(opts.limit)];
+				if (pattern.includes("/")) {
+					fdArgs.push("--full-path");
 				}
-				fdArgs.push(pattern, verifiedRoot);
+				for (const ig of opts.ignore) {
+					const cleaned = ig.replace(/^\*\*\/|\/\*\*$/g, "");
+					if (cleaned) fdArgs.push("--exclude", cleaned);
+				}
+				fdArgs.push("--", pattern, verifiedRoot);
 				const chunks: Buffer[] = [];
 				const { exitCode: fdStatus } = await execBinary(fdBin, fdArgs, verifiedRoot, {
 					onData: (buf) => chunks.push(buf),
+					onStderr: () => {},
 				});
 				if (fdStatus !== 0 && chunks.length === 0) {
 					return [];

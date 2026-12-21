@@ -20,7 +20,7 @@ import type {
 	ReadOperations,
 	WriteOperations,
 } from "@earendil-works/pi-coding-agent";
-import { lstatSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { writeFileAtomicSync } from "./atomic-write";
@@ -49,6 +49,8 @@ export type SandboxPreflightResult =
 /** Options for spawning a binary inside a sandbox backend. */
 export interface SandboxExecOptions {
 	onData?: (data: Buffer) => void;
+	/** Optional separate stderr handler; when provided, stderr is not forwarded to `onData`. */
+	onStderr?: (data: Buffer) => void;
 	signal?: AbortSignal;
 	timeout?: number;
 	env?: NodeJS.ProcessEnv;
@@ -474,8 +476,9 @@ export function writeSandboxManifest(
 }
 
 /**
- * Read and validate a `0o600` sandbox policy manifest. Refuses symlinks and
- * malformed manifests so a foreground extension fails closed.
+ * Read and validate a `0o600` sandbox policy manifest. Opens with `O_NOFOLLOW`
+ * and verifies regular-file type, owner-only mode (`0o600`), and owner UID via
+ * `fstatSync(fd)` before reading from the same descriptor (closing TOCTOU).
  */
 export function readSandboxManifest(
 	manifestPath: string,
@@ -483,12 +486,28 @@ export function readSandboxManifest(
 	if (!manifestPath || !isAbsolute(manifestPath)) {
 		return { ok: false, error: "sandbox manifest path must be a non-empty absolute path" };
 	}
+	let fd: number | undefined;
 	try {
-		const st = lstatSync(manifestPath);
-		if (st.isSymbolicLink() || !st.isFile()) {
+		fd = openSync(manifestPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+		const st = fstatSync(fd);
+		if (!st.isFile()) {
 			return { ok: false, error: `sandbox manifest must be a regular file: ${manifestPath}` };
 		}
-		const parsed: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
+		if (process.platform !== "win32") {
+			if ((st.mode & 0o077) !== 0) {
+				return {
+					ok: false,
+					error: `sandbox manifest must have owner-only permissions (0600): ${manifestPath}`,
+				};
+			}
+			if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+				return {
+					ok: false,
+					error: `sandbox manifest must be owned by the current user: ${manifestPath}`,
+				};
+			}
+		}
+		const parsed: unknown = JSON.parse(readFileSync(fd, "utf8"));
 		if (!isSandboxPolicy(parsed)) {
 			return { ok: false, error: `sandbox manifest has invalid schema: ${manifestPath}` };
 		}
@@ -498,6 +517,14 @@ export function readSandboxManifest(
 			ok: false,
 			error: `cannot read sandbox manifest: ${err instanceof Error ? err.message : String(err)}`,
 		};
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {
+				// Best-effort close.
+			}
+		}
 	}
 }
 

@@ -49,6 +49,7 @@ import {
 	buildSandboxedEnv,
 	buildSeatbeltProfile,
 	createOsSandboxBackend,
+	escapeSbplString,
 	probeOsSandbox,
 } from "../sandbox-os";
 import { execFileSync } from "node:child_process";
@@ -182,6 +183,14 @@ describe("sandbox-policy: resolution, credential denylist, .git & 0o600 manifest
 		const symRead = readSandboxManifest(symPath);
 		expect(symRead.ok).toBe(false);
 
+		if (process.platform !== "win32") {
+			chmodSync(written.manifestPath, 0o644);
+			const looseRead = readSandboxManifest(written.manifestPath);
+			expect(looseRead.ok).toBe(false);
+			if (!looseRead.ok) expect(looseRead.error).toMatch(/0600/);
+			chmodSync(written.manifestPath, 0o600);
+		}
+
 		removeSandboxManifest(written.manifestPath);
 		expect(existsSync(written.manifestPath)).toBe(false);
 	});
@@ -253,6 +262,13 @@ describe("sandbox-fs: realpath containment, symlink escapes, .git blocking & Pi 
 		// Escaping symlink never returned by contained find.
 		const foundTxt = await findOps.glob("*.txt", fx.work, { ignore: [], limit: 50 });
 		expect(foundTxt).toEqual(["hello.txt"]);
+
+		// Symlinked alias to writable root (e.g. macOS /var -> /private/var) still rejects dangling symlink traversal.
+		const workAlias = join(fx.dir, "work-alias");
+		symlinkSync(fx.work, workAlias);
+		symlinkSync(join(fx.outside, "missing-dir"), join(fx.work, "dangling-dir"));
+		expect(() => assertWritablePath(join(workAlias, "dangling-dir", "pwn.txt"), policy)).toThrow(/symbolic link/);
+		expect(assertWritablePath(join(workAlias, "sub", "ok.txt"), policy)).toBe(join(fx.work, "sub", "ok.txt"));
 	});
 });
 
@@ -360,13 +376,134 @@ describe("sandbox-os: preflight probes, bwrap argv, Seatbelt SBPL & env isolatio
 		const sbpl = buildSeatbeltProfile(res.policy, join(fx.scratch, ".sandbox-tmp"));
 		expect(sbpl).toContain("(version 1)");
 		expect(sbpl).toContain("(deny default)");
-		expect(sbpl).toContain(`(deny file-read* file-write* (literal "${join(fx.home, ".ssh")}")`);
-		expect(sbpl).toContain(`(allow file-write* (literal "${fx.work}")`);
-		expect(sbpl).toContain(`(deny file-write* (literal "${join(fx.work, ".git")}")`);
+		const allowWriteIdx = sbpl.indexOf(`(allow file-write* (literal "${fx.work}")`);
+		const denyGitIdx = sbpl.indexOf(`(deny file-write* (literal "${join(fx.work, ".git")}")`);
+		const denySshIdx = sbpl.indexOf(`(deny file-read* file-write* (literal "${join(fx.home, ".ssh")}")`);
+		expect(allowWriteIdx).toBeGreaterThan(-1);
+		expect(denyGitIdx).toBeGreaterThan(allowWriteIdx);
+		// Seatbelt (version 1) is last-match-wins: credential denials MUST follow all allow file-write* rules.
+		expect(denySshIdx).toBeGreaterThan(allowWriteIdx);
 		expect(sbpl).toContain("(deny network*)");
+
+		// When cwd is an ancestor of deniedPaths ($HOME), credential denials still follow (allow file-write* $HOME)
+		// and sandbox-fs still denies read/write to credentials.
+		const homeRes = resolveSandboxPolicy({
+			runId: "sb-home",
+			tier: "os",
+			cwd: fx.home,
+			runScratchDir: fx.scratch,
+			homeDir: fx.home,
+		});
+		expect(homeRes.ok).toBe(true);
+		if (homeRes.ok) {
+			const homeSbpl = buildSeatbeltProfile(homeRes.policy);
+			const allowHomeIdx = homeSbpl.indexOf(`(allow file-write* (literal "${fx.home}")`);
+			const denyHomeSshIdx = homeSbpl.indexOf(`(deny file-read* file-write* (literal "${join(fx.home, ".ssh")}")`);
+			expect(denyHomeSshIdx).toBeGreaterThan(allowHomeIdx);
+			expect(() => assertWritablePath(join(fx.home, ".ssh", "id_rsa"), homeRes.policy)).toThrow(/Sandbox write denied/);
+			expect(() => assertReadablePath(join(fx.home, ".ssh", "id_rsa"), homeRes.policy)).toThrow(/Sandbox read denied/);
+		}
+
+		// escapeSbplString rejects NUL, CR, and LF control characters.
+		expect(() => escapeSbplString("/a/b\nc")).toThrow(/control characters/);
+		expect(() => escapeSbplString("/a/b\rc")).toThrow(/control characters/);
+		expect(() => escapeSbplString("/a/b\0c")).toThrow(/control characters/);
 
 		const netSbpl = buildSeatbeltProfile({ ...res.policy, network: true });
 		expect(netSbpl).toContain("(allow network*)");
+	});
+
+	it("skips symlinked and dangling credential entries in bwrap while masking realpath target", async () => {
+		const varTmp = existsSync("/var/tmp") ? "/var/tmp" : tmpdir();
+		const liveDir = realpathSync(mkdtempSync(join(varTmp, "brl-m2-u1-bwrap-")));
+		try {
+			const home = join(liveDir, "home");
+			const dotfilesSsh = join(liveDir, "dotfiles", "ssh");
+			const work = join(liveDir, "work");
+			const scratch = join(liveDir, "scratch");
+			for (const d of [home, dotfilesSsh, work, scratch]) mkdirSync(d, { recursive: true });
+			writeFileSync(join(dotfilesSsh, "id_rsa"), "SYMLINKED-SECRET");
+			symlinkSync(dotfilesSsh, join(home, ".ssh"));
+			symlinkSync("/nonexistent-brl-target/npmrc", join(home, ".npmrc"));
+
+			const res = resolveSandboxPolicy({
+				runId: "bwrap-sym",
+				tier: "os",
+				cwd: work,
+				runScratchDir: scratch,
+				homeDir: home,
+			});
+			expect(res.ok).toBe(true);
+			if (!res.ok) return;
+
+			const args = buildBwrapArgs(res.policy, ["/bin/true"], work, buildSandboxedEnv(res.policy));
+			expect(args).not.toContain(join(home, ".ssh"));
+			expect(args).not.toContain(join(home, ".npmrc"));
+			const realSshIdx = args.indexOf(dotfilesSsh);
+			expect(realSshIdx).toBeGreaterThan(-1);
+			expect(args[realSshIdx - 1]).toBe("--tmpfs");
+
+			const probe = probeOsSandbox();
+			if (process.platform === "linux" && probe.ok) {
+				const backend = createOsSandboxBackend(res.policy, { platform: "linux", binaryPath: probe.binaryPath });
+				const chunks: Buffer[] = [];
+				const run = await backend.createBashOperations().exec(
+					`test ! -e "${join(dotfilesSsh, "id_rsa")}" && echo MASKED`,
+					work,
+					{ onData: (d) => chunks.push(d) },
+				);
+				expect(run.exitCode).toBe(0);
+				expect(Buffer.concat(chunks).toString("utf8").trim()).toBe("MASKED");
+			}
+		} finally {
+			rmSync(liveDir, { recursive: true, force: true });
+		}
+	});
+
+	it("createFindOperations passes --full-path, --exclude .git, -- before pattern, and isolates stderr", async () => {
+		const fx = makeFixtureEnv("os-find-fd");
+		const binDir = join(fx.dir, "fake-bin");
+		mkdirSync(binDir, { recursive: true });
+		const argsLog = join(fx.dir, "fd-args.txt");
+		const fakeBwrap = join(binDir, "fake-bwrap");
+		const fakeFd = join(binDir, "fd");
+		writeFileSync(fakeBwrap, '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
+		writeFileSync(
+			fakeFd,
+			`#!/bin/sh\nprintf '%s\\n' "$@" > "${argsLog}"\necho "fd-stderr-warning" >&2\necho "${join(fx.work, "sub", "a.ts")}"\n`,
+			{ mode: 0o755 },
+		);
+
+		const res = resolveSandboxPolicy({
+			runId: "find-fd-run",
+			tier: "os",
+			cwd: fx.work,
+			runScratchDir: fx.scratch,
+			homeDir: fx.home,
+		});
+		expect(res.ok).toBe(true);
+		if (!res.ok) return;
+
+		const prevPath = process.env.PATH;
+		process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+		try {
+			const backend = createOsSandboxBackend(res.policy, { platform: "linux", binaryPath: fakeBwrap });
+			const findOps = backend.createFindOperations();
+
+			const nested = await findOps.glob("**/*.ts", fx.work, { ignore: ["**/node_modules/**"], limit: 25 });
+			expect(nested).toEqual(["sub/a.ts"]);
+			const logged = readFileSync(argsLog, "utf8").trim().split("\n");
+			expect(logged).toContain("--full-path");
+			expect(logged.slice(logged.indexOf("--exclude"), logged.indexOf("--exclude") + 2)).toEqual(["--exclude", ".git"]);
+			expect(logged[logged.indexOf("--") + 1]).toBe("**/*.ts");
+
+			await findOps.glob("-leading-dash.ts", fx.work, { ignore: [], limit: 10 });
+			const loggedDash = readFileSync(argsLog, "utf8").trim().split("\n");
+			expect(loggedDash).not.toContain("--full-path");
+			expect(loggedDash[loggedDash.indexOf("--") + 1]).toBe("-leading-dash.ts");
+		} finally {
+			process.env.PATH = prevPath;
+		}
 	});
 
 	it("createOsSandboxBackend fails closed when probe fails and wires spawnHook cleanly", () => {
