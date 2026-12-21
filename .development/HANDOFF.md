@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 9baf65d (2026-12-21)
-In flight: nothing — #684 Milestone 3 brief signed (9baf65d); no implementation dispatched yet
-Next action: #684 (open) — implement Milestone 3 per signed brief `docker-sandbox-and-dry-run`
+Verified: f9e8dd6 (2026-12-21)
+In flight: nothing — #684 Milestone 3 merged (#698, ADR 0033); issue #684 closed
+Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
