@@ -93,6 +93,9 @@ export const RUNS_DIR = "runs";
 /** The directory below the root that holds ephemeral per-run git worktrees. */
 export const WORKTREES_DIR = "worktrees";
 
+/** The directory below the root that holds per-run 0o600 sandbox policy manifests. */
+export const SANDBOX_DIR = "sandbox";
+
 /** The progress-bank filename inside a run directory. One name, so the producer and the reader agree. */
 export const BANK_FILENAME = "bank.md";
 
@@ -180,6 +183,14 @@ export type WorktreeDirPathResult = { ok: true; path: string } | ScratchRootErro
 /** `ensureWorktreeParent`: `<root>/worktrees` created at `0700`, leaving leaf `<runId>` for git. */
 export type EnsureWorktreeParentResult =
 	| { ok: true; root: string; worktreesDir: string; created: string[] }
+	| ScratchRootError;
+
+/** `sandboxManifestPath`: the validated path for one run's `0600` sandbox policy manifest. */
+export type SandboxManifestPathResult = { ok: true; path: string } | ScratchRootError;
+
+/** `ensureSandboxManifestParent`: `<root>/sandbox` created at `0700`. */
+export type EnsureSandboxParentResult =
+	| { ok: true; root: string; sandboxDir: string; created: string[] }
 	| ScratchRootError;
 
 /** `markRunDone`: the marker that was written. */
@@ -880,6 +891,33 @@ export function ensureWorktreeParent(
 	);
 	if (!ensured.ok) return ensured;
 	return { ok: true, root: ensured.root, worktreesDir: join(ensured.root, WORKTREES_DIR), created: ensured.created };
+}
+
+/**
+ * Compute `<root>/sandbox/<runId>.json` after validating `runId` as one safe path segment.
+ * Does not touch the filesystem.
+ */
+export function sandboxManifestPath(root: string, runId: string): SandboxManifestPathResult {
+	const badId = checkRunId(runId);
+	if (badId !== undefined) return badId;
+	return { ok: true, path: join(resolve(root), SANDBOX_DIR, `${runId}.json`) };
+}
+
+/**
+ * Create `<root>` and `<root>/sandbox` at `0700` (umask-independent), validating the chain
+ * before and after, so per-run `0600` sandbox policy manifests live outside `<runScratchDir>`.
+ */
+export function ensureSandboxManifestParent(
+	root: string,
+	options: { platform?: NodeJS.Platform } = {},
+): EnsureSandboxParentResult {
+	const ensured = ensureChainAndBelow(
+		root,
+		(base) => [join(base, SANDBOX_DIR)],
+		options.platform ?? process.platform,
+	);
+	if (!ensured.ok) return ensured;
+	return { ok: true, root: ensured.root, sandboxDir: join(ensured.root, SANDBOX_DIR), created: ensured.created };
 }
 
 /**

@@ -25,6 +25,7 @@ import {
 	isProcessChecksEnabled,
 	readBackgroundGuard,
 	readProcessChecks,
+	readSandboxReadOnlyPaths,
 	readWorktreeShare,
 } from "../project-flags";
 import { validatePreTask } from "../validate";
@@ -175,6 +176,25 @@ describe("readWorktreeShare — opt-in worktree share entries (#684)", () => {
 	});
 });
 
+describe("readSandboxReadOnlyPaths — opt-in sandbox RO mounts (#684 M2)", () => {
+	it("returns trimmed, non-empty, deduplicated strings in order", () => {
+		const dir = tempProject({
+			"brl-subagent": {
+				sandboxReadOnlyPaths: [" ../schemas ", "", "   ", "../schemas", "/opt/data", 7, null],
+			},
+		});
+		expect(readSandboxReadOnlyPaths(dir)).toEqual(["../schemas", "/opt/data"]);
+	});
+
+	it("fails open to [] on missing, malformed, or non-array manifests", () => {
+		expect(readSandboxReadOnlyPaths(undefined)).toEqual([]);
+		expect(readSandboxReadOnlyPaths("")).toEqual([]);
+		expect(readSandboxReadOnlyPaths(OPTED_OUT)).toEqual([]);
+		expect(readSandboxReadOnlyPaths(tempProject(null, "{not json"))).toEqual([]);
+		expect(readSandboxReadOnlyPaths(tempProject({ "brl-subagent": { sandboxReadOnlyPaths: "/opt/data" } }))).toEqual([]);
+	});
+});
+
 // ---------------------------------------------------------------------------
 // Ratchet — one reader, one field
 // ---------------------------------------------------------------------------
@@ -233,10 +253,16 @@ describe("ratchet — only src/project-flags.ts reads the brl-subagent manifest 
 		expect(offenders).toEqual([]);
 	});
 
-	it("the field whitelist is exactly the umbrella flag, background guard, and worktreeShare", () => {
-		// #620 added `backgroundGuard`; #684 added `worktreeShare`. Any further field
-		// needs its own ADR and its own line here.
-		expect([...PROCESS_CHECK_KEYS]).toEqual(["processChecks", "backgroundGuard", "worktreeShare"]);
+	it("the field whitelist is exactly the recorded brl-subagent manifest keys", () => {
+		// #620 added `backgroundGuard`; #684 added `worktreeShare` (M1) and
+		// `sandboxReadOnlyPaths` (M2). Any further field needs its own ADR and
+		// its own line here.
+		expect([...PROCESS_CHECK_KEYS]).toEqual([
+			"processChecks",
+			"backgroundGuard",
+			"worktreeShare",
+			"sandboxReadOnlyPaths",
+		]);
 	});
 
 	it("the reader accesses ONLY whitelisted fields (a third field fails)", () => {
