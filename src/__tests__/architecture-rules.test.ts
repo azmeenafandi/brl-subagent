@@ -47,8 +47,8 @@ const SRC = "src";
 // Recorded allow-lists
 // ---------------------------------------------------------------------------
 
-/** Modules allowed to import `child_process` — process execution is confined to runner.ts, git.ts, and sandbox-os.ts (ADR 0032). */
-const PROCESS_EXECUTION_MODULES = new Set(["runner.ts", "git.ts", "sandbox-os.ts"]);
+/** Modules allowed to import `child_process` — process execution is confined to runner.ts, git.ts, sandbox-os.ts, and sandbox-docker.ts (ADR 0032/0033). */
+const PROCESS_EXECUTION_MODULES = new Set(["runner.ts", "git.ts", "sandbox-os.ts", "sandbox-docker.ts"]);
 
 /** Modules whose whole point is to stay dependency-free so they remain unit-testable. */
 const PURE_HELPER_MODULES = new Set(["tui-format.ts", "transcript-tail.ts"]);

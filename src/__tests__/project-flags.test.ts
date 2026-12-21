@@ -25,6 +25,7 @@ import {
 	isProcessChecksEnabled,
 	readBackgroundGuard,
 	readProcessChecks,
+	readSandboxDockerImage,
 	readSandboxReadOnlyPaths,
 	readWorktreeShare,
 } from "../project-flags";
@@ -195,6 +196,24 @@ describe("readSandboxReadOnlyPaths — opt-in sandbox RO mounts (#684 M2)", () =
 	});
 });
 
+describe("readSandboxDockerImage — explicit Docker sandbox image (#684 M3)", () => {
+	it("returns the trimmed image string when configured", () => {
+		expect(readSandboxDockerImage(tempProject({ "brl-subagent": { sandboxDockerImage: " node:20-bookworm-slim " } }))).toBe(
+			"node:20-bookworm-slim",
+		);
+	});
+
+	it("fails open to null on missing, malformed, or non-string manifests", () => {
+		expect(readSandboxDockerImage(undefined)).toBeNull();
+		expect(readSandboxDockerImage("")).toBeNull();
+		expect(readSandboxDockerImage(OPTED_OUT)).toBeNull();
+		expect(readSandboxDockerImage(path.join(os.tmpdir(), "brl-docker-image-nope"))).toBeNull();
+		expect(readSandboxDockerImage(tempProject(null, "{not json"))).toBeNull();
+		expect(readSandboxDockerImage(tempProject({ "brl-subagent": { sandboxDockerImage: "  " } }))).toBeNull();
+		expect(readSandboxDockerImage(tempProject({ "brl-subagent": { sandboxDockerImage: 42 } }))).toBeNull();
+	});
+});
+
 // ---------------------------------------------------------------------------
 // Ratchet — one reader, one field
 // ---------------------------------------------------------------------------
@@ -254,14 +273,15 @@ describe("ratchet — only src/project-flags.ts reads the brl-subagent manifest 
 	});
 
 	it("the field whitelist is exactly the recorded brl-subagent manifest keys", () => {
-		// #620 added `backgroundGuard`; #684 added `worktreeShare` (M1) and
-		// `sandboxReadOnlyPaths` (M2). Any further field needs its own ADR and
-		// its own line here.
+		// #620 added `backgroundGuard`; #684 added `worktreeShare` (M1),
+		// `sandboxReadOnlyPaths` (M2), and `sandboxDockerImage` (M3). Any further
+		// field needs its own ADR and its own line here.
 		expect([...PROCESS_CHECK_KEYS]).toEqual([
 			"processChecks",
 			"backgroundGuard",
 			"worktreeShare",
 			"sandboxReadOnlyPaths",
+			"sandboxDockerImage",
 		]);
 	});
 

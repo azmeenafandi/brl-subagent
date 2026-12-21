@@ -33,6 +33,7 @@ import type { StoppedAttempt } from "./stop-lineage";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
 import { formatBudgetLine, normalizeCompletionStatus } from "./notify-completion";
+import { formatStructuredDiffSummary } from "./diff";
 import { sanitizeErrorMessage } from "./sanitize";
 import { transcriptDisplayPath } from "./transcript-path";
 
@@ -147,8 +148,15 @@ export function createAgentTools(): ToolDefinition<any, any, any>[] {
 			
 			let resultText = `Agent: ${agent.description}\n`;
 			resultText += `Status: ${agent.status}\n`;
-			if (agent.sandbox === "os") {
+			if (agent.sandbox && agent.sandbox !== "none") {
 				resultText += `Sandbox: ${agent.sandbox}\n`;
+			}
+			if (agent.dryRun || agent.result?.dryRun) {
+				resultText += `Dry-run: true\n`;
+			}
+			if (agent.result?.diffFiles && agent.result.diffFiles.length > 0) {
+				const diffSummary = formatStructuredDiffSummary(agent.result.diffFiles);
+				if (diffSummary) resultText += `\n${diffSummary}\n`;
 			}
 			resultText += `Started: ${new Date(agent.startedAt).toISOString()}\n`;
 			

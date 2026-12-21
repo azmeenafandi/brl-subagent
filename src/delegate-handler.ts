@@ -88,6 +88,7 @@ import {
 	depthLimitRejection,
 	formatValidationWarnings,
 	gateSessionCost,
+	invalidDryRunRejection,
 	invalidSandboxRejection,
 	invalidThinkingLevelRejection,
 	invalidWorktreePolicyRejection,
@@ -136,6 +137,7 @@ import {
 	type WorktreeHandle,
 } from "./worktree-lifecycle";
 import { appendWorktreeState } from "./worktree-report";
+import { formatStructuredDiffSummary, parseDiff } from "./diff";
 
 // ---------------------------------------------------------------------------
 // Registration-time inventory summaries (moved with the guidance they feed)
@@ -633,6 +635,15 @@ function prepareShape(
 	// self-evident (issue #361 review).
 	const explicitBackground = params.background;
 
+	// #684 M3: dryRun conflicts (explicit gitMode none/branch, chain/graph) are
+	// rejected pre-spawn before any cost/run record/attachment.
+	const dryRunError = invalidDryRunRejection({
+		dryRun: params.dryRun,
+		gitMode: params.gitMode,
+		shape: dispatchShape,
+	});
+	if (dryRunError) return { ok: false, result: dryRunError };
+
 	// Issue #412 (rule 2: "no deadline ⇒ durable path") — the dispatch-shape
 	// pre-flight. A high/xhigh-thinking run the conductor asked to run
 	// FOREGROUND with an explicit timeout is the shape that lost 14 minutes of
@@ -962,6 +973,7 @@ interface ForegroundPrepared {
 	resolvedSandbox: SandboxMode;
 	resolvedSandboxNetwork: boolean | undefined;
 	resolvedSandboxReadOnlyPaths: string[] | undefined;
+	resolvedDryRun: boolean;
 	resolvedPreset: SubagentPreset | undefined;
 	autoRoutedPreset: SubagentPreset | undefined;
 	autoRouteKeyword: string | undefined;
@@ -1048,6 +1060,7 @@ function prepareForeground(
 		resolvedSandbox,
 		resolvedSandboxNetwork,
 		resolvedSandboxReadOnlyPaths,
+		resolvedDryRun,
 		resolvedPreset,
 		autoRoutedPreset,
 		autoRouteKeyword,
@@ -1115,7 +1128,7 @@ function prepareForeground(
 
 	// OS execution sandbox preflight (Seam E, fail-closed before Seam F run
 	// registration so unavailable backends leave zero dangling run rows).
-	const sandboxPreflight = validateSandboxPreflight(resolvedSandbox, log);
+	const sandboxPreflight = validateSandboxPreflight(resolvedSandbox, log, { projectRoot: resolvedCwd });
 	if (!sandboxPreflight.ok) return { ok: false, result: sandboxPreflight.error };
 
 	// H1: Pre-task validation — deterministic check that tools/thinking match task
@@ -1186,6 +1199,7 @@ function prepareForeground(
 			resolvedSandbox,
 			resolvedSandboxNetwork,
 			resolvedSandboxReadOnlyPaths,
+			resolvedDryRun,
 			resolvedPreset,
 			autoRoutedPreset,
 			autoRouteKeyword,
@@ -1305,7 +1319,8 @@ async function runForeground(
 				repoRoot: prepared.worktreeRepoRoot,
 				hostCwd: resolvedCwd,
 				kind: "foreground",
-				worktreePolicy: prepared.resolvedWorktreePolicy,
+				worktreePolicy: prepared.resolvedDryRun ? "diff-and-discard" : prepared.resolvedWorktreePolicy,
+				...(prepared.resolvedDryRun ? { dryRun: true } : {}),
 				owner: run.owner ?? currentProcessOwner(),
 				log,
 			});
@@ -1347,9 +1362,9 @@ async function runForeground(
 		startTranscript(runId, task);
 
 		const fgSandboxOptions =
-			prepared.resolvedSandbox === "os"
+			prepared.resolvedSandbox !== "none"
 				? {
-						sandbox: "os" as const,
+						sandbox: prepared.resolvedSandbox,
 						network: prepared.resolvedSandboxNetwork,
 						readOnlyPaths: prepared.resolvedSandboxReadOnlyPaths,
 						repoRoot: worktreeHandle?.repoRoot ?? prepared.worktreeRepoRoot,
@@ -1449,12 +1464,12 @@ async function runForeground(
 			const runAborted = isAbortedRun(result);
 			let approvalChoice: "apply" | "discard" | undefined;
 			const wtSettled = await settleWorktreeRun(worktreeHandle, {
-				policy: prepared.resolvedWorktreePolicy ?? "keep-branch",
+				policy: prepared.resolvedDryRun ? "diff-and-discard" : (prepared.resolvedWorktreePolicy ?? "keep-branch"),
 				failed: runFailed,
 				aborted: runAborted,
 				commitMessage: `brl-subagent ${runId}: foreground work`,
 				log,
-				...(prepared.resolvedWorktreePolicy === undefined && !runFailed && !runAborted
+				...(!prepared.resolvedDryRun && prepared.resolvedWorktreePolicy === undefined && !runFailed && !runAborted
 					? {
 							resolvePolicy: async ({ gitDiff, hasChanges, workBranch }) => {
 								const decided = decideBranchOutcome({
@@ -1479,6 +1494,10 @@ async function runForeground(
 			result.gitBranch = wtSettled.gitBranch;
 			result.gitDiff = wtSettled.gitDiff;
 			result.worktreeOutcome = wtSettled.worktreeOutcome;
+			if (prepared.resolvedDryRun) {
+				result.dryRun = true;
+				if (result.gitDiff) result.diffFiles = parseDiff(result.gitDiff);
+			}
 			if (approvalChoice === "apply") {
 				result.approved = wtSettled.merged === true;
 			} else if (approvalChoice === "discard") {
@@ -1644,17 +1663,18 @@ async function runForeground(
 	} catch (err) {
 		// P3: Clean up git branch / worktree on crash
 		branch.cleanup();
-		let wtCrashInfo: { gitBranch?: string; worktreeOutcome?: string } | undefined;
+		let wtCrashInfo: { gitBranch?: string; gitDiff?: string; worktreeOutcome?: string } | undefined;
 		if (worktreeHandle && !worktreeHandle.settled) {
 			try {
 				const settled = settleWorktreeRunSync(worktreeHandle, {
-					policy: prepared.resolvedWorktreePolicy ?? "keep-branch",
+					policy: prepared.resolvedDryRun ? "diff-and-discard" : (prepared.resolvedWorktreePolicy ?? "keep-branch"),
 					failed: true,
 					commitMessage: `brl-subagent ${runId}: foreground crash recovery`,
 					log,
 				});
 				wtCrashInfo = {
 					gitBranch: settled.gitBranch,
+					gitDiff: settled.gitDiff,
 					worktreeOutcome: settled.worktreeOutcome,
 				};
 			} catch (wtErr) {
@@ -1681,7 +1701,12 @@ async function runForeground(
 			if (crashResult.details && typeof crashResult.details === "object") {
 				const d = crashResult.details as SubagentResult;
 				if (wtCrashInfo.gitBranch) d.gitBranch = wtCrashInfo.gitBranch;
+				if (wtCrashInfo.gitDiff) d.gitDiff = wtCrashInfo.gitDiff;
 				d.worktreeOutcome = wtCrashInfo.worktreeOutcome;
+				if (prepared.resolvedDryRun) {
+					d.dryRun = true;
+					if (d.gitDiff) d.diffFiles = parseDiff(d.gitDiff);
+				}
 			}
 		}
 		return crashResult;
@@ -1764,7 +1789,8 @@ function registerForegroundRun(
 		// Issue #511 (U2): absent only when the root could not be placed — the
 		// spawn seam then refuses the child and reports the named code.
 		scratchDir: scratch.ok ? scratch.runDir : undefined,
-		...(prepared.resolvedSandbox === "os" ? { sandbox: "os" as const } : {}),
+		...(prepared.resolvedSandbox !== "none" ? { sandbox: prepared.resolvedSandbox } : {}),
+		...(prepared.resolvedDryRun ? { dryRun: true } : {}),
 	};
 	state.persistRun(pi, run, "foreground");
 
@@ -2232,7 +2258,10 @@ function buildFailureReport(result: SubagentResult, deps: FailureReportDeps): st
 	// inspect either a deleted worktree or an unrelated host tree) with the
 	// worktree teardown summary.
 	if (resolvedGitMode === "worktree" || result.worktreeOutcome) {
-		return `${finalMsg}\n\n${formatWorktreeTeardownSummary(result)}`;
+		const dryRunDiff = result.dryRun && result.diffFiles?.length
+			? `\n\n${formatStructuredDiffSummary(result.diffFiles)}`
+			: "";
+		return `${finalMsg}\n\n${formatWorktreeTeardownSummary(result)}${dryRunDiff}`;
 	}
 	return appendWorktreeState(finalMsg, resolvedCwd);
 }
@@ -2258,12 +2287,15 @@ function successResult(
 	const worktreeNote = result.worktreeOutcome
 		? `\n\nWorktree: ${result.worktreeOutcome}${result.gitBranch ? ` (branch: ${result.gitBranch})` : ""}`
 		: "";
+	const dryRunDiffNote = result.dryRun && result.diffFiles?.length
+		? `\n\n${formatStructuredDiffSummary(result.diffFiles)}`
+		: "";
 
 	return {
 		content: [
 			{
 				type: "text" as const,
-				text: (finalOutput || "(no output)") + worktreeNote + autoRouteNote + warningsNote,
+				text: (finalOutput || "(no output)") + worktreeNote + dryRunDiffNote + autoRouteNote + warningsNote,
 			},
 		],
 		details: result,

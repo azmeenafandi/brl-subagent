@@ -219,6 +219,7 @@ export function getSandboxItems(state: SessionState): SelectItem[] {
 	const modeDescriptions: Record<SandboxMode, string> = {
 		none: "Unsandboxed execution (default)",
 		os: "Tier 1 OS sandbox (Linux bwrap / macOS sandbox-exec; fails closed if unavailable)",
+		docker: "Tier 2 Docker sandbox (ephemeral containers; explicit image required)",
 	};
 	return SANDBOX_MODES.map((mode) => ({
 		value: mode,
@@ -2460,13 +2461,14 @@ function buildScopeLabel(
 
 /** Format optional worktree branch/outcome metadata; empty when absent. */
 function formatWorktreeMeta(
-	info: { gitBranch?: string; worktreeOutcome?: string },
+	info: { gitBranch?: string; worktreeOutcome?: string; dryRun?: boolean },
 	theme: Theme,
 ): string {
 	if (!info.worktreeOutcome) return "";
+	const dryTag = info.dryRun ? " · dry-run" : "";
 	const label = info.gitBranch
-		? `branch ${info.gitBranch} (${info.worktreeOutcome})`
-		: `worktree: ${info.worktreeOutcome}`;
+		? `branch ${info.gitBranch} (${info.worktreeOutcome}${dryTag})`
+		: `worktree: ${info.worktreeOutcome}${dryTag}`;
 	return theme.fg("dim", label);
 }
 

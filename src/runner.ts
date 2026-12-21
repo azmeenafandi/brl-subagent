@@ -50,7 +50,7 @@ import { createLogger, type Logger } from "./logging";
 import { buildEngineeringBarSection } from "./engineering-bar";
 import { readRequiredGuard, resolveGuardPath } from "./background-guard";
 import { sandboxExtensionEntryPath } from "./sandbox-extension";
-import { probeOsSandbox } from "./sandbox-os";
+import { probeSandboxTier } from "./prelude";
 import { SANDBOX_POLICY_ENV_KEY, removeSandboxManifest, resolveSandboxPolicy, writeSandboxManifest } from "./sandbox-policy";
 import { SCRATCH_ENV_KEY, prepareRunScratch } from "./scratch-spawn";
 import { extractMessages, formatPendingMessages, type Intercom } from "./messaging";
@@ -1422,10 +1422,11 @@ export async function runSubagent(
 		};
 	}
 
-	// #684 M2: Foreground Tier 1 OS sandbox preparation (fail-closed pre-spawn).
+	// #684 M2/M3: Foreground sandbox preparation ("os" Tier 1 or "docker" Tier 2; fail-closed pre-spawn).
 	let sandboxManifestPath: string | undefined;
 	let sandboxExtraArgs: string[] = [];
-	const useOsSandbox = sandboxOptions?.sandbox === "os";
+	const sandboxOpts = sandboxOptions;
+	const sandboxTier = sandboxOpts?.sandbox === "os" || sandboxOpts?.sandbox === "docker" ? sandboxOpts.sandbox : undefined;
 	let tmpDir: string | null = null;
 	let tmpFilePath: string | null = null;
 	const result: SubagentResult = {
@@ -1433,11 +1434,12 @@ export async function runSubagent(
 		usage: { ...EMPTY_USAGE },
 		exitCode: 0,
 		stderr: "",
-		...(useOsSandbox ? { sandbox: "os" as const } : {}),
+		...(sandboxTier ? { sandbox: sandboxTier } : {}),
 	};
 
 	try {
-		if (useOsSandbox) {
+		if (sandboxTier && sandboxOpts) {
+			const tierLabel = sandboxTier === "docker" ? "Docker" : "OS";
 			const sandboxFail = (error: string): SubagentResult => ({
 				messages: [],
 				usage: { ...EMPTY_USAGE },
@@ -1447,14 +1449,14 @@ export async function runSubagent(
 				errorCategory: "crash",
 			});
 			if (!runId || !scratch?.ok) {
-				return sandboxFail("OS sandbox requires a runId and writable per-run scratch directory.");
+				return sandboxFail(`${tierLabel} sandbox requires a runId and writable per-run scratch directory.`);
 			}
-			const probe = probeOsSandbox();
+			const probe = probeSandboxTier(sandboxTier, { projectRoot: sandboxOpts.projectRoot });
 			if (!probe.ok) {
 				return sandboxFail(`Sandbox pre-flight failed (${probe.code}): ${probe.error}`);
 			}
 			let guardPath: string | null = null;
-			const guardRoot = sandboxOptions.conductorCwd ?? sandboxOptions.projectRoot ?? cwd;
+			const guardRoot = sandboxOpts.conductorCwd ?? sandboxOpts.projectRoot ?? cwd;
 			try {
 				const guardName = readRequiredGuard(guardRoot);
 				if (guardName !== null) {
@@ -1470,15 +1472,16 @@ export async function runSubagent(
 
 			const resolvedPolicy = resolveSandboxPolicy({
 				runId,
-				tier: "os",
+				tier: sandboxTier,
 				cwd,
 				runScratchDir: scratch.runDir,
-				repoRoot: sandboxOptions.repoRoot,
-				projectRoot: sandboxOptions.projectRoot,
-				sharedLinks: sandboxOptions.sharedLinks,
-				explicitReadOnlyPaths: sandboxOptions.readOnlyPaths,
-				network: sandboxOptions.network,
+				repoRoot: sandboxOpts.repoRoot,
+				projectRoot: sandboxOpts.projectRoot,
+				sharedLinks: sandboxOpts.sharedLinks,
+				explicitReadOnlyPaths: sandboxOpts.readOnlyPaths,
+				network: sandboxOpts.network,
 				noBuiltinTools: toolOptions?.noBuiltinTools,
+				...(probe.image ? { dockerImage: probe.image } : {}),
 				envOverrides: policyEnvOverrides,
 				log,
 			});
@@ -1541,7 +1544,7 @@ ${msgBlock}`;
 			taskPreview: task.slice(0, 80),
 			hasSystemPrompt: childSystemPrompt.trim().length > 0,
 			timeout,
-			...(useOsSandbox ? { sandbox: "os" } : {}),
+			...(sandboxTier ? { sandbox: sandboxTier } : {}),
 		});
 
 		const exitCode = await new Promise<number>((resolve) => {

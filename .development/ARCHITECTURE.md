@@ -115,10 +115,11 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `run-registry.ts` | Durable per-run in-flight registry + the single run-record persist choke point that mirrors into it. |
 | `runner.ts` | Foreground execution: spawns the `pi` subprocess, parses its JSON-line stream, and folds usage. |
 | `runtime.ts` | The per-invocation runtime context (pi, log, state) the composition root builds once and hands to the mode runners. |
+| `sandbox-docker.ts` | Tier 2 Docker SandboxBackend — explicit-image fail-closed preflight, ephemeral per-command `docker run --rm` argv, and shared host-side file containment. |
 | `sandbox-extension.ts` | Internal non-discoverable Pi extension for swapped-operations OS sandboxing and background bash env/BRL_SCRATCH parity. |
 | `sandbox-fs.ts` | Pure-fs realpath-verified filesystem containment and Pi file-tool operations for SandboxBackend. |
 | `sandbox-os.ts` | Tier 1 OS SandboxBackend using Linux bubblewrap (bwrap) and macOS Seatbelt (sandbox-exec) with cached live preflight. |
-| `sandbox-policy.ts` | SandboxBackend contract, Tier 1 OS sandbox policy resolution, credential denylist, and 0o600 per-run manifest I/O. |
+| `sandbox-policy.ts` | SandboxBackend contract, sandbox policy resolution (Tier 1 OS + Tier 2 Docker), credential denylist, and 0o600 per-run manifest I/O. |
 | `sanitize.ts` | Input validation, environment allowlisting, and output sanitization (task, cwd, outputFile, agent ids). |
 | `scheduler.ts` | Dependency-graph scheduler: cycle detection, topological waves, and graph validation. |
 | `schema.ts` | The registered `delegate_task` parameter schema — the single source of truth for its types. |
@@ -145,7 +146,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `worktree-report.ts` | Formats the read-only worktree state a failed or stopped run may have left behind (issue #474). |
 | `worktree-state.ts` | Durable per-run worktree state store (ADR 0026 pattern): write-ahead WorktreeRecord persistence, guarded boot reconciliation, shared terminal/abandon cleanup, and 30-day age sweep. |
 
-**72 modules** — every one is listed because a new module without a purpose fails CI.
+**73 modules** — every one is listed because a new module without a purpose fails CI.
 
 <!-- END GENERATED: module-map -->
 

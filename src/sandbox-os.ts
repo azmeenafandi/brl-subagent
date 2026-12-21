@@ -20,17 +20,20 @@
  */
 
 import type { BashOperations, BashSpawnContext, BashSpawnHook, FindOperations } from "@earendil-works/pi-coding-agent";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { accessSync, constants as fsConstants, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { constants as osConstants, homedir } from "node:os";
-import { delimiter, join, relative, sep } from "node:path";
+import { delimiter, join } from "node:path";
 import {
+	assertFdGlobSucceeded,
 	assertReadablePath,
+	buildFdGlobArgs,
 	createContainedFindFallback,
 	createSandboxEditOperations,
 	createSandboxLsOperations,
 	createSandboxReadOperations,
 	createSandboxWriteOperations,
+	parseFdGlobOutput,
 } from "./sandbox-fs";
 import {
 	SANDBOX_POLICY_ENV_KEY,
@@ -348,6 +351,145 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, privateTmpDir?: stri
 }
 
 // ---------------------------------------------------------------------------
+// Shared spawned-process helper (used by Tier 1 OS and Tier 2 Docker backends)
+// ---------------------------------------------------------------------------
+
+/** Options for spawning a confined tool process (OS sandbox wrapper or Docker CLI). */
+export interface SandboxProcessSpawnOptions {
+	command: string;
+	args: readonly string[];
+	cwd: string;
+	env: NodeJS.ProcessEnv;
+	execOpts: SandboxExecOptions;
+	detached?: boolean;
+	/** Optional hook invoked as soon as an abort/timeout kill is triggered (e.g. docker rm -f). */
+	onTerminate?: () => void;
+}
+
+/**
+ * Spawn a process with the shared confined-process contract: ignore stdin,
+ * capture stdout/stderr, optional separate stderr handler, timeout in SECONDS
+ * (`SandboxExecOptions.timeout`), abort-signal handling, and SIGTERM → grace →
+ * SIGKILL escalation against the child's process group when `detached` is set.
+ */
+export function spawnSandboxedProcess(input: SandboxProcessSpawnOptions): Promise<SandboxExecResult> {
+	const { command, args, cwd, env, execOpts } = input;
+	return new Promise<SandboxExecResult>((resolvePromise, rejectPromise) => {
+		const child: ChildProcess = spawn(command, [...args], {
+			cwd,
+			env,
+			shell: false,
+			stdio: ["ignore", "pipe", "pipe"],
+			detached: input.detached === true,
+		});
+
+		let settled = false;
+		let timedOut = false;
+		let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+		let terminated = false;
+
+		const killChildTree = (): void => {
+			if (input.onTerminate && !terminated) {
+				terminated = true;
+				try {
+					input.onTerminate();
+				} catch {
+					// Best-effort cleanup hook.
+				}
+			}
+			const pid = child.pid;
+			if (pid === undefined) return;
+			try {
+				process.kill(-pid, "SIGTERM");
+			} catch {
+				try {
+					child.kill("SIGTERM");
+				} catch {
+					// Already exited.
+				}
+			}
+			const forceTimer = setTimeout(() => {
+				if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
+					try {
+						process.kill(-child.pid, "SIGKILL");
+					} catch {
+						try {
+							child.kill("SIGKILL");
+						} catch {
+							// Already exited.
+						}
+					}
+				}
+			}, 500);
+			forceTimer.unref();
+		};
+
+		const cleanup = (): void => {
+			if (timeoutHandle) {
+				clearTimeout(timeoutHandle);
+				timeoutHandle = undefined;
+			}
+			if (execOpts.signal) {
+				execOpts.signal.removeEventListener("abort", onAbort);
+			}
+		};
+
+		const onAbort = (): void => {
+			killChildTree();
+		};
+
+		if (execOpts.signal) {
+			if (execOpts.signal.aborted) {
+				onAbort();
+			} else {
+				execOpts.signal.addEventListener("abort", onAbort, { once: true });
+			}
+		}
+
+		if (execOpts.timeout !== undefined && Number.isFinite(execOpts.timeout) && execOpts.timeout > 0) {
+			timeoutHandle = setTimeout(() => {
+				timedOut = true;
+				killChildTree();
+			}, execOpts.timeout * 1000);
+		}
+
+		if (execOpts.onData) {
+			child.stdout?.on("data", execOpts.onData);
+			if (!execOpts.onStderr) {
+				child.stderr?.on("data", execOpts.onData);
+			}
+		}
+		if (execOpts.onStderr) {
+			child.stderr?.on("data", execOpts.onStderr);
+		}
+
+		child.once("error", (err) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			rejectPromise(err);
+		});
+
+		child.once("close", (code, sig) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			if (execOpts.signal?.aborted) {
+				rejectPromise(new Error("aborted"));
+				return;
+			}
+			if (timedOut) {
+				rejectPromise(new Error(`timeout:${execOpts.timeout}`));
+				return;
+			}
+			const sigNum = sig ? osConstants.signals[sig] : undefined;
+			const resolvedCode = code ?? (sigNum !== undefined ? 128 + sigNum : 1);
+			resolvePromise({ exitCode: resolvedCode });
+		});
+	});
+}
+
+// ---------------------------------------------------------------------------
 // Tier 1 OS SandboxBackend factory
 // ---------------------------------------------------------------------------
 
@@ -415,108 +557,13 @@ export function createOsSandboxBackend(
 			spawnArgs = ["-p", profile, binary, ...args];
 		}
 
-		return new Promise<SandboxExecResult>((resolvePromise, rejectPromise) => {
-			const child = spawn(spawnBin, spawnArgs, {
-				cwd: verifiedCwd,
-				env: spawnEnv,
-				shell: false,
-				stdio: ["ignore", "pipe", "pipe"],
-				detached: true,
-			});
-
-			let settled = false;
-			let timedOut = false;
-			let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-
-			const killChildTree = (): void => {
-				if (child.pid === undefined) return;
-				try {
-					process.kill(-child.pid, "SIGTERM");
-				} catch {
-					try {
-						child.kill("SIGTERM");
-					} catch {
-						// Already exited.
-					}
-				}
-				const forceTimer = setTimeout(() => {
-					if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
-						try {
-							process.kill(-child.pid, "SIGKILL");
-						} catch {
-							try {
-								child.kill("SIGKILL");
-							} catch {
-								// Already exited.
-							}
-						}
-					}
-				}, 500);
-				forceTimer.unref();
-			};
-
-			const cleanup = (): void => {
-				if (timeoutHandle) {
-					clearTimeout(timeoutHandle);
-					timeoutHandle = undefined;
-				}
-				if (execOpts.signal) {
-					execOpts.signal.removeEventListener("abort", onAbort);
-				}
-			};
-
-			const onAbort = (): void => {
-				killChildTree();
-			};
-
-			if (execOpts.signal) {
-				if (execOpts.signal.aborted) {
-					onAbort();
-				} else {
-					execOpts.signal.addEventListener("abort", onAbort, { once: true });
-				}
-			}
-
-			if (execOpts.timeout !== undefined && Number.isFinite(execOpts.timeout) && execOpts.timeout > 0) {
-				timeoutHandle = setTimeout(() => {
-					timedOut = true;
-					killChildTree();
-				}, execOpts.timeout * 1000);
-			}
-
-			if (execOpts.onData) {
-				child.stdout?.on("data", execOpts.onData);
-				if (!execOpts.onStderr) {
-					child.stderr?.on("data", execOpts.onData);
-				}
-			}
-			if (execOpts.onStderr) {
-				child.stderr?.on("data", execOpts.onStderr);
-			}
-
-			child.once("error", (err) => {
-				if (settled) return;
-				settled = true;
-				cleanup();
-				rejectPromise(err);
-			});
-
-			child.once("close", (code, sig) => {
-				if (settled) return;
-				settled = true;
-				cleanup();
-				if (execOpts.signal?.aborted) {
-					rejectPromise(new Error("aborted"));
-					return;
-				}
-				if (timedOut) {
-					rejectPromise(new Error(`timeout:${execOpts.timeout}`));
-					return;
-				}
-				const sigNum = sig ? osConstants.signals[sig] : undefined;
-				const resolvedCode = code ?? (sigNum !== undefined ? 128 + sigNum : 1);
-				resolvePromise({ exitCode: resolvedCode });
-			});
+		return spawnSandboxedProcess({
+			command: spawnBin,
+			args: spawnArgs,
+			cwd: verifiedCwd,
+			env: spawnEnv,
+			execOpts,
+			detached: true,
 		});
 	};
 
@@ -549,32 +596,19 @@ export function createOsSandboxBackend(
 				if (!fdBin) {
 					return fallback.glob(pattern, verifiedRoot, opts);
 				}
-				const fdArgs = ["--glob", "--color=never", "--hidden", "--exclude", ".git", "--max-results", String(opts.limit)];
-				if (pattern.includes("/")) {
-					fdArgs.push("--full-path");
-				}
-				for (const ig of opts.ignore) {
-					const cleaned = ig.replace(/^\*\*\/|\/\*\*$/g, "");
-					if (cleaned) fdArgs.push("--exclude", cleaned);
-				}
-				fdArgs.push("--", pattern, verifiedRoot);
+				const fdArgs = buildFdGlobArgs(pattern, verifiedRoot, opts);
 				const chunks: Buffer[] = [];
+				const stderrChunks: Buffer[] = [];
 				const { exitCode: fdStatus } = await execBinary(fdBin, fdArgs, verifiedRoot, {
 					onData: (buf) => chunks.push(buf),
-					onStderr: () => {},
+					onStderr: (buf) => stderrChunks.push(buf),
 				});
-				if (fdStatus !== 0 && chunks.length === 0) {
-					return [];
-				}
-				return Buffer.concat(chunks)
-					.toString("utf8")
-					.split(/\r?\n/)
-					.map((line) => line.trim())
-					.filter(Boolean)
-					.map((entry) => {
-						const rel = relative(verifiedRoot, entry);
-						return rel && !rel.startsWith("..") ? rel.split(sep).join("/") : entry;
-					});
+				assertFdGlobSucceeded(
+					fdStatus,
+					Buffer.concat(stderrChunks).toString("utf8"),
+					"the OS sandbox",
+				);
+				return parseFdGlobOutput(Buffer.concat(chunks).toString("utf8"), verifiedRoot);
 			},
 		};
 	};

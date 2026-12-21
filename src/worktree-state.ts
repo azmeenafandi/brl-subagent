@@ -59,6 +59,8 @@ export interface WorktreeRecord {
 	kind: "background" | "foreground";
 	/** Effective policy persisted so transport auto-retry (incl. fan-out) preserves it. */
 	worktreePolicy?: WorktreeRecordPolicy;
+	/** #684 M3: preview run — cleanup deletes the work branch too (unconditional discard). */
+	dryRun?: boolean;
 	/** Provisioned relative symlink paths to unlink before `commitAll` / diff capture. */
 	sharedLinks: string[];
 	owner: ProcessOwner;
@@ -120,6 +122,7 @@ function isWorktreeRecord(value: unknown): value is WorktreeRecord {
 	if (v.worktreePolicy !== undefined && (typeof v.worktreePolicy !== "string" || !VALID_POLICIES.has(v.worktreePolicy))) {
 		return false;
 	}
+	if (v.dryRun !== undefined && typeof v.dryRun !== "boolean") return false;
 	if (!Array.isArray(v.sharedLinks) || !v.sharedLinks.every((item) => typeof item === "string")) {
 		return false;
 	}
@@ -234,6 +237,8 @@ export interface WorktreeCleanupDeps {
 	commitAll(cwd: string, message: string): { ok: true; sha: string } | { ok: false; error: string };
 	removeWorktree(repoRoot: string, worktreePath: string): { ok: true } | { ok: false; error: string };
 	pruneWorktrees(repoRoot: string): { ok: true } | { ok: false; error: string };
+	/** Optional branch deletion used ONLY for dryRun records (unconditional discard). */
+	deleteBranch?(repoRoot: string, branch: string): { ok: true } | { ok: false; error: string };
 }
 
 /** Result of `cleanupRecordedWorktree`. */
@@ -244,6 +249,15 @@ export type WorktreeCleanupResult =
 	| { status: "failed"; workBranch: string; error: string };
 
 const PRESERVE_COMMIT_MESSAGE = "brl-subagent: preserve interrupted work";
+
+function deleteDryRunBranch(record: WorktreeRecord, repoRoot: string, deps: WorktreeCleanupDeps): void {
+	if (!record.dryRun || !deps.deleteBranch) return;
+	try {
+		deps.deleteBranch(repoRoot, record.workBranch);
+	} catch {
+		// Best-effort branch discard (missing branch or transient git error).
+	}
+}
 
 function cleanupWorktreeRecord(
 	record: WorktreeRecord,
@@ -267,6 +281,7 @@ function cleanupWorktreeRecord(
 		} catch {
 			// Best-effort metadata prune.
 		}
+		deleteDryRunBranch(record, repoRoot, deps);
 		clearWorktreeState(record.runId);
 		return { status: "cleaned", workBranch: record.workBranch, committed: false, removed: false };
 	}
@@ -322,6 +337,7 @@ function cleanupWorktreeRecord(
 	} catch {
 		// Best-effort metadata prune.
 	}
+	deleteDryRunBranch(record, repoRoot, deps);
 	clearWorktreeState(record.runId);
 	return { status: "cleaned", workBranch: record.workBranch, committed, removed: true };
 }
@@ -421,6 +437,7 @@ function reconcileEntry(entry: WorktreeStateEntry, deps: WorktreeStateDeps): Wor
 		} catch {
 			// Best-effort prune.
 		}
+		deleteDryRunBranch(record, repoRoot, deps);
 		clearWorktreeState(record.runId);
 		return { ...identity, verdict: "already-gone" };
 	}

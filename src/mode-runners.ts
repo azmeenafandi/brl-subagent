@@ -84,6 +84,7 @@ import {
 	type WorktreePolicy,
 } from "./types";
 import { displayTaskName, mergeSubTaskParams, type MergedSubTaskParams } from "./unit-params";
+import { formatStructuredDiffSummary, parseDiff } from "./diff";
 import { createUnitRun, finalizeUnitRun, finalizeUnitRunCrash, makeLiveOnUpdate, pruneHistoryIfNeeded, registerLiveRun } from "./unit-run";
 
 /**
@@ -214,6 +215,8 @@ function toSubTaskResult(
 	| "gitDiff"
 	| "worktreeOutcome"
 	| "worktreeState"
+	| "dryRun"
+	| "diffFiles"
 > {
 	return {
 		exitCode: result.exitCode,
@@ -229,6 +232,8 @@ function toSubTaskResult(
 		gitBranch: result.gitBranch,
 		gitDiff: result.gitDiff,
 		...(result.worktreeOutcome ? { worktreeOutcome: result.worktreeOutcome } : {}),
+		...(result.dryRun ? { dryRun: true } : {}),
+		...(result.diffFiles ? { diffFiles: result.diffFiles } : {}),
 		...(isSubagentError(result)
 			? {
 					worktreeState: result.worktreeOutcome
@@ -580,9 +585,9 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				// foreground live entry (the #130 invariant gap that swept
 				// graph/chain entries immediately).
 				const chainSandboxMeta =
-					globalParams.resolvedSandbox === "os"
+					globalParams.resolvedSandbox !== "none"
 						? {
-								sandbox: "os" as const,
+								sandbox: globalParams.resolvedSandbox,
 								sandboxNetwork: globalParams.resolvedSandboxNetwork,
 								sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
 							}
@@ -640,9 +645,9 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 						run.childMarker,
 						// Issue #511 (U2): the run record's id names the scratch directory.
 						run.id,
-						globalParams.resolvedSandbox === "os"
+						globalParams.resolvedSandbox !== "none"
 							? {
-									sandbox: "os",
+									sandbox: globalParams.resolvedSandbox,
 									network: globalParams.resolvedSandboxNetwork,
 									readOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
 									projectRoot: stepCwds[i],
@@ -953,11 +958,12 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			// monitor drill-in shows per-unit priority and a post-hoc audit
 			// trail exists per subtask (mirrors single-mode run persistence).
 			const parallelSandboxMeta =
-				globalParams.resolvedSandbox === "os"
+				globalParams.resolvedSandbox !== "none"
 					? {
-							sandbox: "os" as const,
+							sandbox: globalParams.resolvedSandbox,
 							sandboxNetwork: globalParams.resolvedSandboxNetwork,
 							sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+							dryRun: globalParams.resolvedDryRun,
 						}
 					: undefined;
 			const { runId, run } = createUnitRun(
@@ -1005,7 +1011,9 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			// output…" for the whole run (mirrors single mode's liveOnUpdate).
 			const taskOnUpdate = makeLiveOnUpdate(state, runId, onUpdate);
 
-			const effectivePolicy: WorktreePolicy = merged.worktreePolicy ?? "keep-branch";
+			const effectivePolicy: WorktreePolicy = globalParams.resolvedDryRun
+				? "diff-and-discard"
+				: (merged.worktreePolicy ?? "keep-branch");
 			let worktreeHandle: WorktreeHandle | undefined;
 
 			// Run subagent — the post-spawn body is crash-protected (issue #119
@@ -1021,6 +1029,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 						hostCwd: unitCwd,
 						kind: "foreground",
 						worktreePolicy: effectivePolicy,
+						...(globalParams.resolvedDryRun ? { dryRun: true } : {}),
 						owner: run.owner ?? currentProcessOwner(),
 						log,
 					});
@@ -1060,9 +1069,9 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					run.childMarker,
 					// Issue #511 (U2): the run record's id names the scratch directory.
 					run.id,
-					globalParams.resolvedSandbox === "os"
+					globalParams.resolvedSandbox !== "none"
 						? {
-								sandbox: "os",
+								sandbox: globalParams.resolvedSandbox,
 								network: globalParams.resolvedSandboxNetwork,
 								readOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
 								repoRoot: worktreeHandle?.repoRoot ?? unitRepoRoot,
@@ -1084,6 +1093,10 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					result.gitBranch = wtSettled.gitBranch;
 					result.gitDiff = wtSettled.gitDiff;
 					result.worktreeOutcome = wtSettled.worktreeOutcome;
+					if (globalParams.resolvedDryRun) {
+						result.dryRun = true;
+						if (result.gitDiff) result.diffFiles = parseDiff(result.gitDiff);
+					}
 				}
 
 				// Fill SubTaskResult (one shared field mapping — issue #376/D3).
@@ -1296,6 +1309,10 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					text:
 						JSON.stringify(parallelDetails, null, 2) +
 						formatParallelWorktreeSummary(finalResults) +
+						finalResults
+							.filter((r) => r.dryRun && r.diffFiles?.length)
+							.map((r) => `\n\n${r.label ? `${r.label}: ` : ""}${formatStructuredDiffSummary(r.diffFiles ?? [])}`)
+							.join("") +
 						formatValidationWarnings(taskWarnings),
 				},
 			],
@@ -1554,9 +1571,9 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					// foreground live entry (the #130 invariant gap that swept
 					// graph/chain entries immediately).
 					const graphSandboxMeta =
-						globalParams.resolvedSandbox === "os"
+						globalParams.resolvedSandbox !== "none"
 							? {
-									sandbox: "os" as const,
+									sandbox: globalParams.resolvedSandbox,
 									sandboxNetwork: globalParams.resolvedSandboxNetwork,
 									sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
 								}
@@ -1610,9 +1627,9 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 							run.childMarker,
 							// Issue #511 (U2): the run record's id names the scratch directory.
 							run.id,
-							globalParams.resolvedSandbox === "os"
+							globalParams.resolvedSandbox !== "none"
 								? {
-										sandbox: "os",
+										sandbox: globalParams.resolvedSandbox,
 										network: globalParams.resolvedSandboxNetwork,
 										readOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
 										projectRoot: nodeCwd,

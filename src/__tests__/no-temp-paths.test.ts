@@ -170,6 +170,11 @@ const ALLOWED_TMP_MOUNTS: ReadonlyArray<{ file: string; lineMatch: RegExp; reaso
 		lineMatch: /^"\/tmp",$/,
 		reason: "bwrap `--tmpfs /tmp` mounts an empty private tmpfs inside the container to hide host /tmp (#684 M2)",
 	},
+	{
+		file: join(SRC, "sandbox-docker.ts"),
+		lineMatch: /^args\.push\("--workdir", cwd, "--tmpfs", "\/tmp"\);$/,
+		reason: "Docker `--tmpfs /tmp` mounts an empty private tmpfs inside the ephemeral container to hide host /tmp (#684 M3)",
+	},
 ];
 
 describe("no shipped module uses the system temp directory (issue #511, U5)", () => {

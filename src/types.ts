@@ -280,7 +280,7 @@ export function isWorktreePolicy(value: unknown): value is WorktreePolicy {
 	return typeof value === "string" && (WORKTREE_POLICIES as readonly string[]).includes(value);
 }
 
-export const SANDBOX_MODES = ["none", "os"] as const;
+export const SANDBOX_MODES = ["none", "os", "docker"] as const;
 export type SandboxMode = (typeof SANDBOX_MODES)[number];
 
 export function isSandboxMode(value: unknown): value is SandboxMode {
@@ -428,6 +428,7 @@ export interface SnapshotParams {
 	sandboxReadOnlyPaths?: string[];
 	approvalMode?: string;
 	force?: boolean;
+	dryRun?: boolean;
 	/**
 	 * Issue #401: the original, un-prefixed task — recorded ONLY by the transport
 	 * auto-retry spawn site, whose child record's `task` also carries the resume
@@ -536,6 +537,8 @@ export interface SubagentRun {
 	fullOutput?: string;
 	/** #684 M2: execution sandbox tier active for this run. */
 	sandbox?: SandboxMode;
+	/** #684 M3: true when this run executed as a preview (worktree + unconditional discard). */
+	dryRun?: boolean;
 	originalParams?: SnapshotParams & {
 		/** Issue #179 (D1/D2): classification stamped by the failure paths. */
 		errorCategory?: ErrorCategory;
@@ -619,6 +622,10 @@ export interface SubagentResult {
 	worktreeOutcome?: string;
 	// #684 M2: Execution sandbox mode active for this run
 	sandbox?: SandboxMode;
+	/** #684 M3: true when this run executed as a preview (worktree + unconditional discard). */
+	dryRun?: boolean;
+	/** #684 M3: structured per-file diff for preview runs, parsed from `gitDiff`. */
+	diffFiles?: FileDiff[];
 	// P4: Change approval workflow
 	approved?: boolean;
 }
@@ -669,6 +676,9 @@ export interface SubTaskResult {
 	gitBranch?: string;
 	gitDiff?: string;
 	worktreeOutcome?: string;
+	/** #684 M3: preview-run marker and structured diff. */
+	dryRun?: boolean;
+	diffFiles?: FileDiff[];
 	/**
 	 * Issue #474: the worktree-state block for a FAILED unit, probed at that
 	 * unit's OWN cwd (a step may declare one, distinct from the dispatch cwd).
@@ -982,6 +992,8 @@ export interface BackgroundAgent {
 	workBranch?: string;
 	/** #684 M2: execution sandbox tier active for this background run. */
 	sandbox?: SandboxMode;
+	/** #684 M3: preview-run marker (worktree + unconditional discard). */
+	dryRun?: boolean;
 	/** @internal — session reference for live monitor polling */
 	_sessionRef?: import('@earendil-works/pi-coding-agent').AgentSession;
 	/**
@@ -1380,7 +1392,7 @@ export function isSubagentStateShape(value: unknown): value is SubagentState {
 		if (!isGitMode(v.gitMode)) return false;
 	}
 
-	// sandbox must be "none" or "os" if present
+	// sandbox must be one of SANDBOX_MODES if present
 	if (v.sandbox !== undefined) {
 		if (!isSandboxMode(v.sandbox)) return false;
 	}

@@ -66,6 +66,7 @@ import {
 } from "./types";
 import { getHeadBranch, getRepoRoot } from "./git";
 import { probeOsSandbox } from "./sandbox-os";
+import { probeDockerSandbox } from "./sandbox-docker";
 import { validateCwd, validateOutputFile } from "./sanitize";
 import { validatePreTask, type ValidateConfig } from "./validate";
 import { modelIsAvailable, parseModelString } from "./model-availability";
@@ -279,22 +280,45 @@ export function invalidSandboxRejection(
 /** Injectable sandbox preflight probe seam for unit tests. */
 export interface SandboxPreflightDeps {
 	probeOsSandbox?: typeof probeOsSandbox;
+	probeDockerSandbox?: typeof probeDockerSandbox;
+	/** Project root used to resolve `brl-subagent.sandboxDockerImage` for Docker preflight. */
+	projectRoot?: string;
+	/** Environment override seam (tests inject `BRL_SANDBOX_DOCKER_IMAGE`). */
+	env?: NodeJS.ProcessEnv;
 }
 
 /**
- * Fail-closed pre-registration OS sandbox preflight (D6): refuses pre-spawn for
+ * Probe the requested sandbox tier. Returns the probe result (whose `image`
+ * carries the resolved Docker image on Tier 2 success).
+ */
+export function probeSandboxTier(
+	sandbox: "os" | "docker",
+	deps: SandboxPreflightDeps = {},
+) {
+	if (sandbox === "docker") {
+		return (deps.probeDockerSandbox ?? probeDockerSandbox)({
+			...(deps.projectRoot !== undefined ? { projectRoot: deps.projectRoot } : {}),
+			...(deps.env !== undefined ? { env: deps.env } : {}),
+		});
+	}
+	return (deps.probeOsSandbox ?? probeOsSandbox)();
+}
+
+/**
+ * Fail-closed pre-registration sandbox preflight (D6): refuses pre-spawn for
  * ALL sources (explicit call param, preset, and `SubagentState.config.sandbox`)
- * whenever `sandbox === "os"` and the host lacks a working OS sandbox binary.
+ * whenever the requested tier is unavailable — missing OS sandbox binary, or
+ * missing Docker image config/binary/daemon/local image.
  */
 export function validateSandboxPreflight(
 	sandbox: SandboxMode,
 	log: Logger,
 	deps: SandboxPreflightDeps = {},
 ): { ok: true } | { ok: false; error: ToolResult<undefined> } {
-	if (sandbox !== "os") return { ok: true };
-	const probe = (deps.probeOsSandbox ?? probeOsSandbox)();
+	if (sandbox === "none") return { ok: true };
+	const probe = probeSandboxTier(sandbox, deps);
 	if (!probe.ok) {
-		log.warn("OS sandbox preflight failed — refusing spawn (fail-closed)", {
+		log.warn(`${sandbox === "docker" ? "Docker" : "OS"} sandbox preflight failed — refusing spawn (fail-closed)`, {
 			code: probe.code,
 			error: probe.error,
 		});
@@ -304,6 +328,33 @@ export function validateSandboxPreflight(
 		};
 	}
 	return { ok: true };
+}
+
+/**
+ * Runtime guard for `dryRun` + `gitMode`/dispatch-shape conflicts. Dry-run
+ * always requires the disposable linked worktree (single or tasks shapes);
+ * explicit `gitMode: "none" | "branch"` or a chain/graph batch is rejected
+ * pre-spawn.
+ */
+export function invalidDryRunRejection(input: {
+	dryRun: unknown;
+	gitMode: unknown;
+	shape?: "single" | "parallel" | "chain" | "graph";
+}): ToolResult<undefined> | undefined {
+	if (input.dryRun !== true) return undefined;
+	if (input.gitMode === "none" || input.gitMode === "branch") {
+		return rejection(
+			`dryRun: true requires an isolated worktree and cannot be combined with gitMode '${input.gitMode}'. ` +
+				`Omit gitMode or pass 'worktree'.`,
+		);
+	}
+	if (input.shape === "chain" || input.shape === "graph") {
+		return rejection(
+			`dryRun: true is not supported with ${input.shape} mode (gitMode 'worktree' is unsupported for ${input.shape}). ` +
+				`Use single or tasks mode.`,
+		);
+	}
+	return undefined;
 }
 
 export type UnitWorktreePreflightOutcome =

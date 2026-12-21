@@ -253,26 +253,35 @@ export const delegateTaskParamsSchema = Type.Object({
 					[
 						Type.Literal("none"),
 						Type.Literal("os"),
+						Type.Literal("docker"),
 					],
 					{
 						description:
 							"Execution sandbox tier for this subagent call: " +
 							"'os' enforces Tier 1 OS containment (Linux bwrap / macOS sandbox-exec) across file tools, search tools, and bash, masking host credentials and blocking .git writes; " +
-							"'none' (default) runs unsandboxed. Fails closed pre-spawn if 'os' is requested on an unsupported host or without a working sandbox binary.",
+							"'docker' enforces Tier 2 containment by running bash/find/grep in an ephemeral docker run --rm container with only policy roots mounted at identical host paths (requires an explicit image from brl-subagent.sandboxDockerImage or BRL_SANDBOX_DOCKER_IMAGE; never implicitly pulls); " +
+							"'none' (default) runs unsandboxed. Fails closed pre-spawn if the requested tier's binary/daemon/image is unavailable.",
 					},
 				),
 			),
 			sandboxNetwork: Type.Optional(
 				Type.Boolean({
 					description:
-						"Allow outbound network access inside an OS sandbox (sandbox: 'os'). Default: false (network disabled).",
+						"Allow outbound network access inside a sandbox (sandbox: 'os' or 'docker'). Default: false (network disabled: bwrap --unshare-net / sandbox-exec deny network* / docker --network=none).",
 				}),
 			),
 			sandboxReadOnlyPaths: Type.Optional(
 				Type.Array(Type.String(), {
 					description:
-						"Additional host paths to expose read-only inside an OS sandbox (sandbox: 'os'). " +
+						"Additional host paths to expose read-only inside a sandbox (sandbox: 'os' or 'docker'). " +
 						"Protected host credential paths are always denied even if listed here.",
+				}),
+			),
+			dryRun: Type.Optional(
+				Type.Boolean({
+					description:
+						"Preview mode (default false): run in a disposable managed git worktree, capture the full structured diff, and unconditionally discard the worktree and branch (even on failure or abort) — the host repository and branches stay clean. " +
+						"Composes orthogonally with sandbox 'none' | 'os' | 'docker'. Explicit gitMode 'none'/'branch' and chain/graph modes are rejected pre-spawn; works with single and tasks shapes.",
 				}),
 			),
 			retryOnTimeout: Type.Optional(

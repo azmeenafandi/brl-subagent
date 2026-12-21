@@ -41,6 +41,7 @@ import type { BatchGuardContext } from "./mode-runners";
 import type { RuntimeContext } from "./runtime";
 import type { WorktreeRecord } from "./worktree-state";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { resolve as resolvePath } from "node:path";
 import { repaintStatus } from "./concurrency";
 import { resolveRetryParams } from "./history";
 import { buildMonitoringDegradedParagraph, claimTerminalNotice, sendMonitoringDegradedAdvisory } from "./notify-completion";
@@ -48,6 +49,7 @@ import { resolveDispatchPreset, resolveSubagentParams, snapshotOriginalParams } 
 import {
 	formatValidationWarnings,
 	gateSessionCost,
+	invalidDryRunRejection,
 	invalidSandboxRejection,
 	invalidThinkingLevelRejection,
 	invalidWorktreePolicyRejection,
@@ -160,10 +162,12 @@ interface BackgroundAgentSpawnRequest {
 	retryCause?: RetryCause;
 	// Option B U3 (D4): recovery posture snapshot for the background run.
 	recoveryPosture?: RecoveryMode;
-	// #684 M2: Tier 1 OS execution sandbox options.
+	// #684 M2: execution sandbox options (Tier 1 OS / Tier 2 Docker).
 	sandbox?: SandboxMode;
 	sandboxNetwork?: boolean;
 	sandboxReadOnlyPaths?: string[];
+	// #684 M3: preview mode — disposable worktree + unconditional diff-and-discard.
+	dryRun?: boolean;
 }
 
 /**
@@ -241,6 +245,13 @@ export function createBackgroundPipeline(
 	): Promise<ToolResult<SubagentResult | undefined>> {
 		const taskList: SubTaskParams[] = params.tasks!;
 
+		const dryRunError = invalidDryRunRejection({
+			dryRun: params.dryRun,
+			gitMode: params.gitMode,
+			shape: "parallel",
+		});
+		if (dryRunError) return dryRunError;
+
 		// Session cost limit gates the WHOLE batch before any spawn — same
 		// estimate/limit logic as runParallelMode, scaled by task count.
 		const costError = gateSessionCost({
@@ -307,7 +318,9 @@ export function createBackgroundPipeline(
 		if (callPolicyError) return callPolicyError;
 		const callSandboxError = invalidSandboxRejection(params.sandbox);
 		if (callSandboxError) return callSandboxError;
-		const fanOutSandboxPreflight = validateSandboxPreflight(globalParams.resolvedSandbox, log);
+		const fanOutSandboxPreflight = validateSandboxPreflight(globalParams.resolvedSandbox, log, {
+			projectRoot: resolvePath(ctx.cwd, params.cwd ?? "."),
+		});
 		if (!fanOutSandboxPreflight.ok) return fanOutSandboxPreflight.error;
 
 		// Per-task pre-pass: resolve + validate EVERYTHING before any spawn, so a
@@ -386,7 +399,7 @@ export function createBackgroundPipeline(
 				outputFile: targets.outputFile,
 				gitMode: wtPreflight.effectiveGitMode,
 				worktreeRepoRoot: wtPreflight.repoRoot,
-				worktreePolicy: merged.worktreePolicy ?? "keep-branch",
+				worktreePolicy: globalParams.resolvedDryRun ? "diff-and-discard" : (merged.worktreePolicy ?? "keep-branch"),
 			});
 		}
 
@@ -476,6 +489,7 @@ export function createBackgroundPipeline(
 					sandbox: globalParams.resolvedSandbox,
 					sandboxNetwork: globalParams.resolvedSandboxNetwork,
 					sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+					...(globalParams.resolvedDryRun ? { dryRun: true } : {}),
 					// Retry parity with createUnitRun: snapshot this unit's resolved
 					// values so a retry restores them. The execution-shape fields
 					// (background/gitMode/approvalMode/force) are deliberately NOT
@@ -495,9 +509,10 @@ export function createBackgroundPipeline(
 						excludeTools: merged.toolOptions?.excludeTools,
 						noBuiltinTools: merged.toolOptions?.noBuiltinTools,
 						preset: globalParams.resolvedPreset?.name,
-						...(globalParams.resolvedSandbox === "os" ? { sandbox: "os" as const } : {}),
+						...(globalParams.resolvedSandbox !== "none" ? { sandbox: globalParams.resolvedSandbox } : {}),
 						...(globalParams.resolvedSandboxNetwork !== undefined ? { sandboxNetwork: globalParams.resolvedSandboxNetwork } : {}),
 						...(globalParams.resolvedSandboxReadOnlyPaths !== undefined ? { sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths } : {}),
+						...(globalParams.resolvedDryRun ? { dryRun: true } : {}),
 					}),
 					sanitizeCwd: merged.effectiveCwd,
 					recoveryPosture: state.config.recovery,
@@ -612,6 +627,7 @@ export function createBackgroundPipeline(
 			sandbox: spawn.sandbox,
 			sandboxNetwork: spawn.sandboxNetwork,
 			sandboxReadOnlyPaths: spawn.sandboxReadOnlyPaths,
+			dryRun: spawn.dryRun,
 		});
 		
 		// -----------------------------------------------------------------
@@ -953,6 +969,13 @@ export function createBackgroundPipeline(
 		const bgSandboxError = invalidSandboxRejection(params.sandbox);
 		if (bgSandboxError) return bgSandboxError;
 
+		const bgDryRunError = invalidDryRunRejection({
+			dryRun: params.dryRun,
+			gitMode: params.gitMode,
+			shape: "single",
+		});
+		if (bgDryRunError) return bgDryRunError;
+
 		// Phase 6.5: Background execution — spawn session and return ID immediately.
 		// Resolve the preset and its model BEFORE the background branch so the
 		// preset's model (and system prompt) are honored in background mode.
@@ -1033,7 +1056,9 @@ export function createBackgroundPipeline(
 			}
 
 			// OS execution sandbox preflight — fail closed before any agent/run record exists.
-			const bgSandboxPreflight = validateSandboxPreflight(bgResolved.resolvedSandbox, log);
+			const bgSandboxPreflight = validateSandboxPreflight(bgResolved.resolvedSandbox, log, {
+				projectRoot: targets.cwd,
+			});
 			if (!bgSandboxPreflight.ok) return bgSandboxPreflight.error;
 
 			// C: H1 validation for background mode — reject capability blocks and
@@ -1088,7 +1113,7 @@ export function createBackgroundPipeline(
 				gitMode: effectiveBgGitMode,
 				...(effectiveBgGitMode === "worktree"
 					? {
-							worktreePolicy: bgResolved.resolvedWorktreePolicy,
+							worktreePolicy: bgResolved.resolvedDryRun ? "diff-and-discard" : bgResolved.resolvedWorktreePolicy,
 							worktreeRepoRoot,
 							outputFile: bgResolvedOutputFile,
 							buildSystemPrompt: buildBgPrompt,
@@ -1098,6 +1123,7 @@ export function createBackgroundPipeline(
 				sandbox: bgResolved.resolvedSandbox,
 				sandboxNetwork: bgResolved.resolvedSandboxNetwork,
 				sandboxReadOnlyPaths: bgResolved.resolvedSandboxReadOnlyPaths,
+				...(bgResolved.resolvedDryRun ? { dryRun: true } : {}),
 				originalParams: attemptContext
 					? { ...snapshotOriginalParams(params), task: singleTask }
 					: snapshotOriginalParams(params),

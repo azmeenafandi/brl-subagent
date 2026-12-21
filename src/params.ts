@@ -59,7 +59,7 @@ export const KNOWN_DELEGATE_KEYS = new Set([
 	"outputFile", "label", "model", "timeout", "cwd", "tools",
 	"excludeTools", "noBuiltinTools", "preset", "template", "params",
 	"retryRunId", "gitMode", "worktreePolicy", "sandbox", "sandboxNetwork",
-	"sandboxReadOnlyPaths", "retryOnTimeout", "approvalMode", "background",
+	"sandboxReadOnlyPaths", "dryRun", "retryOnTimeout", "approvalMode", "background",
 	"priority", "chain", "tasks", "graph", "force",
 ] as const);
 
@@ -119,6 +119,7 @@ export function snapshotOriginalParams(params: SnapshotParams): Record<string, u
 		sandboxReadOnlyPaths: params.sandboxReadOnlyPaths,
 		approvalMode: params.approvalMode,
 		force: params.force,
+		dryRun: params.dryRun,
 	};
 }
 
@@ -472,6 +473,7 @@ export type ResolveInputParams = Pick<
 	| "sandbox"
 	| "sandboxNetwork"
 	| "sandboxReadOnlyPaths"
+	| "dryRun"
 	| "approvalMode"
 	| "template"
 	// Capability-block override: carried here so the validation call sites
@@ -576,6 +578,7 @@ export function resolveSubagentParams(
 	resolvedSandbox: SandboxMode;
 	resolvedSandboxNetwork: boolean;
 	resolvedSandboxReadOnlyPaths: string[];
+	resolvedDryRun: boolean;
 	resolvedApprovalMode: ApprovalMode;
 	resolvedPreset?: SubagentPreset;
 	autoRoutedPreset?: SubagentPreset; // set only when autoRoutePreset chose it
@@ -621,11 +624,18 @@ export function resolveSubagentParams(
 	const mergedExcludeTools = params.excludeTools ?? preset?.excludeTools;
 	const mergedNoBuiltinTools = params.noBuiltinTools ?? preset?.noBuiltinTools;
 
-	const resolvedGitMode = resolveGitMode(params.gitMode, preset?.name, state.config.gitMode);
-	const gitModeExplicit = isGitMode(params.gitMode);
-	const resolvedWorktreePolicy: WorktreePolicy | undefined = isWorktreePolicy(params.worktreePolicy)
-		? params.worktreePolicy
-		: undefined;
+	// #684 M3: dryRun always selects the disposable linked worktree (overrides
+	// config defaults and preset-name quirks); explicit conflicts are rejected
+	// pre-spawn by `invalidDryRunRejection`.
+	const resolvedDryRun = params.dryRun === true;
+	const rawGitMode = resolveGitMode(params.gitMode, preset?.name, state.config.gitMode);
+	const resolvedGitMode = resolvedDryRun ? "worktree" : rawGitMode;
+	const gitModeExplicit = resolvedDryRun || isGitMode(params.gitMode);
+	const resolvedWorktreePolicy: WorktreePolicy | undefined = resolvedDryRun
+		? "diff-and-discard"
+		: isWorktreePolicy(params.worktreePolicy)
+			? params.worktreePolicy
+			: undefined;
 	const resolvedSandbox = resolveSandboxMode(params.sandbox, preset?.sandbox, state.config.sandbox);
 	const resolvedSandboxNetwork = (params.sandboxNetwork ?? preset?.sandboxNetwork) === true;
 	const resolvedSandboxReadOnlyPaths = params.sandboxReadOnlyPaths ?? preset?.sandboxReadOnlyPaths ?? [];
@@ -667,6 +677,7 @@ export function resolveSubagentParams(
 		resolvedSandbox,
 		resolvedSandboxNetwork,
 		resolvedSandboxReadOnlyPaths,
+		resolvedDryRun,
 		resolvedApprovalMode,
 		resolvedPreset: preset,
 		autoRoutedPreset,

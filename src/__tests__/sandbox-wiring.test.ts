@@ -544,7 +544,8 @@ describe("params, presets, state, commands, and preflight wiring", () => {
 		const testLog = createLogger("test");
 		expect(invalidSandboxRejection("none")).toBeUndefined();
 		expect(invalidSandboxRejection("os")).toBeUndefined();
-		expect(invalidSandboxRejection("docker")?.isError).toBe(true);
+		expect(invalidSandboxRejection("docker")).toBeUndefined();
+		expect(invalidSandboxRejection("bogus")?.isError).toBe(true);
 
 		mocks.probeOsSandbox.mockReturnValue({
 			ok: false,

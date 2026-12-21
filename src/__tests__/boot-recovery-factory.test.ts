@@ -177,6 +177,44 @@ describe("issue #554 — the boot sweeps stale agent-record temps", () => {
 	});
 });
 
+// =========================================================================
+// #684 M3 review nit — boot-time orphaned Docker sandbox container sweep.
+// =========================================================================
+describe("boot recovery sweeps stale Docker sandbox containers", () => {
+	it("runs the sweep at boot and removes a dead-owner brl-sbx-* container", async () => {
+		const binDir = path.join(env.baseDir, "fake-docker-bin");
+		fs.mkdirSync(binDir, { recursive: true });
+		const callsFile = path.join(binDir, "calls.log");
+		fs.writeFileSync(
+			path.join(binDir, "docker"),
+			`#!/bin/sh
+printf '%s\\n' "$*" >> "${callsFile}"
+if [ "$1" = "ps" ]; then printf 'brl-sbx-boot-1|999999:dead\\n'; exit 0; fi
+if [ "$1" = "rm" ]; then exit 0; fi
+exit 1
+`,
+			{ mode: 0o755 },
+		);
+		const prevPath = process.env.PATH;
+		process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+		setLogCwd(env.testCwd);
+		try {
+			await createBootRecovery(createRuntime(fakePi())).performBootRecovery();
+		} finally {
+			process.env.PATH = prevPath;
+		}
+		const calls = fs.readFileSync(callsFile, "utf8");
+		expect(calls).toContain("ps -a --filter label=brl-sbx.owner");
+		expect(calls).toContain("rm -f brl-sbx-boot-1");
+		const log = fs.readFileSync(
+			path.join(env.testCwd, ".pi", "subagent-logs", "brl-subagent.log"),
+			"utf8",
+		);
+		expect(log).toContain("Boot recovery swept stale Docker sandbox containers");
+		expect(log).toContain("brl-sbx-boot-1");
+	});
+});
+
 describe("abandonProductionRun resolves through the deps it injects (S4)", () => {
 	it("writes the terminal record, flips the agent, retires the registry and prunes the session", async () => {
 		seedInterruptedRun();

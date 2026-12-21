@@ -497,8 +497,11 @@ describe("choice-list current markers", () => {
 	});
 
 	it("sandbox: exactly one marker per list", () => {
-		expect(getSandboxItems(defaultsState()).map((i) => i.label)).toEqual(["none (current)", "os"]);
-		expect(getSandboxItems(fullyConfiguredState()).map((i) => i.label)).toEqual(["none", "os (current)"]);
+		expect(getSandboxItems(defaultsState()).map((i) => i.label)).toEqual(["none (current)", "os", "docker"]);
+		expect(getSandboxItems(fullyConfiguredState()).map((i) => i.label)).toEqual(["none", "os (current)", "docker"]);
+		const dockerState = defaultsState();
+		dockerState.config.sandbox = "docker";
+		expect(getSandboxItems(dockerState).map((i) => i.label)).toEqual(["none", "os", "docker (current)"]);
 	});
 
 	it("completionnotify: exactly one marker per list", () => {

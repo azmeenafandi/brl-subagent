@@ -25,11 +25,13 @@ import {
 	classifyTerminalOutcome,
 	type BackgroundAgent,
 	type BackgroundAgentIdentity,
+	type FileDiff,
 	type SandboxMode,
 	type SubagentRun,
 	type CompletionNotifyMode,
 	type AgentStatus,
 } from "./types";
+import { formatStructuredDiffSummary } from "./diff";
 import { resolveTerminalRunEntry } from "./state";
 import { isTransportFailure } from "./transport-retry";
 
@@ -52,6 +54,8 @@ export interface CompletionMessageDetails {
 	gitBranch?: string;
 	worktreeOutcome?: string;
 	sandbox?: SandboxMode;
+	dryRun?: boolean;
+	diffFiles?: FileDiff[];
 }
 
 export interface CompletionMessagePayload {
@@ -233,8 +237,14 @@ export function buildCompletionMessage(
 	const worktreeOutcome = agent.result?.worktreeOutcome;
 	const gitBranch = worktreeOutcome ? agent.result?.gitBranch : undefined;
 	const sandbox = agent.sandbox ?? run?.sandbox;
-	if (sandbox === "os") {
-		parts.push("Sandbox: os");
+	if (sandbox && sandbox !== "none") {
+		parts.push(`Sandbox: ${sandbox}`);
+	}
+	const dryRun = agent.dryRun ?? run?.dryRun;
+	const diffFiles = agent.result?.diffFiles;
+	if (dryRun) parts.push("Dry-run: true");
+	if (dryRun && diffFiles && diffFiles.length > 0) {
+		parts.push(formatStructuredDiffSummary(diffFiles));
 	}
 	if (headline) parts.push(headline);
 	if (tail) parts.push(tail);
@@ -263,7 +273,9 @@ export function buildCompletionMessage(
 		...(label ? { label } : {}),
 		...(gitBranch ? { gitBranch } : {}),
 		...(worktreeOutcome ? { worktreeOutcome } : {}),
-		...(sandbox === "os" ? { sandbox } : {}),
+		...(sandbox && sandbox !== "none" ? { sandbox } : {}),
+		...(dryRun ? { dryRun: true } : {}),
+		...(dryRun && diffFiles && diffFiles.length > 0 ? { diffFiles } : {}),
 	};
 
 	return { customType: "subagent-completion", content, display: true, details };
