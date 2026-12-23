@@ -1285,8 +1285,8 @@ describe("the README does not promise an abort where no session exists (N1, revi
 	it("qualifies the abort and keeps the section's shape", () => {
 		const readme = fs.readFileSync(path.join(__dirname, "..", "..", "README.md"), "utf8");
 		const lines = readme.split(/\r?\n/);
-		const start = lines.findIndex((line) => line.trim() === "### `stop_subagent`");
-		expect(start, "README must keep a `### `stop_subagent`` section").toBeGreaterThanOrEqual(0);
+		const start = lines.findIndex((line) => line.trim() === "### Companion Background Tools");
+		expect(start, "README must keep a `### Companion Background Tools` section").toBeGreaterThanOrEqual(0);
 		const section: string[] = [];
 		for (let i = start + 1; i < lines.length; i += 1) {
 			if (/^##\s/.test(lines[i])) break;
@@ -1298,10 +1298,10 @@ describe("the README does not promise an abort where no session exists (N1, revi
 		// (`stopAgent`'s `if (session)` guard), so "every stop is a real
 		// session.abort()" overpromises.
 		expect(prose).toContain("aborts the live session where one exists");
-		expect(prose).toContain("a real abort of the live session, not just a status flip");
+		expect(prose).toContain("records on disk with no live session behind them are settled by status alone");
 		expect(prose).not.toContain("Each abort is a real `session.abort()`");
-		// The section's shape survives the wording fix.
-		expect(prose).toContain("| `agent_id` |");
-		expect(prose).toContain("**Scope is `transport` only.**");
+		// Key stop_subagent contract details survive in the restructured section.
+		expect(prose).toContain("`agent_id`");
+		expect(prose).toContain("Scope is automatic `transport` retries only");
 	});
 });

@@ -62,7 +62,7 @@ function fixture(name: string, claim: string | undefined, report: unknown, repor
 	const root = join(TMP, name);
 	mkdirSync(root, { recursive: true });
 	const line = claim === undefined ? "A test suite." : `A ${claim}+ test suite.`;
-	writeFileSync(join(root, "README.md"), `# x\n\n- **Safety by default** — ${line}\n`);
+	writeFileSync(join(root, "README.md"), `# x\n\n## Background\n\n- **Verified behaviour:** ${line}\n`);
 	writeFileSync(join(root, reportName), JSON.stringify(report));
 	return root;
 }
@@ -87,6 +87,13 @@ describe("readClaim — the claim's shape and its anchor", () => {
 
 	it("is null when the claim is not greppable — a silent pass would be the bug", () => {
 		expect(readClaim("a large test suite")).toBeNull();
+	});
+
+	it("matches the live repository README.md structure", () => {
+		const readme = readFileSync(join(__dirname, "..", "..", "README.md"), "utf8");
+		const claim = readClaim(readme);
+		expect(claim).not.toBeNull();
+		expect(claim!.claimed).toBeGreaterThanOrEqual(BUMP_STEP);
 	});
 });
 
