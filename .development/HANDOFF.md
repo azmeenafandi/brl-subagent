@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: b868830 (2026-12-23)
-In flight: nothing — v3.0.0 published on npm; running install switched to npm:brl-subagent; /reload pending
+In flight: nothing — v3.0.0 published on npm; running install is npm:brl-subagent (reloaded); release checkpoint closed
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
