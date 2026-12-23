@@ -27,7 +27,7 @@ Key capabilities include:
 - **Background execution with live control:** Launch long-running subagents without blocking your session, monitor them in real time, steer them mid-run, or abort live sessions cleanly with `stop_subagent`.
 - **Presets and file-backed templates:** Scope tool access through reusable personas and parameterised Markdown task templates that live alongside your repository.
 - **Layered safety boundaries:** Combine git worktree isolation, dry-run diff previews, OS or Docker sandboxes, capability pre-flight checks, session cost limits, and per-agent timeouts.
-- **Verified behaviour:** Every dispatch contract is pinned against the real pi SDK by a 3700+ test suite, alongside owner-only persistence (`0o700` directories and `0o600` files) and sanitised error paths.
+- **Verified behaviour:** Every dispatch contract is pinned against the real pi SDK by a 3800+ test suite, alongside owner-only persistence (`0o700` directories and `0o600` files) and sanitised error paths.
 
 ## Install
 

@@ -1,6 +1,6 @@
 # brl-subagent — Development Roadmap
 
-> Updated: 2026-12-19 | Released: **v2.9.4** (2026-12-19) | Integration: `dev` @ `609970a` (tag `v2.9.4` at the release commit); see "Shipped (2026-12-19, v2.9.4)" below. Development happens in the **cockpit** (`brl-subagent-dev` checkout); `main` is the pristine release checkout. The post-2.1.2 backlog items below shipped in v2.1.3 (2026-08-06), v2.1.4 (2026-08-07), v2.1.5 (2026-08-08), v2.1.6 (2026-08-09), v2.1.7 (2026-08-14), v2.2.0 (2026-08-16), v2.2.1 (2026-08-18), v2.3.0 (2026-08-23), v2.3.1 (2026-08-25), v2.3.2 (2026-08-27), v2.3.3 (2026-09-02), v2.3.4 (2026-09-04), v2.3.5, v2.3.6 (2026-09-12), v2.3.7 (2026-09-20), v2.3.8 (2026-09-22) and v2.3.9 (2026-09-27); the Open list reflects the current backlog.
+> Updated: 2026-12-23 | Released: **v3.0.0** (2026-12-23) | Integration: `dev` @ `f57fbaf` (tag `v3.0.0` at the release commit); see "Shipped (2026-12-23, v3.0.0)" below. Development happens in the **cockpit** (`brl-subagent-dev` checkout); `main` is the pristine release checkout. The post-2.1.2 backlog items below shipped in v2.1.3 (2026-08-06), v2.1.4 (2026-08-07), v2.1.5 (2026-08-08), v2.1.6 (2026-08-09), v2.1.7 (2026-08-14), v2.2.0 (2026-08-16), v2.2.1 (2026-08-18), v2.3.0 (2026-08-23), v2.3.1 (2026-08-25), v2.3.2 (2026-08-27), v2.3.3 (2026-09-02), v2.3.4 (2026-09-04), v2.3.5, v2.3.6 (2026-09-12), v2.3.7 (2026-09-20), v2.3.8 (2026-09-22) and v2.3.9 (2026-09-27); the Open list reflects the current backlog.
 
 ## Phase 1 — Foundation (v1.4.0) ✅ COMPLETE
 
@@ -279,6 +279,23 @@ Goal: ship brl-subagent as a first-class pi package so installation and updates 
 **Outcome:** `brl-subagent@2.3.5` published to npm — installable via `pi install npm:brl-subagent`, updated via `pi update --extensions`, released through a token-free staged pipeline. 979 tests across 45 files; board clean.
 
 **Deferred → RESOLVED in v2.3.6:** pin doc version strings to `package.json` (the README ×2 and the AGENT.md header shipped stale in 2.3.5). Now enforced mechanically (#166).
+
+### Shipped (2026-12-23, v3.0.0)
+
+The isolation release: issue #684's three gated milestones (managed git worktrees, Tier 1 OS
+execution sandbox, Tier 2 Docker sandbox + `dryRun` preview), the runtime-artifact fixes that
+followed M1 (#691), pi 1.11.0 SDK parity, and the README restructure. Background runs now use the
+allowlisted child environment plus per-run `BRL_SCRATCH` even with `sandbox: "none"`.
+
+| Issue | What shipped | PR |
+|---|---|---|
+| #684 M1 | **Managed ephemeral git worktrees (`gitMode: "worktree"`).** Subagents run in linked worktrees under the validated scratch root on fresh `brl-subagent-*` branches, enabling concurrent isolated writes across single runs, foreground `tasks`, and background fan-out without touching a dirty host checkout or `HEAD`. Adds `worktreePolicy` (`keep-branch` / `diff-and-discard` / `auto-merge`), the settle-only `worktreeMergeLocks` mutex, write-ahead `.pi/worktree-state/<runId>.json` boot reconciliation, transport-retry worktree reuse, and opt-in `brl-subagent.worktreeShare`; ADR 0031. | #685–#689 |
+| #684 M2 | **Swapped-operations Tier 1 OS execution sandbox (`sandbox: "os"`).** Linux `bwrap` / macOS `sandbox-exec` confinement across file, search, and `bash` tools in foreground and background; `.git` read-only, credential paths masked and denied, MCP/extra extensions disabled, network off by default (`sandboxNetwork`), writable roots limited to `[cwd, BRL_SCRATCH]`, plus `/brl-subagent sandbox`, `sandboxReadOnlyPaths`, host git hardening, and background `BRL_SCRATCH` + allowlisted-env parity; ADR 0032. | #693–#697 |
+| #684 M3 | **Tier 2 Docker execution sandbox (`sandbox: "docker"`) and `dryRun` preview.** Ephemeral `docker run --rm --pull=never` containers run `bash`/`find`/`grep` with host-side file tools, identical-path bind mounts, host uid:gid, credential masking, label-based dead-owner sweep, and fail-closed explicit image config (`brl-subagent.sandboxDockerImage` or `BRL_SANDBOX_DOCKER_IMAGE`). `dryRun: true` forces a disposable worktree, returns structured `FileDiff[]`, and discards on every path; ADR 0033. | #698 |
+| #691 | **Worktree runtime artifacts and child logging.** Dirty/commit/diff checks ignore untracked runtime artifacts, child file logs route to `BRL_SCRATCH` without a cwd fallback, and `countStatusEntries` reuses `parsePorcelainZ`. | #692 |
+| — | **Toolchain and docs:** pi 1.11.0 SDK parity (`@earendil-works/*` `^1.11.0`, lockfile to pi 1.11.0's pinned `minimatch` 11.0.13; `typebox` held at 1.3.27; no source change); README restructured to open-source conventions with its version and test-count tests aligned. | #699, #700 |
+
+Suite: **179 files / 3,849 tests** (3,847 passed, 0 failed, 2 skipped); 73 modules; 33 ADRs; board: zero open issues.
 
 ### Shipped (2026-12-19, v2.9.4)
 

@@ -1,6 +1,6 @@
 # brl-subagent — Audit: Strengths & Weaknesses
 
-> Generated: 2026-08-03 | Version: 2.9.4 (released 2026-12-19). Content reflects the post-2.1.2 changes shipped in v2.1.3 through v2.9.4 (see the follow-up sections below).
+> Generated: 2026-08-03 | Version: 3.0.0 (released 2026-12-23). Content reflects the post-2.1.2 changes shipped in v2.1.3 through v3.0.0 (see the follow-up sections below).
 
 ## What's Been Fixed (since v1.3.0)
 
@@ -607,6 +607,16 @@ A follow-on sweep in which **every item traces to something the 2.3.5 release ex
 - **#164 CLOSED — the obsolete update notifier removed.** It duplicated pi's native notice, misdirected users to the GitHub release, and — under staged publishing — could announce a version npm did not yet have. `src/update.ts` and its test deleted; the module count drops **31 → 30**. The C2 focused review proved backwards compatibility **empirically** (legacy session keys ignored, not rejected; the guard did not go soft elsewhere) and mutation-tested the README pinning test four ways.
 - **Corrections**: module count 31 → **30** (update.ts removed). Two spec-scoping gaps were surfaced by the **implementer**, not the conductor — an e2e fixture list referencing the deleted module by *name* (symbol greps cannot see it) and a self-contradictory grep check. Both logged; the name-vs-symbol lesson is the second instance this sprint of *'the query did not cover the evidence'*.
 - **Toolchain**: vitest 4 → 5 (major; CI-verified) and typebox 1.3.25 → 1.3.29. The typebox dev/runtime divergence from pi's bundled **1.3.7** was verified **inert** for our nine-primitive-builder surface (byte-identical schema output across 1.3.7/1.3.25/1.3.29) and is now recorded in the Distribution & Packaging section so it need not be re-investigated.
+
+## v3.0.0 Audit Follow-up (2026-12-23)
+
+The isolation release: issue #684's three gated milestones landed with signed briefs, plan critiques, reviews and ADRs (0031–0033), and the epic closed 2026-12-21.
+
+- **Managed worktrees remove the repo-wide serialization of `gitMode: "branch"`.** `gitMode: "worktree"` runs each subagent in an ephemeral linked worktree under the validated scratch root, on a fresh `brl-subagent-*` branch, and bypasses `gitBranchLocks`. The lifecycle is durable (write-ahead `.pi/worktree-state/<runId>.json`, boot reconciliation, transport-retry reuse) and preserves work fail-closed: dirty worktrees are committed before retirement, `commitAll` failure retains the worktree, and `dryRun` is the one documented exception that deletes a dry-run branch. `worktreeShare` symlinks are realpath-jailed and unlinked before commit; `auto-merge` serializes only at settle and falls back to `keep-branch` on host-state conflicts.
+- **Two execution sandbox tiers share one backend contract.** `sandbox: "os"` enforces Linux `bwrap` / macOS `sandbox-exec` across swapped tool operations and `bash`, with `.git` read-only, credential paths masked even when requested, MCP/extra extensions disabled, network off by default, and fail-closed preflight. `sandbox: "docker"` keeps file tools host-side and runs `bash`/`find`/`grep` in an ephemeral container with explicit image configuration (no implicit pull), identical-path bind mounts, and named preflight codes. Host git teardown is hardened with `core.hooksPath=/dev/null` and `core.fsmonitor=false`.
+- **The background child environment is allowlisted everywhere.** Every background run now receives `getSafeEnv()` plus per-run `BRL_SCRATCH` — including `sandbox: "none"` — instead of inheriting the conductor's `process.env`; foreground sandbox runs pass the same allowlist inside the backend profile. This is the one broad behavior change for existing unsandboxed callers.
+- **Follow-up fixes and toolchain.** #691 made dirty/commit/diff checks ignore untracked runtime artifacts, routed child file logs to `BRL_SCRATCH` without a cwd fallback, and reused `parsePorcelainZ`; pi 1.11.0 SDK parity moved the four `@earendil-works/*` devDependencies and lockfile with no source change; README was restructured to open-source conventions and its README tests aligned. Docs guards current (**73 modules**, **33 ADRs**); suite **179 files / 3,849 tests** (3,847 passed, 2 skipped).
+- **Open (carried into the next cycle):** none on the board as of v3.0.0. Carried review nits from #668–#671 and #693–#697 remain in their review records rather than the board; per-domain network allowlist proxying stays deferred by ADR 0032/0033. The live Docker test remains gated on `BRL_DOCKER_LIVE_IMAGE`.
 
 ## v2.9.4 Audit Follow-up (2026-12-19)
 
