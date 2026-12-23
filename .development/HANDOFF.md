@@ -4,8 +4,8 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 96f2483 (2026-12-23)
-In flight: nothing — pi 1.11.0 SDK parity merged (#699, 96f2483); no worktrees open
+Verified: 548d32f (2026-12-23)
+In flight: nothing — v3.0.0 release prepared (docs step 2, 548d32f); no worktrees open
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
