@@ -2,7 +2,7 @@
 
 Release history for brl-subagent. Newest first. The full narrative for each release lives in the GitHub release notes.
 
-## Unreleased
+## [3.0.0] - 2026-12-23
 
 - **Compatibility — v3.0.0:** background runs (including `sandbox: "none"`) now receive only the allowlisted child environment (`getSafeEnv()`) plus per-run `BRL_SCRATCH` instead of inheriting the conductor's `process.env`. New isolation surfaces (`sandbox: "os" | "docker"`, `gitMode: "worktree"`, `dryRun`) are opt-in, `sandbox` defaults to `"none"`, and existing `gitMode: "none"` / `"branch"` calls keep their behavior.
 
