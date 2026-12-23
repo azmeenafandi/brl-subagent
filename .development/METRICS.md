@@ -19,6 +19,7 @@
 > **The contract-debt row reconciles exactly.** `dispatches: 4 (direct 4 + codemode 0) · spawns: 5 · Δ 1`, allowance 1 (one transport auto-retry start, zero fan-out units) — every spawn is explained. The `0.75` polls/dispatch is three `get_subagent_result` post-wake reads, not stall polling; the single failed run is the pre-retry attempt the transport recovery replaced, so the 80.0% success rate is over spawns, not dispatches.
 
 <!-- ACKNOWLEDGED — Δ 2 exceeds the allowance 1 by 1: conductor #620 no-opt-in control probe: a --no-session harness spawn with no dispatch in any session log -->
+<!-- ACKNOWLEDGED — Δ 2 exceeds the allowance 1 by 1: codemode tasks fan-out in the #684 live probes: four 2-unit fan-outs add 4 spawns beyond one-per-dispatch, and 3 pre-spawn probe refusals (2 Docker preflight + 1 dry-run conflict) are counted as failed-after, leaving a net excess of 1 -->
 | Sprint | Dispatches | FG/BG | Success | Failed | Retries | Retry succ | Zero-work | Poll/dispatch | Steer | Stop | Since | Until |
 |--------|-----------|-------|---------|--------|---------|------------|----------|--------------|-------|------|-------|-------|
 | 2026-08-16 | 30 | 6/24 | 91.7% (22/24) | 8.3% (2) | 3 | 100.0% (3/3) | 4 (16.7%) | 0.07 | 0 | 0 | — | — |
@@ -59,3 +60,4 @@
 | jev-removal | 2 | 1/1 | 100.0% (2/2) | 0.0% (0) | 0 | 0% (0/0) | 0 (0.0%) | 0.5 | 0 | 0 | 2026-12-05T22:29:40Z | 2026-12-05T23:55:21Z |
 | dispatch-proof | 2 | 0/2 | 100.0% (2/2) | 0.0% (0) | 0 | 0% (0/0) | 0 (0.0%) | 1.0 | 0 | 0 | 2026-12-07T13:56:27Z | 2026-12-07T14:53:17Z |
 | 2026-12-19 (v2.9.4) | 8 | 1/7 | 100.0% (10/10) | 0.0% (0) | 0 | 0% (0/0) | 0 (0.0%) | 0.12 | 1 | 0 | 2026-12-07T14:53:17Z | 2026-12-19T03:10:00Z |
+| 2026-12-23 (v3.0.0) | 30 | 19/11 | 96.8% (30/31) | 3.2% (1) | 0 | 0% (0/0) | 0 (0.0%) | 0.27 | 0 | 0 | 2026-12-19T03:10:00Z | 2026-12-23T14:19:39Z |

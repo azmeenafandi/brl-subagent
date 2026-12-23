@@ -18,10 +18,15 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	approvalBlocksBackground,
 	declaredThinkingLevel,
+	isGitMode,
+	isSandboxMode,
+	isWorktreePolicy,
 	resolveThinkingLevel,
 	type ThinkingLevel,
 	type SubagentPreset,
 	type GitMode,
+	type SandboxMode,
+	type WorktreePolicy,
 	type ApprovalMode,
 	type SubagentToolOptions,
 	type ResolvedParams,
@@ -53,7 +58,8 @@ export const KNOWN_DELEGATE_KEYS = new Set([
 	"task", "systemPrompt", "inheritSystemPrompt", "thinkingLevel",
 	"outputFile", "label", "model", "timeout", "cwd", "tools",
 	"excludeTools", "noBuiltinTools", "preset", "template", "params",
-	"retryRunId", "gitMode", "retryOnTimeout", "approvalMode", "background",
+	"retryRunId", "gitMode", "worktreePolicy", "sandbox", "sandboxNetwork",
+	"sandboxReadOnlyPaths", "dryRun", "retryOnTimeout", "approvalMode", "background",
 	"priority", "chain", "tasks", "graph", "force",
 ] as const);
 
@@ -107,8 +113,13 @@ export function snapshotOriginalParams(params: SnapshotParams): Record<string, u
 		preset: params.preset,
 		background: params.background,
 		gitMode: params.gitMode,
+		worktreePolicy: params.worktreePolicy,
+		sandbox: params.sandbox,
+		sandboxNetwork: params.sandboxNetwork,
+		sandboxReadOnlyPaths: params.sandboxReadOnlyPaths,
 		approvalMode: params.approvalMode,
 		force: params.force,
+		dryRun: params.dryRun,
 	};
 }
 
@@ -458,6 +469,11 @@ export type ResolveInputParams = Pick<
 	| "excludeTools"
 	| "noBuiltinTools"
 	| "gitMode"
+	| "worktreePolicy"
+	| "sandbox"
+	| "sandboxNetwork"
+	| "sandboxReadOnlyPaths"
+	| "dryRun"
 	| "approvalMode"
 	| "template"
 	// Capability-block override: carried here so the validation call sites
@@ -515,6 +531,41 @@ export function resolveDispatchPreset(
 	};
 }
 
+/**
+ * Resolve effective `gitMode` from explicit per-call param, legacy preset-name
+ * fallback, and session config default.
+ *
+ * QUIRK (pre-existing, preserved from the original closure): gitMode merges
+ * from preset?.NAME, not a preset gitMode field (SubagentPreset has none).
+ * A preset literally named "branch"/"none" would silently set gitMode.
+ * Deliberately NOT changed here — altering it is a behavior change beyond
+ * issue #59's scope. Confined strictly to "branch" | "none" so a preset
+ * named "worktree" never silently enables worktree mode.
+ */
+export function resolveGitMode(
+	rawGitMode: unknown,
+	presetName: string | undefined,
+	configGitMode: GitMode,
+): GitMode {
+	if (isGitMode(rawGitMode)) return rawGitMode;
+	if (presetName === "branch" || presetName === "none") return presetName;
+	return configGitMode;
+}
+
+/**
+ * Resolve effective execution sandbox mode: explicit per-call param > preset >
+ * session config default (`"none"`).
+ */
+export function resolveSandboxMode(
+	rawSandbox: unknown,
+	presetSandbox: SandboxMode | undefined,
+	configSandbox: SandboxMode,
+): SandboxMode {
+	if (isSandboxMode(rawSandbox)) return rawSandbox;
+	if (isSandboxMode(presetSandbox)) return presetSandbox;
+	return isSandboxMode(configSandbox) ? configSandbox : "none";
+}
+
 export function resolveSubagentParams(
 	params: ResolveInputParams,
 	state: SessionState,
@@ -522,6 +573,12 @@ export function resolveSubagentParams(
 	log: Logger,
 ): ResolvedParams & {
 	resolvedGitMode: GitMode;
+	gitModeExplicit: boolean;
+	resolvedWorktreePolicy?: WorktreePolicy;
+	resolvedSandbox: SandboxMode;
+	resolvedSandboxNetwork: boolean;
+	resolvedSandboxReadOnlyPaths: string[];
+	resolvedDryRun: boolean;
 	resolvedApprovalMode: ApprovalMode;
 	resolvedPreset?: SubagentPreset;
 	autoRoutedPreset?: SubagentPreset; // set only when autoRoutePreset chose it
@@ -567,16 +624,21 @@ export function resolveSubagentParams(
 	const mergedExcludeTools = params.excludeTools ?? preset?.excludeTools;
 	const mergedNoBuiltinTools = params.noBuiltinTools ?? preset?.noBuiltinTools;
 
-	// QUIRK (pre-existing, preserved from the original closure): gitMode merges
-	// from preset?.NAME, not a preset gitMode field (SubagentPreset has none).
-	// A preset literally named "branch"/"none" would silently set gitMode.
-	// Deliberately NOT changed here — altering it is a behavior change beyond
-	// issue #59's scope.
-	const mergedGitMode = (params.gitMode as GitMode | undefined) ?? preset?.name;
-	const resolvedGitMode: GitMode =
-		mergedGitMode === "branch" || mergedGitMode === "none"
-			? mergedGitMode
-			: state.config.gitMode;
+	// #684 M3: dryRun always selects the disposable linked worktree (overrides
+	// config defaults and preset-name quirks); explicit conflicts are rejected
+	// pre-spawn by `invalidDryRunRejection`.
+	const resolvedDryRun = params.dryRun === true;
+	const rawGitMode = resolveGitMode(params.gitMode, preset?.name, state.config.gitMode);
+	const resolvedGitMode = resolvedDryRun ? "worktree" : rawGitMode;
+	const gitModeExplicit = resolvedDryRun || isGitMode(params.gitMode);
+	const resolvedWorktreePolicy: WorktreePolicy | undefined = resolvedDryRun
+		? "diff-and-discard"
+		: isWorktreePolicy(params.worktreePolicy)
+			? params.worktreePolicy
+			: undefined;
+	const resolvedSandbox = resolveSandboxMode(params.sandbox, preset?.sandbox, state.config.sandbox);
+	const resolvedSandboxNetwork = (params.sandboxNetwork ?? preset?.sandboxNetwork) === true;
+	const resolvedSandboxReadOnlyPaths = params.sandboxReadOnlyPaths ?? preset?.sandboxReadOnlyPaths ?? [];
 
 	// P4: Resolve approval mode: per-call param > state config > default "writes"
 	// (shared with the dispatch chokepoint's background default, issue #361).
@@ -610,6 +672,12 @@ export function resolveSubagentParams(
 		thinkingLevel,
 		toolOptions,
 		resolvedGitMode,
+		gitModeExplicit,
+		resolvedWorktreePolicy,
+		resolvedSandbox,
+		resolvedSandboxNetwork,
+		resolvedSandboxReadOnlyPaths,
+		resolvedDryRun,
 		resolvedApprovalMode,
 		resolvedPreset: preset,
 		autoRoutedPreset,

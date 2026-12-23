@@ -25,6 +25,9 @@ import {
 	isProcessChecksEnabled,
 	readBackgroundGuard,
 	readProcessChecks,
+	readSandboxDockerImage,
+	readSandboxReadOnlyPaths,
+	readWorktreeShare,
 } from "../project-flags";
 import { validatePreTask } from "../validate";
 
@@ -154,6 +157,63 @@ describe("readBackgroundGuard — the guard a background delegation must carry (
 	});
 });
 
+describe("readWorktreeShare — opt-in worktree share entries (#684)", () => {
+	it("returns trimmed, non-empty, deduplicated strings in order", () => {
+		const dir = tempProject({
+			"brl-subagent": {
+				worktreeShare: [" node_modules ", "", "   ", "node_modules", ".venv", 42, null, ".venv"],
+			},
+		});
+		expect(readWorktreeShare(dir)).toEqual(["node_modules", ".venv"]);
+	});
+
+	it("fails open to [] on missing, malformed, or non-array manifests", () => {
+		expect(readWorktreeShare(undefined)).toEqual([]);
+		expect(readWorktreeShare("")).toEqual([]);
+		expect(readWorktreeShare(OPTED_OUT)).toEqual([]);
+		expect(readWorktreeShare(path.join(os.tmpdir(), "brl-worktree-share-nope"))).toEqual([]);
+		expect(readWorktreeShare(tempProject(null, "{not json"))).toEqual([]);
+		expect(readWorktreeShare(tempProject({ "brl-subagent": { worktreeShare: "node_modules" } }))).toEqual([]);
+	});
+});
+
+describe("readSandboxReadOnlyPaths — opt-in sandbox RO mounts (#684 M2)", () => {
+	it("returns trimmed, non-empty, deduplicated strings in order", () => {
+		const dir = tempProject({
+			"brl-subagent": {
+				sandboxReadOnlyPaths: [" ../schemas ", "", "   ", "../schemas", "/opt/data", 7, null],
+			},
+		});
+		expect(readSandboxReadOnlyPaths(dir)).toEqual(["../schemas", "/opt/data"]);
+	});
+
+	it("fails open to [] on missing, malformed, or non-array manifests", () => {
+		expect(readSandboxReadOnlyPaths(undefined)).toEqual([]);
+		expect(readSandboxReadOnlyPaths("")).toEqual([]);
+		expect(readSandboxReadOnlyPaths(OPTED_OUT)).toEqual([]);
+		expect(readSandboxReadOnlyPaths(tempProject(null, "{not json"))).toEqual([]);
+		expect(readSandboxReadOnlyPaths(tempProject({ "brl-subagent": { sandboxReadOnlyPaths: "/opt/data" } }))).toEqual([]);
+	});
+});
+
+describe("readSandboxDockerImage — explicit Docker sandbox image (#684 M3)", () => {
+	it("returns the trimmed image string when configured", () => {
+		expect(readSandboxDockerImage(tempProject({ "brl-subagent": { sandboxDockerImage: " node:20-bookworm-slim " } }))).toBe(
+			"node:20-bookworm-slim",
+		);
+	});
+
+	it("fails open to null on missing, malformed, or non-string manifests", () => {
+		expect(readSandboxDockerImage(undefined)).toBeNull();
+		expect(readSandboxDockerImage("")).toBeNull();
+		expect(readSandboxDockerImage(OPTED_OUT)).toBeNull();
+		expect(readSandboxDockerImage(path.join(os.tmpdir(), "brl-docker-image-nope"))).toBeNull();
+		expect(readSandboxDockerImage(tempProject(null, "{not json"))).toBeNull();
+		expect(readSandboxDockerImage(tempProject({ "brl-subagent": { sandboxDockerImage: "  " } }))).toBeNull();
+		expect(readSandboxDockerImage(tempProject({ "brl-subagent": { sandboxDockerImage: 42 } }))).toBeNull();
+	});
+});
+
 // ---------------------------------------------------------------------------
 // Ratchet — one reader, one field
 // ---------------------------------------------------------------------------
@@ -212,10 +272,17 @@ describe("ratchet — only src/project-flags.ts reads the brl-subagent manifest 
 		expect(offenders).toEqual([]);
 	});
 
-	it("the field whitelist is exactly the umbrella flag and the background guard", () => {
-		// #620: `backgroundGuard` is the second (and only other) field. A third is a new
-		// mechanism, and needs its own ADR and its own line here.
-		expect([...PROCESS_CHECK_KEYS]).toEqual(["processChecks", "backgroundGuard"]);
+	it("the field whitelist is exactly the recorded brl-subagent manifest keys", () => {
+		// #620 added `backgroundGuard`; #684 added `worktreeShare` (M1),
+		// `sandboxReadOnlyPaths` (M2), and `sandboxDockerImage` (M3). Any further
+		// field needs its own ADR and its own line here.
+		expect([...PROCESS_CHECK_KEYS]).toEqual([
+			"processChecks",
+			"backgroundGuard",
+			"worktreeShare",
+			"sandboxReadOnlyPaths",
+			"sandboxDockerImage",
+		]);
 	});
 
 	it("the reader accesses ONLY whitelisted fields (a third field fails)", () => {

@@ -10,7 +10,7 @@
 import type { Logger } from "./logging";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { THINKING_LEVELS, type SubagentPreset, type ThinkingLevel } from "./types";
+import { THINKING_LEVELS, isSandboxMode, type SubagentPreset, type ThinkingLevel } from "./types";
 import { applyFrontmatterMappers, loadMarkdownRecords, type FrontmatterFieldMapper, type FrontmatterMapContext } from "./loader";
 
 // `parseFrontmatter` moved to loader.ts when the four loader copies collapsed
@@ -142,6 +142,11 @@ const PRESET_FIELD_MAPPERS = {
 		Array.isArray(meta.excludeTools) ? (meta.excludeTools as string[]) : undefined,
 	noBuiltinTools: (meta) => (meta.noBuiltinTools === "true" ? true : undefined),
 	promptGuideline: (meta) => (meta.promptGuideline as string) || undefined,
+	sandbox: (meta) => (isSandboxMode(meta.sandbox) ? meta.sandbox : undefined),
+	sandboxNetwork: (meta) =>
+		meta.sandboxNetwork === "true" ? true : meta.sandboxNetwork === "false" ? false : undefined,
+	sandboxReadOnlyPaths: (meta) =>
+		Array.isArray(meta.sandboxReadOnlyPaths) ? (meta.sandboxReadOnlyPaths as string[]) : undefined,
 } satisfies PresetFieldMappers;
 
 // ---------------------------------------------------------------------------
@@ -371,6 +376,12 @@ export function buildFrontmatter(preset: SubagentPreset): string {
 	if (preset.excludeTools?.length) {
 		lines.push("excludeTools:");
 		for (const t of preset.excludeTools) lines.push(`  - ${t}`);
+	}
+	if (preset.sandbox) lines.push(`sandbox: ${preset.sandbox}`);
+	if (preset.sandboxNetwork !== undefined) lines.push(`sandboxNetwork: "${preset.sandboxNetwork}"`);
+	if (preset.sandboxReadOnlyPaths?.length) {
+		lines.push("sandboxReadOnlyPaths:");
+		for (const p of preset.sandboxReadOnlyPaths) lines.push(`  - ${p}`);
 	}
 	if (preset.promptGuideline) lines.push(`promptGuideline: "${preset.promptGuideline}"`);
 	return lines.join("\n");

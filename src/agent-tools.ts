@@ -33,6 +33,7 @@ import type { StoppedAttempt } from "./stop-lineage";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
 import { formatBudgetLine, normalizeCompletionStatus } from "./notify-completion";
+import { formatStructuredDiffSummary } from "./diff";
 import { sanitizeErrorMessage } from "./sanitize";
 import { transcriptDisplayPath } from "./transcript-path";
 
@@ -147,6 +148,16 @@ export function createAgentTools(): ToolDefinition<any, any, any>[] {
 			
 			let resultText = `Agent: ${agent.description}\n`;
 			resultText += `Status: ${agent.status}\n`;
+			if (agent.sandbox && agent.sandbox !== "none") {
+				resultText += `Sandbox: ${agent.sandbox}\n`;
+			}
+			if (agent.dryRun || agent.result?.dryRun) {
+				resultText += `Dry-run: true\n`;
+			}
+			if (agent.result?.diffFiles && agent.result.diffFiles.length > 0) {
+				const diffSummary = formatStructuredDiffSummary(agent.result.diffFiles);
+				if (diffSummary) resultText += `\n${diffSummary}\n`;
+			}
 			resultText += `Started: ${new Date(agent.startedAt).toISOString()}\n`;
 			
 			if (agent.completedAt) {
@@ -190,10 +201,14 @@ export function createAgentTools(): ToolDefinition<any, any, any>[] {
 				if (agent.result.messages && agent.result.messages.length > 0) {
 					resultText += agent.result.messages.join('\n');
 				}
-				// W4: surface the background agent's git work-branch diff so the
-				// captured changes are reviewable (the branch itself is discarded).
+				// W4 / #684: surface the background agent's git branch, worktree
+				// outcome (kept-branch, merged, or discarded), and captured diff so
+				// changes are reviewable.
 				if (agent.result.gitBranch) {
 					resultText += `\nGit branch: ${agent.result.gitBranch}\n`;
+				}
+				if (agent.result.worktreeOutcome) {
+					resultText += `${agent.result.gitBranch ? "" : "\n"}Worktree outcome: ${agent.result.worktreeOutcome}\n`;
 				}
 				if (agent.result.gitDiff) {
 					const diff = agent.result.gitDiff;

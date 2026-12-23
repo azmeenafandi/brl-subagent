@@ -14,6 +14,9 @@ vi.mock("node:child_process", () => ({
 
 // Import after mocks are set up
 const {
+	GIT_HARDENED_ARGS,
+	RUNTIME_ARTIFACT_PREFIXES,
+	isRuntimeArtifactPath,
 	getCurrentBranch,
 	getHeadState,
 	restoreHead,
@@ -22,7 +25,9 @@ const {
 	captureDiff,
 	switchToBranch,
 	deleteBranch,
+	commitAll,
 } = await import("../git");
+const { TRANSCRIPT_DIR } = await import("../transcript-path");
 
 // Reusable { ok, error } failure helper
 function expectOk<T extends { ok: false }>(result: T): void {
@@ -45,7 +50,7 @@ describe("getCurrentBranch", () => {
 		expect(branch).toBe("main");
 		expect(mockExecFileSync).toHaveBeenCalledWith(
 			"git",
-			["rev-parse", "--abbrev-ref", "HEAD"],
+			[...GIT_HARDENED_ARGS, "rev-parse", "--abbrev-ref", "HEAD"],
 			expect.objectContaining({ cwd: "/some/project", encoding: "utf-8", timeout: 10000 }),
 		);
 	});
@@ -62,19 +67,86 @@ describe("getCurrentBranch", () => {
 // hasUncommittedChanges
 // ---------------------------------------------------------------------------
 
+describe("isRuntimeArtifactPath (#691)", () => {
+	it("matches all 7 runtime prefixes with component-safe boundaries and slash/dot-slash normalization", () => {
+		expect(RUNTIME_ARTIFACT_PREFIXES).toContain(TRANSCRIPT_DIR);
+		for (const prefix of RUNTIME_ARTIFACT_PREFIXES) {
+			expect(isRuntimeArtifactPath(prefix)).toBe(true);
+			expect(isRuntimeArtifactPath(`${prefix}/file.log`)).toBe(true);
+			expect(isRuntimeArtifactPath(`./${prefix}/nested/a.json`)).toBe(true);
+			expect(isRuntimeArtifactPath(`${prefix.replace("/", "\\")}\\win.log`)).toBe(true);
+		}
+		for (const allowed of [
+			".pi/subagent-logs2/foo",
+			".pi/subagents-extra/bar",
+			".pi/brl-subagent/config.json",
+			".pi/skills/worktree/SKILL.md",
+			".pi/extensions/foo.ts",
+			".pi/settings.json",
+			".pi/notes.txt",
+		]) {
+			expect(isRuntimeArtifactPath(allowed), allowed).toBe(false);
+		}
+	});
+});
+
 describe("hasUncommittedChanges", () => {
 	beforeEach(() => {
 		mockExecFileSync.mockReset();
 	});
 
-	it("returns false when git status is clean", () => {
+	it("returns false when git status is clean or contains only untracked runtime artifacts", () => {
 		mockExecFileSync.mockReturnValue("");
+		expect(hasUncommittedChanges("/repo")).toBe(false);
+		expect(mockExecFileSync).toHaveBeenCalledWith(
+			"git",
+			[...GIT_HARDENED_ARGS, "status", "--porcelain", "-z", "--untracked-files=all"],
+			expect.objectContaining({ cwd: "/repo" }),
+		);
+
+		mockExecFileSync.mockReturnValue("?? .pi/subagent-logs/brl-subagent.log\0?? .pi/worktree-state/x.json\0");
 		expect(hasUncommittedChanges("/repo")).toBe(false);
 	});
 
-	it("returns true when there are uncommitted changes", () => {
-		mockExecFileSync.mockReturnValue(" M file.ts\n");
+	it("returns true for tracked changes, renames, and non-runtime untracked files", () => {
+		mockExecFileSync.mockReturnValue(" M .pi/subagent-logs/keep.txt\0");
 		expect(hasUncommittedChanges("/repo")).toBe(true);
+
+		mockExecFileSync.mockReturnValue("R  new.txt\0old.txt\0");
+		expect(hasUncommittedChanges("/repo")).toBe(true);
+
+		mockExecFileSync.mockReturnValue("?? .pi/subagent-logs/brl-subagent.log\0?? .pi/subagent-logs2/foo\0");
+		expect(hasUncommittedChanges("/repo")).toBe(true);
+	});
+});
+
+describe("commitAll untracked staging guard (#691)", () => {
+	beforeEach(() => {
+		mockExecFileSync.mockReset();
+	});
+
+	it("skips untracked literal-pathspecs add when only runtime artifacts are untracked", () => {
+		mockExecFileSync
+			.mockReturnValueOnce("/repo\n") // rev-parse --show-toplevel
+			.mockReturnValueOnce("") // git add -u
+			.mockReturnValueOnce("M  tracked.txt\0?? .pi/subagent-logs/brl-subagent.log\0") // status
+			.mockReturnValueOnce("") // commit
+			.mockReturnValueOnce("deadbeef\n"); // rev-parse HEAD
+
+		expect(commitAll("/repo/sub", "msg")).toEqual({ ok: true, sha: "deadbeef" });
+		const calls = mockExecFileSync.mock.calls.map((c) => c[1]);
+		expect(calls).not.toContainEqual([
+			...GIT_HARDENED_ARGS,
+			"--literal-pathspecs",
+			"add",
+			"--pathspec-from-file=-",
+			"--pathspec-file-nul",
+		]);
+		expect(mockExecFileSync).toHaveBeenCalledWith(
+			"git",
+			[...GIT_HARDENED_ARGS, "add", "-u"],
+			expect.objectContaining({ cwd: "/repo" }),
+		);
 	});
 });
 
@@ -96,7 +168,7 @@ describe("createWorkBranch", () => {
 		}
 		expect(mockExecFileSync).toHaveBeenCalledWith(
 			"git",
-			["checkout", "-b", expect.stringMatching(/^brl-subagent-[a-f0-9]{8}$/), "main"],
+			[...GIT_HARDENED_ARGS, "checkout", "-b", expect.stringMatching(/^brl-subagent-[a-f0-9]{8}$/), "main"],
 			expect.objectContaining({ cwd: "/repo" }),
 		);
 	});
@@ -157,7 +229,7 @@ describe("switchToBranch", () => {
 		expect(result.ok).toBe(true);
 		expect(mockExecFileSync).toHaveBeenCalledWith(
 			"git",
-			["checkout", "main"],
+			[...GIT_HARDENED_ARGS, "checkout", "main"],
 			expect.objectContaining({ cwd: "/repo" }),
 		);
 	});
@@ -188,12 +260,12 @@ describe("getHeadState", () => {
 		expect(state).toEqual({ sha: "abc123", detached: false, branch: "main" });
 		expect(mockExecFileSync).toHaveBeenCalledWith(
 			"git",
-			["rev-parse", "HEAD"],
+			[...GIT_HARDENED_ARGS, "rev-parse", "HEAD"],
 			expect.objectContaining({ cwd: "/repo" }),
 		);
 		expect(mockExecFileSync).toHaveBeenCalledWith(
 			"git",
-			["symbolic-ref", "--short", "-q", "HEAD"],
+			[...GIT_HARDENED_ARGS, "symbolic-ref", "--short", "-q", "HEAD"],
 			expect.objectContaining({ cwd: "/repo" }),
 		);
 	});
@@ -220,7 +292,7 @@ describe("restoreHead", () => {
 		expect(result.ok).toBe(true);
 		expect(mockExecFileSync).toHaveBeenCalledWith(
 			"git",
-			["checkout", "main"],
+			[...GIT_HARDENED_ARGS, "checkout", "main"],
 			expect.objectContaining({ cwd: "/repo" }),
 		);
 	});
@@ -231,7 +303,7 @@ describe("restoreHead", () => {
 		expect(result.ok).toBe(true);
 		expect(mockExecFileSync).toHaveBeenCalledWith(
 			"git",
-			["checkout", "--detach", "abc123"],
+			[...GIT_HARDENED_ARGS, "checkout", "--detach", "abc123"],
 			expect.objectContaining({ cwd: "/repo" }),
 		);
 	});
@@ -259,7 +331,7 @@ describe("deleteBranch", () => {
 		expect(result.ok).toBe(true);
 		expect(mockExecFileSync).toHaveBeenCalledWith(
 			"git",
-			["branch", "-D", "brl-subagent-abc12345"],
+			[...GIT_HARDENED_ARGS, "branch", "-D", "brl-subagent-abc12345"],
 			expect.objectContaining({ cwd: "/repo" }),
 		);
 	});

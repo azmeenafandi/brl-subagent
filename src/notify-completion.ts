@@ -25,10 +25,13 @@ import {
 	classifyTerminalOutcome,
 	type BackgroundAgent,
 	type BackgroundAgentIdentity,
+	type FileDiff,
+	type SandboxMode,
 	type SubagentRun,
 	type CompletionNotifyMode,
 	type AgentStatus,
 } from "./types";
+import { formatStructuredDiffSummary } from "./diff";
 import { resolveTerminalRunEntry } from "./state";
 import { isTransportFailure } from "./transport-retry";
 
@@ -48,6 +51,11 @@ export interface CompletionMessageDetails {
 	tokensOut?: number;
 	durationMs?: number;
 	label?: string;
+	gitBranch?: string;
+	worktreeOutcome?: string;
+	sandbox?: SandboxMode;
+	dryRun?: boolean;
+	diffFiles?: FileDiff[];
 }
 
 export interface CompletionMessagePayload {
@@ -226,8 +234,29 @@ export function buildCompletionMessage(
 		const budgetLine = formatBudgetLine(agent, status, run);
 		if (budgetLine) parts.push(budgetLine);
 	}
+	const worktreeOutcome = agent.result?.worktreeOutcome;
+	const gitBranch = worktreeOutcome ? agent.result?.gitBranch : undefined;
+	const sandbox = agent.sandbox ?? run?.sandbox;
+	if (sandbox && sandbox !== "none") {
+		parts.push(`Sandbox: ${sandbox}`);
+	}
+	const dryRun = agent.dryRun ?? run?.dryRun;
+	const diffFiles = agent.result?.diffFiles;
+	if (dryRun) parts.push("Dry-run: true");
+	if (dryRun && diffFiles && diffFiles.length > 0) {
+		parts.push(formatStructuredDiffSummary(diffFiles));
+	}
 	if (headline) parts.push(headline);
 	if (tail) parts.push(tail);
+	// Surface worktree branch/outcome in completed wakes only when worktreeOutcome
+	// is present (non-worktree `gitMode: "branch"` runs stay byte-identical;
+	// non-completed worktree wakes already receive `formatWorktreeTeardownSummary`
+	// from terminal-notifier, avoiding duplication).
+	if (status === "completed" && worktreeOutcome) {
+		parts.push(
+			gitBranch ? `Worktree branch: ${gitBranch} (${worktreeOutcome})` : `Worktree: ${worktreeOutcome}`,
+		);
+	}
 	parts.push(COMPLETION_DIRECTIVE);
 	const content = parts.join("\n\n");
 
@@ -242,6 +271,11 @@ export function buildCompletionMessage(
 		...(tokensOut !== undefined ? { tokensOut } : {}),
 		...(durationMs !== undefined ? { durationMs } : {}),
 		...(label ? { label } : {}),
+		...(gitBranch ? { gitBranch } : {}),
+		...(worktreeOutcome ? { worktreeOutcome } : {}),
+		...(sandbox && sandbox !== "none" ? { sandbox } : {}),
+		...(dryRun ? { dryRun: true } : {}),
+		...(dryRun && diffFiles && diffFiles.length > 0 ? { diffFiles } : {}),
 	};
 
 	return { customType: "subagent-completion", content, display: true, details };

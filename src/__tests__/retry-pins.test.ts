@@ -405,7 +405,7 @@ describe("a retried background run is background, end-to-end (issue #229 item 2)
 // site.
 // ---------------------------------------------------------------------------
 
-/** All 16 snapshot fields, each with a DISTINCT value (booleans included, so a
+/** All 20 snapshot fields, each with a DISTINCT value (booleans included, so a
  *  swap of two boolean restores is visible). */
 const SEED: Parameters<typeof snapshotOriginalParams>[0] = {
 	systemPrompt: "sentinel-system-prompt",
@@ -422,18 +422,24 @@ const SEED: Parameters<typeof snapshotOriginalParams>[0] = {
 	preset: "sentinel-preset",
 	background: true,
 	gitMode: "branch",
+	worktreePolicy: "keep-branch",
+	sandbox: "os",
+	sandboxNetwork: true,
+	sandboxReadOnlyPaths: ["/sentinel/ro-path"],
 	approvalMode: "always",
 	force: true,
+	dryRun: true,
 };
 
-/** The 19 keys resolveRetryParams' return literal declares. ABSOLUTE ratchet:
+/** The 24 keys resolveRetryParams' return literal declares. ABSOLUTE ratchet:
  *  update it deliberately when the param surface changes (same spirit as the
  *  KNOWN_DELEGATE_KEYS ratchet in per-step-model.test.ts). */
 const RESOLVE_KEYS = [
 	"task", "label", "model", "preset", "systemPrompt", "inheritSystemPrompt",
 	"thinkingLevel", "priority", "outputFile", "timeout", "cwd", "tools",
 	"excludeTools", "noBuiltinTools", "retryOnTimeout", "background", "gitMode",
-	"approvalMode", "force",
+	"worktreePolicy", "sandbox", "sandboxNetwork", "sandboxReadOnlyPaths",
+	"approvalMode", "force", "dryRun",
 ];
 
 function snapshotSeed() {
@@ -445,13 +451,13 @@ function resolveSeed() {
 }
 
 describe("snapshot ↔ resolve key-set drift guard (issue #229 item 3)", () => {
-	it("3a: resolve ⊇ snapshot, and the resolve key-set matches the pinned 19", () => {
+	it("3a: resolve ⊇ snapshot, and the resolve key-set matches the pinned 24", () => {
 		const snapshotKeys = Object.keys(snapshotSeed()).sort();
 		const resolveKeys = Object.keys(resolveSeed()).sort();
 
 		// Directional: every snapshot-recorded key is restorable.
 		expect(resolveKeys).toEqual(expect.arrayContaining(snapshotKeys));
-		// Absolute ratchet on the resolve side (all 19 literal entries are
+		// Absolute ratchet on the resolve side (all 24 literal entries are
 		// present even when their value is undefined — key-set, not value-set).
 		expect(resolveKeys).toEqual([...RESOLVE_KEYS].sort());
 	});

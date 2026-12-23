@@ -462,6 +462,7 @@ export type MenuValueKind =
 	| "parallel"
 	| "depth"
 	| "approval"
+	| "sandbox"
 	| "completionnotify"
 	| "recovery"
 	| "historyentries"
@@ -490,6 +491,9 @@ export const MENU_VALUE_TOKENS = {
 	approval: {
 		values: { auto: "Never ask", writes: "Ask on writes", always: "Ask every time" },
 	},
+	sandbox: {
+		values: { none: "Off", os: "OS sandbox", docker: "Docker sandbox" },
+	},
 	completionnotify: {
 		values: { all: "Every run", failed: "Failed only", off: "Off" },
 	},
@@ -516,6 +520,7 @@ export interface MenuValueInput {
 	maxParallel?: number;
 	maxSubagentDepth?: number;
 	approvalMode?: string;
+	sandbox?: string;
 	completionNotify?: string;
 	recovery?: string;
 	maxHistoryEntries?: number;
@@ -566,6 +571,8 @@ export function formatMenuValue(kind: MenuValueKind, input: MenuValueInput = {})
 		}
 		case "approval":
 			return enumToken(kind, input.approvalMode);
+		case "sandbox":
+			return enumToken(kind, input.sandbox);
 		case "completionnotify":
 			return enumToken(kind, input.completionNotify);
 		case "recovery":

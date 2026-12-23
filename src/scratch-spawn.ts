@@ -51,9 +51,13 @@
 import { createLogger, type Logger } from "./logging";
 import {
 	ensureRunDir,
+	ensureSandboxManifestParent,
+	ensureWorktreeParent,
 	markRunDone,
 	pruneRuns,
 	resolveRoot,
+	sandboxManifestPath,
+	worktreeDirPath,
 	type RootOptions,
 	type RootWarningKind,
 	type ScratchRootCode,
@@ -81,6 +85,16 @@ const fallbackLog = createLogger("scratch");
  */
 export type RunScratch =
 	| { ok: true; root: string; runDir: string }
+	| { ok: false; code: ScratchRootCode; message: string };
+
+/** `prepareWorktreeParent`'s verdict: `<root>/worktrees` ensured at 0700, plus the uncreated `<runId>` target path. */
+export type WorktreeParent =
+	| { ok: true; root: string; worktreesDir: string; worktreePath: string }
+	| { ok: false; code: ScratchRootCode; message: string };
+
+/** `prepareSandboxManifestParent`'s verdict: `<root>/sandbox` ensured at 0700, plus the `<runId>.json` manifest path. */
+export type SandboxManifestParent =
+	| { ok: true; root: string; sandboxDir: string; manifestPath: string }
 	| { ok: false; code: ScratchRootCode; message: string };
 
 /** What a caller may inject. Production passes nothing but the logger. */
@@ -170,8 +184,10 @@ function warnRootOnce(warning: string, kinds: readonly RootWarningKind[], log: L
  * A prune failure is contained here, not by the caller: a retention sweep that
  * cannot delete a directory is a cache that grows, never a spawn that fails.
  */
-export function prepareRunScratch(runId: string, options: PrepareScratchOptions = {}): RunScratch {
-	const log = options.log ?? fallbackLog;
+function resolveScratchRoot(
+	options: PrepareScratchOptions,
+	log: Logger,
+): { ok: true; root: string } | { ok: false; code: ScratchRootCode; message: string } {
 	// Precedence, stated once: an EXPLICIT injection wins (the module's own
 	// tests), then the suite-level redirect (`createTempEnv`, the global test
 	// setup), then the resolver's real defaults — the production path.
@@ -186,6 +202,13 @@ export function prepareRunScratch(runId: string, options: PrepareScratchOptions 
 		return { ok: false, code: resolved.code, message: resolved.message };
 	}
 	if (resolved.warning !== undefined) warnRootOnce(resolved.warning, resolved.warningKinds ?? [], log);
+	return { ok: true, root: resolved.root };
+}
+
+export function prepareRunScratch(runId: string, options: PrepareScratchOptions = {}): RunScratch {
+	const log = options.log ?? fallbackLog;
+	const resolved = resolveScratchRoot(options, log);
+	if (!resolved.ok) return resolved;
 
 	const run = ensureRunDir(resolved.root, runId, options.root?.platform ? { platform: options.root.platform } : {});
 	if (!run.ok) {
@@ -195,6 +218,62 @@ export function prepareRunScratch(runId: string, options: PrepareScratchOptions 
 
 	pruneSettled(run.root, run.runDir, log, options.prune ?? pruneRuns);
 	return { ok: true, root: run.root, runDir: run.runDir };
+}
+
+/**
+ * Resolve the scratch root (honoring `__setScratchRoot`), validate `runId`, and
+ * create `<root>/worktrees` at `0700` WITHOUT pre-creating `<runId>` so
+ * `git worktree add` owns creating the leaf directory.
+ */
+export function prepareWorktreeParent(runId: string, options: PrepareScratchOptions = {}): WorktreeParent {
+	const log = options.log ?? fallbackLog;
+	const resolved = resolveScratchRoot(options, log);
+	if (!resolved.ok) return resolved;
+
+	const target = worktreeDirPath(resolved.root, runId);
+	if (!target.ok) {
+		log.warn(`scratch worktree dir: refusing the spawn (${target.code}) — ${target.message}`);
+		return { ok: false, code: target.code, message: target.message };
+	}
+
+	const parent = ensureWorktreeParent(resolved.root, options.root?.platform ? { platform: options.root.platform } : {});
+	if (!parent.ok) {
+		log.warn(`scratch worktree parent: refusing the spawn (${parent.code}) — ${parent.message}`);
+		return { ok: false, code: parent.code, message: parent.message };
+	}
+
+	return { ok: true, root: parent.root, worktreesDir: parent.worktreesDir, worktreePath: target.path };
+}
+
+/**
+ * Resolve the scratch root (honoring `__setScratchRoot`), validate `runId`, and
+ * create `<root>/sandbox` at `0700` so per-run `0600` sandbox policy manifests
+ * live outside `<root>/runs/<runId>`.
+ */
+export function prepareSandboxManifestParent(
+	runId: string,
+	options: PrepareScratchOptions = {},
+): SandboxManifestParent {
+	const log = options.log ?? fallbackLog;
+	const resolved = resolveScratchRoot(options, log);
+	if (!resolved.ok) return resolved;
+
+	const target = sandboxManifestPath(resolved.root, runId);
+	if (!target.ok) {
+		log.warn(`scratch sandbox manifest: refusing the spawn (${target.code}) — ${target.message}`);
+		return { ok: false, code: target.code, message: target.message };
+	}
+
+	const parent = ensureSandboxManifestParent(
+		resolved.root,
+		options.root?.platform ? { platform: options.root.platform } : {},
+	);
+	if (!parent.ok) {
+		log.warn(`scratch sandbox parent: refusing the spawn (${parent.code}) — ${parent.message}`);
+		return { ok: false, code: parent.code, message: parent.message };
+	}
+
+	return { ok: true, root: parent.root, sandboxDir: parent.sandboxDir, manifestPath: target.path };
 }
 
 /** The retention sweep: report what it removed, never throw, never fail the spawn. */

@@ -881,7 +881,7 @@ describe("the registered schema (pi's own tool-argument validation)", () => {
 		// The compat note: README documents these six, and pi's `max` is the only
 		// level a caller could reasonably expect that is NOT supported.
 		const readme = fs.readFileSync(path.join(process.cwd(), "README.md"), "utf8");
-		const row = /^\|\s*`thinkingLevel`\s*\|[^|]*\|[^|]*\|([^|]*)\|/m.exec(readme);
+		const row = /^\|\s*`thinkingLevel`\s*\|[^|\n]*\|[^|\n]*\|([^|\n]*)\|/m.exec(readme);
 		expect(row, "README must document thinkingLevel in the params table").not.toBeNull();
 		// The slash-separated list IS the documented set; other backticked tokens
 		// in the same cell (the empty string, `max`) are prose about it.

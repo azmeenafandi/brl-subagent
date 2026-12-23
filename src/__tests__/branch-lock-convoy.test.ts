@@ -67,7 +67,8 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
 	};
 });
 
-vi.mock("../git", () => ({
+vi.mock("../git", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../git")>()),
 	getCurrentBranch: mocks.git.getCurrentBranch,
 	getHeadState: mocks.git.getHeadState,
 	createWorkBranch: mocks.git.createWorkBranch,

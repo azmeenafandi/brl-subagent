@@ -13,13 +13,14 @@
  * the module with `vi.resetModules()` after setting the env vars.
  */
 
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const ORIGINAL_LEVEL = process.env.BRL_LOG_LEVEL;
 const ORIGINAL_CONSOLE = process.env.BRL_LOG_CONSOLE;
+const ORIGINAL_SCRATCH = process.env.BRL_SCRATCH;
 
 /** #543: per-test throwaway cwd so the file half of the contract is observable. */
 const tempDirs: string[] = [];
@@ -51,6 +52,7 @@ describe("logging configuration (issues #235, #265)", () => {
 
 	beforeEach(() => {
 		vi.resetModules();
+		delete process.env.BRL_SCRATCH;
 		logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 		warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 		errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -60,11 +62,11 @@ describe("logging configuration (issues #235, #265)", () => {
 		logSpy.mockRestore();
 		warnSpy.mockRestore();
 		errorSpy.mockRestore();
-		// Before resetModules: a later run must not resurrect a removed dir.
 		// Before resetModules: a later write must not resurrect a removed dir.
 		for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 		restoreEnv("BRL_LOG_LEVEL", ORIGINAL_LEVEL);
 		restoreEnv("BRL_LOG_CONSOLE", ORIGINAL_CONSOLE);
+		restoreEnv("BRL_SCRATCH", ORIGINAL_SCRATCH);
 		vi.resetModules();
 	});
 
@@ -486,5 +488,62 @@ describe("logging configuration (issues #235, #265)", () => {
 		expect(() => log.info(10n as unknown as string, hostile)).not.toThrow();
 		expect(readLog(cwd)).toContain('"message":"[unprintable message]"');
 		expect(readLog(cwd)).toContain('"data":{"[unserializable]":"getter blew up"}');
+	});
+
+	// --- #691: BRL_SCRATCH routes child file logs outside worktrees with zero fallback ---
+
+	it("routes setLogCwd and createLogger(prefix, cwd) to $BRL_SCRATCH/subagent-logs (#691)", async () => {
+		const cwd = tempCwd();
+		const scratch = tempCwd();
+		process.env.BRL_SCRATCH = ` ${scratch} `;
+
+		const { mod, log: deferredLog } = await freshLogger(undefined, undefined);
+		mod.setLogCwd(cwd);
+		deferredLog.info("via setLogCwd");
+
+		const explicitLog = mod.createLogger("explicit", cwd);
+		explicitLog.info("via explicit cwd");
+
+		const scratchLog = readFileSync(join(scratch, "subagent-logs", "brl-subagent.log"), "utf-8");
+		expect(scratchLog).toContain("via setLogCwd");
+		expect(scratchLog).toContain("via explicit cwd");
+		expect(existsSync(join(cwd, ".pi"))).toBe(false);
+		expect(existsSync(join(scratch, ".pi"))).toBe(false);
+	});
+
+	it("preserves <cwd>/.pi/subagent-logs when BRL_SCRATCH is unset (#691)", async () => {
+		const cwd = tempCwd();
+		delete process.env.BRL_SCRATCH;
+
+		const { mod, log } = await freshLogger(undefined, undefined);
+		mod.setLogCwd(cwd);
+		log.info("unset scratch line");
+
+		expect(readLog(cwd)).toContain("unset scratch line");
+	});
+
+	it("disables file sink silently without <cwd>/.pi fallback when BRL_SCRATCH is invalid or unwritable (#691)", async () => {
+		const cwd = tempCwd();
+		const blocker = join(tempCwd(), "not-a-dir");
+		writeFileSync(blocker, "file");
+		const roDir = tempCwd();
+		chmodSync(roDir, 0o500);
+
+		const invalidValues = ["", "   ", "relative/scratch", `${tempCwd()}\0evil`, blocker];
+		if (process.getuid?.() !== 0) invalidValues.push(roDir);
+
+		try {
+			for (const value of invalidValues) {
+				process.env.BRL_SCRATCH = value;
+				const { mod, log } = await freshLogger(undefined, undefined);
+				mod.setLogCwd(cwd);
+				expect(() => log.info("via setLogCwd")).not.toThrow();
+				const explicit = mod.createLogger("explicit", cwd);
+				expect(() => explicit.info("via explicit")).not.toThrow();
+			}
+			expect(existsSync(join(cwd, ".pi"))).toBe(false);
+		} finally {
+			chmodSync(roDir, 0o700);
+		}
 	});
 });

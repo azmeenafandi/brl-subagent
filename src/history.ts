@@ -16,8 +16,10 @@ import {
 	CUSTOM_ENTRY_TYPES,
 	MAX_RUN_HISTORY_ENTRIES,
 	DEFAULT_OUTPUT_CAP_BYTES,
+	type SandboxMode,
 	type SubagentRun,
 	type SubagentResult,
+	type WorktreePolicy,
 } from "./types";
 import { isOutputTruncated } from "./sanitize";
 import { markSettled } from "./scratch-spawn";
@@ -195,6 +197,11 @@ export function resolveRetryParams(
 		retryOnTimeout?: boolean;
 		background?: boolean;
 		gitMode?: string;
+		worktreePolicy?: WorktreePolicy;
+		sandbox?: SandboxMode;
+		sandboxNetwork?: boolean;
+		sandboxReadOnlyPaths?: string[];
+		dryRun?: boolean;
 		approvalMode?: string;
 		force?: boolean;
 	},
@@ -219,6 +226,11 @@ export function resolveRetryParams(
 		retryOnTimeout: params.retryOnTimeout,
 		background: params.background ?? orig?.background,
 		gitMode: params.gitMode ?? orig?.gitMode,
+		worktreePolicy: params.worktreePolicy ?? orig?.worktreePolicy,
+		sandbox: params.sandbox ?? orig?.sandbox ?? run.sandbox,
+		sandboxNetwork: params.sandboxNetwork ?? orig?.sandboxNetwork,
+		sandboxReadOnlyPaths: params.sandboxReadOnlyPaths ?? orig?.sandboxReadOnlyPaths,
+		dryRun: params.dryRun ?? orig?.dryRun ?? run.dryRun,
 		approvalMode: params.approvalMode ?? orig?.approvalMode,
 		force: params.force ?? orig?.force,
 	};

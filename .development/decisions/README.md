@@ -38,8 +38,11 @@ _Generated from each `.development/decisions/NNNN-*.md` record by `npm run docs:
 | 0028 | [The test budget is a per-PR flow rule, not a stock ratio ceiling](./0028-test-budget-flow-rule.md) | Accepted | 2026-11-13 |
 | 0029 | [A background delegation can carry a required guard](./0029-background-guard.md) | Accepted | 2026-11-29 |
 | 0030 | [Remove Jev from the development process](./0030-remove-jev-from-dev-process.md) | Accepted | 2026-12-06 |
+| 0031 | [Managed ephemeral git worktrees (`gitMode: "worktree"`)](./0031-ephemeral-git-worktrees.md) | Accepted | 2026-12-19 |
+| 0032 | [Swapped-operations Tier 1 OS execution sandbox (`sandbox: "os"`)](./0032-os-execution-sandbox.md) | Accepted | 2026-12-20 |
+| 0033 | [Docker Tier 2 execution sandbox (`sandbox: "docker"`) and `dryRun` preview mode](./0033-docker-sandbox-and-dry-run.md) | Accepted | 2026-12-21 |
 
-**30 decisions** — every one is listed because a record without a heading/Status/Date fails CI.
+**33 decisions** — every one is listed because a record without a heading/Status/Date fails CI.
 
 <!-- END GENERATED: adr-index -->
 

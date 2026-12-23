@@ -26,6 +26,7 @@ import { __setOutputDir } from "../../transcript";
 import { __setStorageDir } from "../../session-manager";
 import { __setRegistryDir } from "../../run-registry";
 import { __setHeadStateDir } from "../../headstate";
+import { __setWorktreeStateDir } from "../../worktree-state";
 import { __setScratchRoot } from "../../scratch-spawn";
 import { setLogCwd } from "../../logging";
 
@@ -44,6 +45,8 @@ export interface TempEnv {
 	readonly storageDir: string;
 	/** Issue #466: the durable head-state store (never the repo's real .pi/). */
 	readonly headStateDir: string;
+	/** Issue #684: the durable worktree-state store (never the repo's real .pi/). */
+	readonly worktreeStateDir: string;
 	/** Only meaningful when the env was created with `withCwd` (the default). */
 	readonly testCwd: string;
 	/**
@@ -89,6 +92,7 @@ export function createTempEnv(prefix: string, opts: TempEnvOptions = {}): TempEn
 	let storageDir: string | undefined;
 	let registryDir: string | undefined;
 	let headStateDir: string | undefined;
+	let worktreeStateDir: string | undefined;
 	let testCwd: string | undefined;
 	let scratchRoot: string | undefined;
 
@@ -113,10 +117,12 @@ export function createTempEnv(prefix: string, opts: TempEnvOptions = {}): TempEn
 			storageDir = path.join(baseDir, "subagents");
 			registryDir = path.join(baseDir, "run-registry");
 			headStateDir = path.join(baseDir, "head-state");
+			worktreeStateDir = path.join(baseDir, "worktree-state");
 			__setOutputDir(outputDir);
 			__setStorageDir(storageDir);
 			__setRegistryDir(registryDir);
 			__setHeadStateDir(headStateDir);
+			__setWorktreeStateDir(worktreeStateDir);
 			// Issue #511 (U2): a spawn resolves + creates its run's scratch
 			// directory, so the root is redirected too — otherwise a suite would
 			// write into the developer's real `~/.cache/brl-subagent`. `.tmp/` is
@@ -140,6 +146,7 @@ export function createTempEnv(prefix: string, opts: TempEnvOptions = {}): TempEn
 			storageDir = undefined;
 			registryDir = undefined;
 			headStateDir = undefined;
+			worktreeStateDir = undefined;
 			testCwd = undefined;
 			scratchRoot = undefined;
 		},
@@ -154,6 +161,9 @@ export function createTempEnv(prefix: string, opts: TempEnvOptions = {}): TempEn
 		},
 		get headStateDir(): string {
 			return requireDir(`prefix "${prefix}"`, "headStateDir", headStateDir);
+		},
+		get worktreeStateDir(): string {
+			return requireDir(`prefix "${prefix}"`, "worktreeStateDir", worktreeStateDir);
 		},
 		get storageDir(): string {
 			return requireDir(`prefix "${prefix}"`, "storageDir", storageDir);

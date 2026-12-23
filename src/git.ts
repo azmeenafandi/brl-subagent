@@ -19,6 +19,13 @@ import * as fs from "node:fs";
 /** Default bound for one git command (the long-standing 10 s). */
 const GIT_TIMEOUT_MS = 10_000;
 
+/**
+ * Config overrides prepended to every host-side git invocation so a tampered
+ * repository or linked worktree cannot execute `core.hooksPath` hooks or
+ * `core.fsmonitor` commands on the host during setup or teardown.
+ */
+export const GIT_HARDENED_ARGS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] as const;
+
 // ---------------------------------------------------------------------------
 // Options for git commands
 // ---------------------------------------------------------------------------
@@ -36,6 +43,91 @@ function gitOpts(cwd: string, timeoutMs: number = GIT_TIMEOUT_MS) {
 	};
 }
 
+function gitInputOpts(cwd: string, input: string, timeoutMs: number = GIT_TIMEOUT_MS) {
+	return {
+		cwd,
+		encoding: "utf-8" as const,
+		timeout: timeoutMs,
+		input,
+		stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"],
+	};
+}
+
+function execGit(
+	args: readonly string[],
+	opts: ReturnType<typeof gitOpts> | ReturnType<typeof gitInputOpts> | ReturnType<typeof probeOpts>,
+): string {
+	return execFileSync("git", [...GIT_HARDENED_ARGS, ...args], opts);
+}
+
+// ---------------------------------------------------------------------------
+// Untracked runtime artifact filter (Issue #691)
+// ---------------------------------------------------------------------------
+
+const PI_RUNTIME_DIR = ".pi" as const;
+
+/**
+ * Repo-relative prefixes for untracked brl-subagent runtime artifacts (issue #691).
+ * Only UNTRACKED files under these prefixes are filtered by `hasUncommittedChanges`,
+ * `commitAll`, and `captureWorkingDiff`; tracked files and user `.pi/` paths
+ * (e.g. `.pi/brl-subagent`, `.pi/skills`, `.pi/extensions`, `.pi/settings.json`)
+ * are never ignored.
+ *
+ * `git.ts` stays a leaf module (`sanitize -> worktree-report -> git`), so it cannot
+ * import `TRANSCRIPT_DIR` from `transcript-path.ts` (which imports `sanitize.ts`)
+ * without closing a runtime import cycle; `git.test.ts` pins alignment with `TRANSCRIPT_DIR`.
+ */
+export const RUNTIME_ARTIFACT_PREFIXES = [
+	`${PI_RUNTIME_DIR}/subagent-logs`,
+	`${PI_RUNTIME_DIR}/subagent-tmp`,
+	`${PI_RUNTIME_DIR}/output`,
+	`${PI_RUNTIME_DIR}/subagents`,
+	`${PI_RUNTIME_DIR}/run-registry`,
+	`${PI_RUNTIME_DIR}/worktree-state`,
+	`${PI_RUNTIME_DIR}/head-state`,
+] as const;
+
+/**
+ * Component-safe check for whether a repo-relative path lies under one of
+ * `RUNTIME_ARTIFACT_PREFIXES`. Normalizes `\` → `/` and strips leading `./`,
+ * then matches exact prefix or `prefix + "/"` so sibling names such as
+ * `.pi/subagent-logs2/foo` or `.pi/subagents-extra/bar` are NOT matched.
+ */
+export function isRuntimeArtifactPath(repoRelativePath: string): boolean {
+	const normalized = repoRelativePath.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+	return RUNTIME_ARTIFACT_PREFIXES.some(
+		(prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`),
+	);
+}
+
+interface PorcelainEntry {
+	x: string;
+	y: string;
+	path: string;
+}
+
+/**
+ * Parse `git status --porcelain -z` records into `{ x, y, path }` entries.
+ * Renames (`R`) and copies (`C`) emit a second NUL-terminated source path
+ * record immediately after the destination entry; consume it so it is never
+ * misread as a status row.
+ */
+function parsePorcelainZ(porcelain: string): PorcelainEntry[] {
+	const entries: PorcelainEntry[] = [];
+	const fields = porcelain.split("\0");
+	for (let i = 0; i < fields.length; i++) {
+		const field = fields[i];
+		if (field.length < 2) continue;
+		const x = field[0];
+		const y = field[1];
+		entries.push({ x, y, path: field.slice(3) });
+		if (x === "R" || x === "C" || y === "R" || y === "C") {
+			i++;
+		}
+	}
+	return entries;
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -45,7 +137,7 @@ function gitOpts(cwd: string, timeoutMs: number = GIT_TIMEOUT_MS) {
  * Throws if the cwd is not a git repository.
  */
 export function getCurrentBranch(cwd: string): string {
-	const output = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], gitOpts(cwd));
+	const output = execGit(["rev-parse", "--abbrev-ref", "HEAD"], gitOpts(cwd));
 	return output.trim();
 }
 
@@ -79,10 +171,10 @@ export interface HeadState {
  * Throws if the cwd is not a git repository.
  */
 export function getHeadState(cwd: string): HeadState {
-	const sha = execFileSync("git", ["rev-parse", "HEAD"], gitOpts(cwd)).trim();
+	const sha = execGit(["rev-parse", "HEAD"], gitOpts(cwd)).trim();
 	try {
 		// Exits non-zero when HEAD is detached — that is the discriminator.
-		const branch = execFileSync("git", ["symbolic-ref", "--short", "-q", "HEAD"], gitOpts(cwd)).trim();
+		const branch = execGit(["symbolic-ref", "--short", "-q", "HEAD"], gitOpts(cwd)).trim();
 		return { sha, detached: false, branch };
 	} catch {
 		return { sha, detached: true, branch: "HEAD" };
@@ -96,7 +188,7 @@ export function getHeadState(cwd: string): HeadState {
  */
 export function getRepoRoot(cwd: string): string | undefined {
 	try {
-		const output = execFileSync("git", ["rev-parse", "--show-toplevel"], gitOpts(cwd));
+		const output = execGit(["rev-parse", "--show-toplevel"], gitOpts(cwd));
 		const root = output.trim();
 		return root.length > 0 ? root : undefined;
 	} catch {
@@ -106,10 +198,21 @@ export function getRepoRoot(cwd: string): string | undefined {
 
 /**
  * Check if there are uncommitted changes in the working tree.
+ * Ignores only UNTRACKED (`??`) entries matching `isRuntimeArtifactPath`;
+ * tracked statuses and non-runtime untracked files always report dirty.
  */
 export function hasUncommittedChanges(cwd: string): boolean {
-	const output = execFileSync("git", ["status", "--porcelain"], gitOpts(cwd));
-	return output.trim().length > 0;
+	const output = execGit(
+		["status", "--porcelain", "-z", "--untracked-files=all"],
+		gitOpts(cwd),
+	);
+	for (const entry of parsePorcelainZ(output)) {
+		if (entry.x === "?" && entry.y === "?" && isRuntimeArtifactPath(entry.path)) {
+			continue;
+		}
+		return true;
+	}
+	return false;
 }
 
 /**
@@ -149,14 +252,14 @@ export interface HeadBranch {
 export function getHeadBranch(cwd: string, timeoutMs: number = GIT_TIMEOUT_MS): HeadBranch {
 	let branch: string | undefined;
 	try {
-		branch = execFileSync("git", ["symbolic-ref", "--short", "-q", "HEAD"], gitOpts(cwd, timeoutMs)).trim() || undefined;
+		branch = execGit(["symbolic-ref", "--short", "-q", "HEAD"], gitOpts(cwd, timeoutMs)).trim() || undefined;
 	} catch {
 		// Detached (or not a repo): no symbolic ref to read.
 		branch = undefined;
 	}
 	let unborn = false;
 	try {
-		execFileSync("git", ["rev-parse", "--verify", "-q", "HEAD"], gitOpts(cwd, timeoutMs));
+		execGit(["rev-parse", "--verify", "-q", "HEAD"], gitOpts(cwd, timeoutMs));
 	} catch {
 		unborn = true;
 	}
@@ -165,7 +268,7 @@ export function getHeadBranch(cwd: string, timeoutMs: number = GIT_TIMEOUT_MS): 
 
 /** The repository's work branches (`brl-subagent-*`), short names. */
 export function listWorkBranches(cwd: string): string[] {
-	const output = execFileSync("git", ["branch", "--list", "brl-subagent-*", "--format=%(refname:short)"], gitOpts(cwd));
+	const output = execGit(["branch", "--list", "brl-subagent-*", "--format=%(refname:short)"], gitOpts(cwd));
 	return output
 		.split("\n")
 		.map((line) => line.trim())
@@ -185,7 +288,7 @@ export function createWorkBranch(
 	branch: string = newWorkBranchName(),
 ): { ok: true; branch: string } | { ok: false; error: string } {
 	try {
-		execFileSync("git", ["checkout", "-b", branch, baseBranch], gitOpts(cwd));
+		execGit(["checkout", "-b", branch, baseBranch], gitOpts(cwd));
 		return { ok: true, branch };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -201,7 +304,7 @@ export function captureDiff(
 	baseBranch: string,
 ): { ok: true; diff: string } | { ok: false; error: string } {
 	try {
-		const output = execFileSync("git", ["diff", `${baseBranch}...HEAD`], gitOpts(cwd));
+		const output = execGit(["diff", `${baseBranch}...HEAD`], gitOpts(cwd));
 		return { ok: true, diff: output };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -217,7 +320,7 @@ export function switchToBranch(
 	branch: string,
 ): { ok: true } | { ok: false; error: string } {
 	try {
-		execFileSync("git", ["checkout", branch], gitOpts(cwd));
+		execGit(["checkout", branch], gitOpts(cwd));
 		return { ok: true };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -239,7 +342,7 @@ export function restoreHead(
 		const args = state.detached
 			? ["checkout", "--detach", state.sha]
 			: ["checkout", state.branch];
-		execFileSync("git", args, gitOpts(cwd));
+		execGit(args, gitOpts(cwd));
 		return { ok: true };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -256,7 +359,7 @@ export function mergeWorkBranch(
 	branch: string,
 ): { ok: true } | { ok: false; error: string } {
 	try {
-		execFileSync("git", ["merge", branch, "--no-edit"], gitOpts(cwd));
+		execGit(["merge", branch, "--no-edit"], gitOpts(cwd));
 		return { ok: true };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -272,30 +375,181 @@ export function deleteBranch(
 	branch: string,
 ): { ok: true } | { ok: false; error: string } {
 	try {
-		execFileSync("git", ["branch", "-D", branch], gitOpts(cwd));
+		execGit(["branch", "-D", branch], gitOpts(cwd));
 		return { ok: true };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Managed worktree primitives (Issue #684)
+// ---------------------------------------------------------------------------
+
+/** One entry parsed from `git worktree list --porcelain`. */
+export interface WorktreeListEntry {
+	path: string;
+	head?: string;
+	branch?: string;
+	bare?: boolean;
+	detached?: boolean;
+	prunable?: boolean;
+}
+
 /**
- * Stage and commit ALL changes (tracked + untracked) on the current branch.
- * Used by background gitMode=branch teardown: the agent's work is committed to
- * the work branch BEFORE the diff is captured and the branch is discarded —
- * `git diff base...HEAD` only sees committed changes, and switching back with
- * uncommitted edits would carry them into the base working tree (C1).
+ * Create a linked worktree on a new branch starting at `baseSha`.
+ * Runs `git worktree add -b <branch> <worktreePath> <baseSha>` without touching
+ * the host checkout's HEAD, index, or working tree.
+ */
+export function addWorktree(
+	repoRoot: string,
+	worktreePath: string,
+	branch: string,
+	baseSha: string,
+): { ok: true; path: string; branch: string } | { ok: false; error: string } {
+	try {
+		execGit(["worktree", "add", "-b", branch, worktreePath, baseSha], gitOpts(repoRoot));
+		return { ok: true, path: worktreePath, branch };
+	} catch (err) {
+		return { ok: false, error: (err as Error).message };
+	}
+}
+
+/**
+ * Force-remove a linked worktree (`git worktree remove --force <worktreePath>`).
+ * Callers must unlink any provisioned shared symlinks and preserve dirty edits
+ * onto the work branch before calling this.
+ */
+export function removeWorktree(
+	repoRoot: string,
+	worktreePath: string,
+): { ok: true } | { ok: false; error: string } {
+	try {
+		execGit(["worktree", "remove", "--force", worktreePath], gitOpts(repoRoot));
+		return { ok: true };
+	} catch (err) {
+		return { ok: false, error: (err as Error).message };
+	}
+}
+
+/** Prune stale worktree administrative metadata (`git worktree prune`). */
+export function pruneWorktrees(
+	repoRoot: string,
+): { ok: true } | { ok: false; error: string } {
+	try {
+		execGit(["worktree", "prune"], gitOpts(repoRoot));
+		return { ok: true };
+	} catch (err) {
+		return { ok: false, error: (err as Error).message };
+	}
+}
+
+/** Parse `git worktree list --porcelain` stanzas into structured entries. */
+function parseWorktreeListPorcelain(output: string): WorktreeListEntry[] {
+	const entries: WorktreeListEntry[] = [];
+	let current: WorktreeListEntry | undefined;
+	for (const line of output.split(/\r?\n/)) {
+		if (line === "") {
+			if (current) {
+				entries.push(current);
+				current = undefined;
+			}
+			continue;
+		}
+		if (line.startsWith("worktree ")) {
+			if (current) entries.push(current);
+			current = { path: line.slice("worktree ".length) };
+			continue;
+		}
+		if (!current) continue;
+		if (line.startsWith("HEAD ")) {
+			current.head = line.slice("HEAD ".length);
+		} else if (line.startsWith("branch ")) {
+			const ref = line.slice("branch ".length);
+			current.branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+		} else if (line === "bare") {
+			current.bare = true;
+		} else if (line === "detached") {
+			current.detached = true;
+		} else if (line === "prunable" || line.startsWith("prunable ")) {
+			current.prunable = true;
+		}
+	}
+	if (current) entries.push(current);
+	return entries;
+}
+
+/** List all worktrees registered for `repoRoot` (`git worktree list --porcelain`). */
+export function listWorktrees(repoRoot: string): WorktreeListEntry[] {
+	const output = execGit(["worktree", "list", "--porcelain"], gitOpts(repoRoot));
+	return parseWorktreeListPorcelain(output);
+}
+
+/**
+ * Merge `branch` into the currently checked-out branch of `repoRoot`
+ * (`git merge --no-edit <branch>`). On any failure or conflict, runs
+ * `git merge --abort` best-effort so the host checkout is never left with
+ * conflict markers or an in-progress merge state.
+ */
+export function mergeBranchIntoRepo(
+	repoRoot: string,
+	branch: string,
+): { ok: true } | { ok: false; error: string; conflicted?: boolean } {
+	try {
+		execGit(["merge", "--no-edit", branch], gitOpts(repoRoot));
+		return { ok: true };
+	} catch (err) {
+		let aborted = false;
+		try {
+			execGit(["merge", "--abort"], gitOpts(repoRoot));
+			aborted = true;
+		} catch {
+			// No merge in progress (e.g. pre-merge refusal on dirty tree or bad ref).
+		}
+		const e = err as { message?: string; stdout?: string | Buffer; stderr?: string | Buffer };
+		const combined = `${e.stdout ?? ""}\n${e.stderr ?? ""}\n${e.message ?? ""}`;
+		const conflicted = aborted || /\bCONFLICT\b/.test(combined);
+		return {
+			ok: false,
+			error: err instanceof Error ? err.message : String(err),
+			...(conflicted ? { conflicted: true } : {}),
+		};
+	}
+}
+
+/**
+ * Stage and commit ALL user changes (tracked + non-runtime untracked) across
+ * the whole repository on the current branch, omitting untracked runtime
+ * artifacts under `RUNTIME_ARTIFACT_PREFIXES` (issue #691).
+ * Used by background gitMode=branch and managed worktree teardown so the
+ * agent's work is committed before diff capture or cleanup.
  * Returns { ok: true, sha } on success, { ok: false, error } on failure
- * (e.g. no git identity configured).
+ * (e.g. no git identity configured or nothing to commit).
  */
 export function commitAll(
 	cwd: string,
 	message: string,
 ): { ok: true; sha: string } | { ok: false; error: string } {
+	const repoRoot = getRepoRoot(cwd) ?? cwd;
 	try {
-		execFileSync("git", ["add", "-A"], gitOpts(cwd));
-		execFileSync("git", ["commit", "-m", message], gitOpts(cwd));
-		const sha = execFileSync("git", ["rev-parse", "HEAD"], gitOpts(cwd)).trim();
+		// Stage all tracked modifications/deletions across the whole tree
+		// (preserving edits/deletions to tracked files even under `.pi/`).
+		execGit(["add", "-u"], gitOpts(repoRoot));
+		const status = execGit(
+			["status", "--porcelain", "-z", "--untracked-files=all"],
+			gitOpts(repoRoot),
+		);
+		const untracked = parsePorcelainZ(status)
+			.filter((entry) => entry.x === "?" && entry.y === "?" && !isRuntimeArtifactPath(entry.path))
+			.map((entry) => entry.path);
+		if (untracked.length > 0) {
+			execGit(
+				["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+				gitInputOpts(repoRoot, untracked.join("\0")),
+			);
+		}
+		execGit(["commit", "-m", message], gitOpts(repoRoot));
+		const sha = execGit(["rev-parse", "HEAD"], gitOpts(repoRoot)).trim();
 		return { ok: true, sha };
 	} catch (err) {
 		return { ok: false, error: (err as Error).message };
@@ -303,41 +557,59 @@ export function commitAll(
 }
 
 /**
- * Capture the WORKING-TREE diff (unstaged + staged + untracked, i.e.
- * everything `git diff base...HEAD` misses when the agent never committed).
- * Untracked files are surfaced via intent-to-add (`git add -N`) WITHOUT
- * staging their content, and the index is restored to its original state —
- * the intent-to-add marks are removed with a path-limited reset that leaves
- * genuinely staged entries untouched. Returns the merged patch text, or
- * undefined when the tree is clean.
+ * Capture the WORKING-TREE diff (unstaged + staged + non-runtime untracked,
+ * i.e. everything `git diff base...HEAD` misses when the agent never committed).
+ * Untracked files (excluding `RUNTIME_ARTIFACT_PREFIXES`) are surfaced via
+ * intent-to-add (`git add -N`) WITHOUT staging their content, and the index is
+ * restored to its original state — the intent-to-add marks are removed with a
+ * path-limited reset that leaves genuinely staged entries untouched. Returns
+ * the merged patch text, or undefined when the tree is clean.
  */
 export function captureWorkingDiff(cwd: string): string | undefined {
+	const repoRoot = getRepoRoot(cwd) ?? cwd;
 	let untracked: string[] = [];
 	try {
-		// Identify untracked files FIRST — only these need intent-to-add marks.
-		untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard"], gitOpts(cwd))
-			.toString().split("\n").filter(Boolean);
+		// Identify non-runtime untracked files FIRST — only these need intent-to-add marks.
+		untracked = execGit(
+			["ls-files", "--others", "--exclude-standard", "-z"],
+			gitOpts(repoRoot),
+		)
+			.toString()
+			.split("\0")
+			.filter((p) => p.length > 0 && !isRuntimeArtifactPath(p));
 	} catch {
 		return undefined;
 	}
+	const pathspecInput = untracked.join("\0");
 	try {
-		// Capture staged + unstaged (tracked) first — no index mutation yet.
-		const unstaged = execFileSync("git", ["diff"], gitOpts(cwd)).toString();
-		const staged = execFileSync("git", ["diff", "--cached"], gitOpts(cwd)).toString();
-		let untrackedDiff = "";
+		const staged = execGit(["diff", "--cached"], gitOpts(repoRoot)).toString();
+		let unstaged = "";
 		if (untracked.length > 0) {
 			// Surface untracked files via intent-to-add, WITHOUT staging content.
-			execFileSync("git", ["add", "-N", "--", ...untracked], gitOpts(cwd));
-			untrackedDiff = execFileSync("git", ["diff"], gitOpts(cwd)).toString();
+			execGit(
+				["--literal-pathspecs", "add", "-N", "--pathspec-from-file=-", "--pathspec-file-nul"],
+				gitInputOpts(repoRoot, pathspecInput),
+			);
+			unstaged = execGit(["diff"], gitOpts(repoRoot)).toString();
 			// Remove ONLY the intent-to-add marks — real staged entries are preserved.
-			execFileSync("git", ["reset", "-q", "--", ...untracked], gitOpts(cwd));
+			execGit(
+				["--literal-pathspecs", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
+				gitInputOpts(repoRoot, pathspecInput),
+			);
+		} else {
+			unstaged = execGit(["diff"], gitOpts(repoRoot)).toString();
 		}
-		const merged = `${unstaged}${untrackedDiff}${staged}`.trim();
+		const merged = `${unstaged}${staged}`.trim();
 		return merged.length > 0 ? merged : undefined;
 	} catch {
 		try {
 			// Best-effort index restore even if a diff command failed mid-way.
-			if (untracked.length > 0) execFileSync("git", ["reset", "-q", "--", ...untracked], gitOpts(cwd));
+			if (untracked.length > 0) {
+				execGit(
+					["--literal-pathspecs", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
+					gitInputOpts(repoRoot, pathspecInput),
+				);
+			}
 		} catch { /* ignore */ }
 		return undefined;
 	}
@@ -454,21 +726,11 @@ function classifyProbeFailure(cwd: string, err: unknown): WorktreeProbe {
 function countStatusEntries(porcelain: string): { dirty: number; staged: number } {
 	let dirty = 0;
 	let staged = 0;
-	let skipNext = false;
-	for (const field of porcelain.split("\0")) {
-		if (field.length === 0) continue;
-		if (skipNext) {
-			skipNext = false;
-			continue;
-		}
-		const x = field[0];
-		const y = field[1];
-		if (x === undefined || y === undefined) continue;
+	for (const { x, y } of parsePorcelainZ(porcelain)) {
 		if (x === "?") {
 			dirty++; // untracked file (or, with -uall, every file in an untracked dir)
 			continue;
 		}
-		if (x === "R" || x === "C") skipNext = true;
 		if (y !== " ") dirty++;
 		if (x !== " ") staged++;
 	}
@@ -501,7 +763,7 @@ function parseShortstat(output: string): { insertions: number; deletions: number
 export function probeWorktree(cwd: string): WorktreeProbe {
 	let inside: string;
 	try {
-		inside = execFileSync("git", ["rev-parse", "--is-inside-work-tree"], probeOpts(cwd)).trim();
+		inside = execGit(["rev-parse", "--is-inside-work-tree"], probeOpts(cwd)).trim();
 	} catch (err) {
 		return classifyProbeFailure(cwd, err);
 	}
@@ -510,7 +772,7 @@ export function probeWorktree(cwd: string): WorktreeProbe {
 
 	let porcelain: string;
 	try {
-		porcelain = execFileSync("git", ["status", "--porcelain", "-z", "-uall"], probeOpts(cwd));
+		porcelain = execGit(["status", "--porcelain", "-z", "-uall"], probeOpts(cwd));
 	} catch (err) {
 		return { kind: "unavailable", reason: probeFailureReason(cwd, err) };
 	}
@@ -522,7 +784,7 @@ export function probeWorktree(cwd: string): WorktreeProbe {
 	// the report, so a failed `diff` degrades the block instead of emptying it.
 	let lineCounts: { insertions: number; deletions: number } | undefined;
 	try {
-		lineCounts = parseShortstat(execFileSync("git", ["diff", "--shortstat"], probeOpts(cwd)));
+		lineCounts = parseShortstat(execGit(["diff", "--shortstat"], probeOpts(cwd)));
 	} catch {
 		lineCounts = undefined;
 	}

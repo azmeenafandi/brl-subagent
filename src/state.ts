@@ -13,6 +13,8 @@ import type { Logger } from "./logging";
 import type { TranscriptMessage } from "./transcript-tail";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
+	isGitMode,
+	isSandboxMode,
 	isSubagentStateShape,
 	isSubagentRunShape,
 	isInterruptedRun,
@@ -285,6 +287,7 @@ export class SessionState {
 			maxParallel: 0,
 			maxSubagentDepth: DEFAULT_MAX_SUBAGENT_DEPTH,
 			gitMode: "none",
+			sandbox: "none",
 			approvalMode: "writes",
 			completionNotify: DEFAULT_COMPLETION_NOTIFY,
 			recovery: DEFAULT_RECOVERY,
@@ -311,6 +314,7 @@ export class SessionState {
 			maxParallel: this.config.maxParallel,
 			maxSubagentDepth: this.config.maxSubagentDepth,
 			gitMode: this.config.gitMode,
+			sandbox: this.config.sandbox,
 			approvalMode: this.config.approvalMode,
 			completionNotify: this.config.completionNotify,
 			recovery: this.config.recovery,
@@ -386,7 +390,8 @@ export class SessionState {
 		if (data.maxThinkingLevel) this.config.maxThinkingLevel = data.maxThinkingLevel;
 		if (data.maxParallel !== undefined) this.config.maxParallel = data.maxParallel;
 		if (data.maxSubagentDepth !== undefined) this.config.maxSubagentDepth = data.maxSubagentDepth;
-		this.config.gitMode = data.gitMode === "branch" ? "branch" : "none";
+		this.config.gitMode = isGitMode(data.gitMode) ? data.gitMode : "none";
+		this.config.sandbox = isSandboxMode(data.sandbox) ? data.sandbox : "none";
 		this.config.approvalMode =
 			data.approvalMode === "auto" || data.approvalMode === "writes" || data.approvalMode === "always"
 				? data.approvalMode
@@ -744,6 +749,7 @@ export class SessionState {
 		this.config.maxParallel = 0;
 		this.config.maxSubagentDepth = DEFAULT_MAX_SUBAGENT_DEPTH;
 		this.config.gitMode = "none";
+		this.config.sandbox = "none";
 		this.config.approvalMode = "writes";
 		this.config.completionNotify = DEFAULT_COMPLETION_NOTIFY;
 		this.config.recovery = DEFAULT_RECOVERY;

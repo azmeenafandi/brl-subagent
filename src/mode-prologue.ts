@@ -44,7 +44,16 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveSubagentParams, type ResolveInputParams } from "./params";
 import { getCurrentDepth } from "./sanitize";
 import { preflightCheck } from "./preflight";
-import { depthLimitRejection, gateSessionCost, rejection, runPreTaskValidation, validateDelegationTargets } from "./prelude";
+import {
+	depthLimitRejection,
+	gateSessionCost,
+	invalidDryRunRejection,
+	invalidSandboxRejection,
+	rejection,
+	runPreTaskValidation,
+	validateDelegationTargets,
+	validateSandboxPreflight,
+} from "./prelude";
 
 /** The params object the shared resolver consumes (`ResolveInputParams`,
  * params.ts) — the same type the background and single paths pass. */
@@ -55,6 +64,8 @@ export interface ModePrologueInput {
 	log: Logger;
 	/** Mode name, used as the warning/log lead: "Chain" | "Parallel" | "Graph". */
 	label: string;
+	/** Dispatch shape (defaults from `label` when omitted). */
+	shape?: "chain" | "parallel" | "graph";
 	/** Units this dispatch would spawn — the cost estimate's multiplier (IN2). */
 	units: number;
 	/**
@@ -90,6 +101,15 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 	// 0. Mode precondition (graph: DAG validation) — before the cost gate.
 	const preCost = beforeCost?.();
 	if (preCost) return { ok: false, error: preCost };
+
+	// 0b. Explicit invalid sandbox mode rejected before cost/spawn.
+	const sandboxInvalid = invalidSandboxRejection(params.sandbox);
+	if (sandboxInvalid) return { ok: false, error: sandboxInvalid };
+
+	// 0c. dryRun conflicts (explicit gitMode none/branch, chain/graph) rejected pre-spawn.
+	const shape = input.shape ?? (label.toLowerCase() === "parallel" ? "parallel" : label.toLowerCase() === "graph" ? "graph" : "chain");
+	const dryRunInvalid = invalidDryRunRejection({ dryRun: params.dryRun, gitMode: params.gitMode, shape });
+	if (dryRunInvalid) return { ok: false, error: dryRunInvalid };
 
 	// 1. Session cost gate (R5) — the first gate of every batch mode.
 	const costError = gateSessionCost({
@@ -131,6 +151,10 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 		log.warn(`${label} pre-flight check failed`, { error: pfResult.error });
 		return { ok: false, error: rejection(`Pre-flight check failed: ${pfResult.error}`) };
 	}
+
+	// 5b. Fail-closed OS sandbox preflight (D6) — applies to all sources (call, preset, config).
+	const sbPreflight = validateSandboxPreflight(globalParams.resolvedSandbox, log, { projectRoot: targets.cwd });
+	if (!sbPreflight.ok) return { ok: false, error: sbPreflight.error };
 
 	// 6. H1 at mode entry — mode-level params only, never prefixed and never
 	//    carrying `force` (IN7). Warnings are logged, not surfaced: the result

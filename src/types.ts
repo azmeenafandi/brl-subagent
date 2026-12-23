@@ -234,6 +234,9 @@ export interface SubagentPreset {
 	excludeTools?: string[];
 	noBuiltinTools?: boolean;
 	promptGuideline?: string;
+	sandbox?: SandboxMode;
+	sandboxNetwork?: boolean;
+	sandboxReadOnlyPaths?: string[];
 }
 
 export interface TaskTemplate {
@@ -263,7 +266,26 @@ export interface CircuitBreakerState {
 	degradedThinkingLevel?: ThinkingLevel;
 }
 
-export type GitMode = "branch" | "none";
+export const GIT_MODES = ["branch", "worktree", "none"] as const;
+export type GitMode = (typeof GIT_MODES)[number];
+
+export function isGitMode(value: unknown): value is GitMode {
+	return typeof value === "string" && (GIT_MODES as readonly string[]).includes(value);
+}
+
+export const WORKTREE_POLICIES = ["keep-branch", "diff-and-discard", "auto-merge"] as const;
+export type WorktreePolicy = (typeof WORKTREE_POLICIES)[number];
+
+export function isWorktreePolicy(value: unknown): value is WorktreePolicy {
+	return typeof value === "string" && (WORKTREE_POLICIES as readonly string[]).includes(value);
+}
+
+export const SANDBOX_MODES = ["none", "os", "docker"] as const;
+export type SandboxMode = (typeof SANDBOX_MODES)[number];
+
+export function isSandboxMode(value: unknown): value is SandboxMode {
+	return typeof value === "string" && (SANDBOX_MODES as readonly string[]).includes(value);
+}
 
 export interface SLAMetrics {
 	errorCategoryBreakdown: Record<string, number>;
@@ -323,6 +345,7 @@ export interface SubagentState {
 	maxParallel: number; // 0 = unlimited
 	maxSubagentDepth: number; // 0 = no recursion allowed, 1 = one level, etc.
 	gitMode: GitMode; // P3: branch-based git workflow
+	sandbox: SandboxMode; // #684 M2: default execution sandbox tier
 	approvalMode: ApprovalMode; // P4: change approval workflow
 	// Issue #147: completion-push wake knob — when a background run reaches a
 	// terminal state the conductor is woken (delivery is always-on, minimum
@@ -399,8 +422,13 @@ export interface SnapshotParams {
 	 */
 	background?: boolean;
 	gitMode?: string;
+	worktreePolicy?: WorktreePolicy;
+	sandbox?: SandboxMode;
+	sandboxNetwork?: boolean;
+	sandboxReadOnlyPaths?: string[];
 	approvalMode?: string;
 	force?: boolean;
+	dryRun?: boolean;
 	/**
 	 * Issue #401: the original, un-prefixed task — recorded ONLY by the transport
 	 * auto-retry spawn site, whose child record's `task` also carries the resume
@@ -507,6 +535,10 @@ export interface SubagentRun {
 	errorMessage?: string;
 	outputSummary?: string;
 	fullOutput?: string;
+	/** #684 M2: execution sandbox tier active for this run. */
+	sandbox?: SandboxMode;
+	/** #684 M3: true when this run executed as a preview (worktree + unconditional discard). */
+	dryRun?: boolean;
 	originalParams?: SnapshotParams & {
 		/** Issue #179 (D1/D2): classification stamped by the failure paths. */
 		errorCategory?: ErrorCategory;
@@ -587,6 +619,13 @@ export interface SubagentResult {
 	// P3: Git integration fields
 	gitBranch?: string;
 	gitDiff?: string;
+	worktreeOutcome?: string;
+	// #684 M2: Execution sandbox mode active for this run
+	sandbox?: SandboxMode;
+	/** #684 M3: true when this run executed as a preview (worktree + unconditional discard). */
+	dryRun?: boolean;
+	/** #684 M3: structured per-file diff for preview runs, parsed from `gitDiff`. */
+	diffFiles?: FileDiff[];
 	// P4: Change approval workflow
 	approved?: boolean;
 }
@@ -618,6 +657,7 @@ export interface SubTaskParams {
 	tools?: string[];
 	excludeTools?: string[];
 	noBuiltinTools?: boolean;
+	worktreePolicy?: WorktreePolicy;
 }
 
 /** Result of a single subtask execution. */
@@ -635,6 +675,10 @@ export interface SubTaskResult {
 	errorCategory?: ErrorCategory;
 	gitBranch?: string;
 	gitDiff?: string;
+	worktreeOutcome?: string;
+	/** #684 M3: preview-run marker and structured diff. */
+	dryRun?: boolean;
+	diffFiles?: FileDiff[];
 	/**
 	 * Issue #474: the worktree-state block for a FAILED unit, probed at that
 	 * unit's OWN cwd (a step may declare one, distinct from the dispatch cwd).
@@ -895,7 +939,7 @@ export const RESERVED_NAME_PATTERN = /^__.*__$/;
 export const RESERVED_COMMAND_NAMES = new Set([
 	"model", "thinking", "concurrency", "depth", "history", "monitor",
 	"preset", "retry", "reset", "priority", "templates", "dashboard", "approval",
- "costlimit", "historyentries", "sla", "completionnotify", "recovery",
+	"sandbox", "costlimit", "historyentries", "sla", "completionnotify", "recovery",
 	"graph", "sla-stats", "compliance",
 ]);
 
@@ -946,6 +990,10 @@ export interface BackgroundAgent {
 	 * settle-only). Serializable on purpose — a refusal's message is built from it.
 	 */
 	workBranch?: string;
+	/** #684 M2: execution sandbox tier active for this background run. */
+	sandbox?: SandboxMode;
+	/** #684 M3: preview-run marker (worktree + unconditional discard). */
+	dryRun?: boolean;
 	/** @internal — session reference for live monitor polling */
 	_sessionRef?: import('@earendil-works/pi-coding-agent').AgentSession;
 	/**
@@ -1339,9 +1387,14 @@ export function isSubagentStateShape(value: unknown): value is SubagentState {
 		if (typeof v.maxSubagentDepth !== "number" || v.maxSubagentDepth < 0) return false;
 	}
 
-	// gitMode must be "branch" or "none" if present
+	// gitMode must be "branch", "worktree", or "none" if present
 	if (v.gitMode !== undefined) {
-		if (v.gitMode !== "branch" && v.gitMode !== "none") return false;
+		if (!isGitMode(v.gitMode)) return false;
+	}
+
+	// sandbox must be one of SANDBOX_MODES if present
+	if (v.sandbox !== undefined) {
+		if (!isSandboxMode(v.sandbox)) return false;
 	}
 
 	// approvalMode must be "auto", "writes", or "always" if present

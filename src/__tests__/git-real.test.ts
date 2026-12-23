@@ -19,7 +19,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
@@ -352,6 +352,79 @@ describe("git.ts real-git behavior (Gate A)", () => {
 
 			// Clean up the preserved branch so later tests see a clean base.
 			expect(deleteBranch(repo, workBranch).ok).toBe(true);
+		});
+	});
+
+	describe.skipIf(!GIT_OK)("#691 runtime artifact filter (real git)", () => {
+		it("omits untracked runtime logs/state while preserving tracked .pi/, user .pi/, and sibling prefixes", async () => {
+			const r = await createTempGitRepo("brl-691-filter-");
+			scratchDirs.push(r);
+
+			await mkdir(join(r, ".pi", "subagent-logs"), { recursive: true });
+			await writeFile(join(r, ".pi", "subagent-logs", "keep.txt"), "tracked v1\n");
+			run(r, ["add", ".pi/subagent-logs/keep.txt"]);
+			run(r, ["commit", "-q", "-m", "track keep.txt"]);
+
+			// Only untracked runtime artifacts -> clean for all three primitives.
+			await mkdir(join(r, ".pi", "worktree-state"), { recursive: true });
+			await writeFile(join(r, ".pi", "subagent-logs", "brl-subagent.log"), "runtime log\n");
+			await writeFile(join(r, ".pi", "worktree-state", "x.json"), "{}\n");
+			expect(hasUncommittedChanges(r)).toBe(false);
+			expect(captureWorkingDiff(r)).toBeUndefined();
+			expect(commitAll(r, "nothing to commit").ok).toBe(false);
+
+			// Modify tracked .pi/subagent-logs/keep.txt + add user/sibling untracked files.
+			await writeFile(join(r, ".pi", "subagent-logs", "keep.txt"), "tracked v2\n");
+			await writeFile(join(r, ".pi", "notes.txt"), "user note\n");
+			await mkdir(join(r, ".pi", "subagent-logs2"), { recursive: true });
+			await writeFile(join(r, ".pi", "subagent-logs2", "foo"), "sibling 1\n");
+			await mkdir(join(r, ".pi", "subagents-extra"), { recursive: true });
+			await writeFile(join(r, ".pi", "subagents-extra", "bar"), "sibling 2\n");
+
+			expect(hasUncommittedChanges(r)).toBe(true);
+			const diff = captureWorkingDiff(r) ?? "";
+			for (const expected of [".pi/subagent-logs/keep.txt", ".pi/notes.txt", ".pi/subagent-logs2/foo", ".pi/subagents-extra/bar"]) {
+				expect(diff).toContain(expected);
+			}
+			expect(diff).not.toContain("brl-subagent.log");
+			expect(diff).not.toContain("worktree-state/x.json");
+
+			const committed = commitAll(r, "preserve user pi files");
+			expect(committed.ok).toBe(true);
+			const files = run(r, ["show", "--name-only", "--format=", "HEAD"]).split("\n").sort();
+			expect(files).toEqual([
+				".pi/notes.txt",
+				".pi/subagent-logs/keep.txt",
+				".pi/subagent-logs2/foo",
+				".pi/subagents-extra/bar",
+			]);
+			expect(hasUncommittedChanges(r)).toBe(false);
+		});
+
+		it("handles literal special filenames and whole-tree semantics from a subdirectory cwd", async () => {
+			const r = await createTempGitRepo("brl-691-subdir-");
+			scratchDirs.push(r);
+			const sub = join(r, "packages", "nested");
+			await mkdir(sub, { recursive: true });
+			await mkdir(join(r, ".pi", "subagent-logs"), { recursive: true });
+
+			await writeFile(join(r, "base.txt"), "root edited\n");
+			await writeFile(join(r, ":weird"), "colon\n");
+			await writeFile(join(r, "star*file.txt"), "star\n");
+			await writeFile(join(r, "[bracket].txt"), "bracket\n");
+			await writeFile(join(r, ".pi", "subagent-logs", "brl-subagent.log"), "ignore me\n");
+
+			const diff = captureWorkingDiff(sub) ?? "";
+			for (const name of ["base.txt", ":weird", "star*file.txt", "[bracket].txt"]) {
+				expect(diff).toContain(name);
+			}
+			expect(diff).not.toContain("brl-subagent.log");
+			expect(run(r, ["diff", "--cached"])).toBe("");
+
+			const committed = commitAll(sub, "commit from subdir");
+			expect(committed.ok).toBe(true);
+			const files = run(r, ["show", "--name-only", "--format=", "HEAD"]).split("\n").sort();
+			expect(files).toEqual([":weird", "[bracket].txt", "base.txt", "star*file.txt"]);
 		});
 	});
 });

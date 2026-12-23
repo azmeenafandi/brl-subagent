@@ -3,7 +3,12 @@
  * brl-subagent — Structured Logging (F10)
  *
  * Provides leveled, structured logging with file output and rotation.
- * Logs are written to .pi/subagent-logs/ in the project directory.
+ * When `BRL_SCRATCH` is unset, logs are written to `<cwd>/.pi/subagent-logs/brl-subagent.log`.
+ * When `BRL_SCRATCH` is set to a valid absolute path, logs are routed to
+ * `$BRL_SCRATCH/subagent-logs/brl-subagent.log` so child processes running inside
+ * git worktrees never pollute the checkout (issue #691). If `BRL_SCRATCH` is set
+ * to an empty, relative, invalid, or unwritable value, the file sink is disabled
+ * silently without falling back to `<cwd>/.pi/subagent-logs`.
  *
  * Usage:
  *   const log = createLogger("runner", cwd);
@@ -11,7 +16,7 @@
  *   log.error("Subagent failed", { error: err.message });
  *
  * Module-load callers pass no cwd; they call setLogCwd(ctx.cwd) once the
- * session starts and all loggers share <cwd>/.pi/subagent-logs/brl-subagent.log.
+ * session starts and all loggers share one resolved log directory.
  */
 
 import type { LogLevel } from "./types";
@@ -125,7 +130,23 @@ export function setLogCwd(cwd: string | undefined): void {
 	logCwd = cwd;
 }
 
+/**
+ * Resolve the active log directory on each write (issue #691).
+ *
+ * When `BRL_SCRATCH` is defined in the environment (e.g. inside a spawned
+ * subagent), file logs NEVER fall back into `<cwd>/.pi/subagent-logs`: a valid
+ * absolute path resolves directly to `$BRL_SCRATCH/subagent-logs`, and an empty,
+ * relative, or NUL-bearing value disables the file sink silently.
+ */
 function resolveLogDir(): string | undefined {
+	const scratch = process.env.BRL_SCRATCH;
+	if (scratch !== undefined) {
+		const trimmed = scratch.trim();
+		if (trimmed.length === 0 || trimmed.includes("\0") || !path.isAbsolute(trimmed)) {
+			return undefined;
+		}
+		return path.join(trimmed, "subagent-logs");
+	}
 	return logCwd ? path.join(logCwd, ".pi", "subagent-logs") : undefined;
 }
 
@@ -186,8 +207,10 @@ function serializeEntry(entry: Record<string, unknown>): string {
 
 /**
  * Create a logger for a specific module.
- * Logs are written to `<cwd>/.pi/subagent-logs/brl-subagent.log` relative to the
- * session cwd (set via setLogCwd or the optional `cwd` arg).
+ * Logs are written to `$BRL_SCRATCH/subagent-logs/brl-subagent.log` when
+ * `BRL_SCRATCH` is set to a valid absolute path (disabled silently when set
+ * to an invalid/unwritable value), or `<cwd>/.pi/subagent-logs/brl-subagent.log`
+ * when `BRL_SCRATCH` is unset (using `setLogCwd` or the optional `cwd` arg).
  */
 export function createLogger(prefix: string, cwd?: string): Logger {
 	// Compat: an explicit cwd argument still sets the shared location eagerly.

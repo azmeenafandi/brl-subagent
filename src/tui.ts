@@ -23,6 +23,7 @@ import {
 	NAV_FOOTER,
 	COMPLETION_NOTIFY_MODES,
 	RECOVERY_MODES,
+	SANDBOX_MODES,
 	TASK_PREVIEW_MAX_LENGTH,
 	COLLAPSED_OUTPUT_LINES,
 	COLLAPSED_DIFF_FILES_PREVIEW,
@@ -52,6 +53,7 @@ import {
 	type FileDiff,
 	type CompletionNotifyMode,
 	type RecoveryMode,
+	type SandboxMode,
 	type LiveSubagent,
 	type SLAMetrics,
 } from "./types";
@@ -208,6 +210,20 @@ export function getRecoveryItems(state: SessionState): SelectItem[] {
 	return RECOVERY_MODES.map((mode) => ({
 		value: mode,
 		label: withCurrentMarker(mode, mode === state.config.recovery),
+		description: modeDescriptions[mode],
+	}));
+}
+
+/** Execution sandbox choice rows; the active mode carries the marker. */
+export function getSandboxItems(state: SessionState): SelectItem[] {
+	const modeDescriptions: Record<SandboxMode, string> = {
+		none: "Unsandboxed execution (default)",
+		os: "Tier 1 OS sandbox (Linux bwrap / macOS sandbox-exec; fails closed if unavailable)",
+		docker: "Tier 2 Docker sandbox (ephemeral containers; explicit image required)",
+	};
+	return SANDBOX_MODES.map((mode) => ({
+		value: mode,
+		label: withCurrentMarker(mode, mode === state.config.sandbox),
 		description: modeDescriptions[mode],
 	}));
 }
@@ -438,6 +454,21 @@ export async function showRecoverySelector(
 
 	state.config.recovery = result as RecoveryMode;
 	onConfigChanged(ctx, `Recovery posture set to ${result}`);
+}
+
+/** Execution sandbox default selector (`/brl-subagent sandbox`). */
+export async function showSandboxSelector(
+	ctx: ExtensionContext,
+	state: SessionState,
+	onConfigChanged: (ctx: ExtensionContext, msg: string) => void,
+): Promise<void> {
+	const items: SelectItem[] = getSandboxItems(state);
+
+	const result = await showSelectList(ctx, "Select Execution Sandbox", items, 5);
+	if (!result) return;
+
+	state.config.sandbox = result as SandboxMode;
+	onConfigChanged(ctx, `Execution sandbox set to ${result}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1155,6 +1186,11 @@ export function getConfigMenuItems(state: SessionState): SelectItem[] {
 			value: "approval",
 			label: "Set Change Approval Mode",
 			description: formatMenuValue("approval", { approvalMode: state.config.approvalMode }),
+		},
+		{
+			value: "sandbox",
+			label: "Set Execution Sandbox",
+			description: formatMenuValue("sandbox", { sandbox: state.config.sandbox }),
 		},
 		{
 			value: "completionnotify",
@@ -2423,6 +2459,19 @@ function buildScopeLabel(
 	return "";
 }
 
+/** Format optional worktree branch/outcome metadata; empty when absent. */
+function formatWorktreeMeta(
+	info: { gitBranch?: string; worktreeOutcome?: string; dryRun?: boolean },
+	theme: Theme,
+): string {
+	if (!info.worktreeOutcome) return "";
+	const dryTag = info.dryRun ? " · dry-run" : "";
+	const label = info.gitBranch
+		? `branch ${info.gitBranch} (${info.worktreeOutcome}${dryTag})`
+		: `worktree: ${info.worktreeOutcome}${dryTag}`;
+	return theme.fg("dim", label);
+}
+
 function renderExpandedResult(
 	details: SubagentResult,
 	isError: boolean,
@@ -2456,6 +2505,10 @@ function renderExpandedResult(
 	}
 	// P5: Expanded diff section
 	addExpandedDiffSection(container, details.gitDiff, theme);
+	const wtMeta = formatWorktreeMeta(details, theme);
+	if (wtMeta) {
+		container.addChild(new Text(wtMeta, 0, 0));
+	}
 	const usageStr = formatUsageStats(details.usage, details.model);
 	if (usageStr) {
 		container.addChild(new Spacer(1));
@@ -2490,6 +2543,8 @@ function renderCollapsedText(
 	// P5: Collapsed diff file summary
 	const diffSummary = renderCollapsedDiffSummary(details.gitDiff, theme);
 	if (diffSummary) text += `\n${diffSummary}`;
+	const wtMeta = formatWorktreeMeta(details, theme);
+	if (wtMeta) text += `\n${wtMeta}`;
 	const usageStr = formatUsageStats(details.usage, details.model);
 	if (usageStr) text += `\n${theme.fg("dim", usageStr)}`;
 	return text;
@@ -2521,6 +2576,8 @@ function renderCollapsedSubTask(
 	}
 	const diffSummary = renderCollapsedDiffSummary(r.gitDiff, theme);
 	if (diffSummary) text += `\n   ${diffSummary}`;
+	const wtMeta = formatWorktreeMeta(r, theme);
+	if (wtMeta) text += `\n   ${wtMeta}`;
 	return text;
 }
 
@@ -2612,6 +2669,10 @@ function addExpandedSubTask(
 
 	// P5: Expanded diff section per step/task
 	addExpandedDiffSection(container, r.gitDiff, theme);
+	const wtMeta = formatWorktreeMeta(r, theme);
+	if (wtMeta) {
+		container.addChild(new Text(wtMeta, 0, 0));
+	}
 
 	const usageStr = formatUsageStats(r.usage, r.model);
 	if (usageStr) {

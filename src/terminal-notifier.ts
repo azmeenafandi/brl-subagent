@@ -44,12 +44,20 @@
  */
 
 import type { RuntimeContext } from "./runtime";
-import type { DelegateTaskParams, RetryCause, SubagentEvent, SubagentEventListener, SubagentRun, ToolResult } from "./types";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import { isAbsolute, join } from "node:path";
 import * as eventBus from "./event-bus";
 import { resolveRetryParams } from "./history";
+import {
+	EMPTY_USAGE,
+	type DelegateTaskParams,
+	type RetryCause,
+	type SubagentEvent,
+	type SubagentEventListener,
+	type SubagentRun,
+	type ToolResult,
+} from "./types";
 import {
 	appendCompletionParagraph,
 	buildCompletionMessage,
@@ -63,7 +71,9 @@ import {
 import { bankPath, resolveRoot, RUNS_DIR, type RootOptions } from "./scratch-root";
 import { armRetry, clearArmedRetry } from "./retry-armed";
 import { isTransportRetryable, TRANSPORT_RETRY_TOAST } from "./transport-retry";
+import { formatWorktreeTeardownSummary, retireSupersededWorktree } from "./worktree-lifecycle";
 import { describeWorktreeState } from "./worktree-report";
+import { readWorktreeState, type WorktreeRecord } from "./worktree-state";
 
 /**
  * The capabilities the moved bodies cannot reach from this module. Function fields
@@ -89,6 +99,7 @@ interface TerminalNotifierDeps {
 		retrySourceRun?: SubagentRun,
 		attemptContext?: string,
 		retryCause?: RetryCause,
+		reuseWorktree?: WorktreeRecord,
 	) => Promise<ToolResult<undefined>>;
 }
 
@@ -311,7 +322,7 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 	async function scheduleTransportRetry(
 		ctx: ExtensionContext,
 		run: SubagentRun,
-	): Promise<boolean> {
+	): Promise<{ scheduled: true } | { scheduled: false; retiredWorktree?: { gitBranch?: string; worktreeOutcome: string } }> {
 		const sourceAttempt = run.attempt ?? 1;
 		// Issue #616 (Q3): the retry is UNADDRESSABLE until its own agent record
 		// lands, so a durable INTENT is written BEFORE the spawn — keyed by the
@@ -333,8 +344,48 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 				attempt: sourceAttempt + 1,
 			});
 		}
+		// Check for a retained attempt-1 worktree record to hand off to attempt 2.
+		// Overriding gitMode and worktreePolicy from the durable record guarantees
+		// fan-out retries (whose originalParams omit gitMode) never lose isolation.
+		const wtRead = readWorktreeState(run.id);
+		const heldWorktree = wtRead.state === "ok" ? wtRead.record : undefined;
+		const cleanupHeldWorktreeOnFailure = (): { gitBranch?: string; worktreeOutcome: string } | undefined => {
+			if (!heldWorktree) return undefined;
+			const retired = retireSupersededWorktree(run.id, undefined, log);
+			if (retired.status === "cleaned") {
+				return {
+					gitBranch: retired.workBranch,
+					worktreeOutcome: "kept-branch (retry failed)",
+				};
+			}
+			if (retired.status === "failed") {
+				return {
+					gitBranch: retired.workBranch,
+					worktreeOutcome: `cleanup-failed (${retired.error})`,
+				};
+			}
+			// If attachExistingWorktree already handed off & rolled back the record,
+			// surface the actual state instead of stale "retained-for-retry".
+			const stillOnDisk = fs.existsSync(heldWorktree.worktreePath);
+			return {
+				gitBranch: heldWorktree.workBranch,
+				worktreeOutcome: stillOnDisk
+					? "cleanup-failed (worktree retained on disk)"
+					: "kept-branch (retry failed)",
+			};
+		};
 		try {
 			const retryParams = resolveRetryParams({}, run);
+			if (heldWorktree) {
+				retryParams.gitMode = "worktree";
+				retryParams.worktreePolicy = heldWorktree.worktreePolicy;
+			}
+			if (run.sandbox && run.sandbox !== "none" && !retryParams.sandbox) {
+				retryParams.sandbox = run.sandbox;
+			}
+			if (run.dryRun && !retryParams.dryRun) {
+				retryParams.dryRun = true;
+			}
 			// Issue #404: point at the retained session ONLY when it is really
 			// there. Resolve this conductor-side: the child may run in another cwd.
 			// An invalid id cannot have a session dir (and `backgroundSessionDir`
@@ -357,22 +408,25 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 				// Issue #616: the mint site states the cause — this IS the automatic
 				// transport retry, and nothing else may claim it.
 				"transport",
+				heldWorktree,
 			);
 			if (result.isError) {
+				const retiredWorktree = cleanupHeldWorktreeOnFailure();
 				log.warn("Transport auto-retry spawn rejected — surfacing the original failure", {
 					sourceId: run.id,
 					attempt: sourceAttempt,
 					error: result.content[0]?.type === "text" ? result.content[0].text : undefined,
 				});
-				return false;
+				return { scheduled: false, retiredWorktree };
 			}
 		} catch (err) {
+			const retiredWorktree = cleanupHeldWorktreeOnFailure();
 			log.warn("Transport auto-retry spawn failed — surfacing the original failure", {
 				sourceId: run.id,
 				attempt: sourceAttempt,
 				error: (err as Error).message,
 			});
-			return false;
+			return { scheduled: false, retiredWorktree };
 		} finally {
 			// Issue #616: the intent's window ends with the spawn — either the gate
 			// already cleared it (the retry is durable), or the spawn failed before
@@ -385,7 +439,7 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 			attempt: sourceAttempt + 1,
 		});
 		ctx.ui.notify(TRANSPORT_RETRY_TOAST, "warning");
-		return true;
+		return { scheduled: true };
 	}
 
 	/**
@@ -417,7 +471,7 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 		const ctx = getSession();
 		if (!ctx) return;
 		try {
-			const { getAgent } = await import("./session-manager");
+			const { getAgent, updateAgentWorktreeResult } = await import("./session-manager");
 			const agent = getAgent(id);
 			if (!agent) return; // pruned or foreign id — nothing to notify
 			const knob = state.config.completionNotify ?? "all";
@@ -426,11 +480,30 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 			// and the source notice is suppressed (the retry's settle is the wake).
 			// Every other terminal type — and every non-retryable failure — keeps the
 			// existing path unchanged.
+			let retiredWorktree: { gitBranch?: string; worktreeOutcome: string } | undefined;
 			if (event.type === "subagent:failed" && run && isTransportRetryable(run)) {
-				const retried = await scheduleTransportRetry(ctx, run);
-				if (retried) return;
+				const retryOutcome = await scheduleTransportRetry(ctx, run);
+				if (retryOutcome.scheduled) return;
+				retiredWorktree = retryOutcome.retiredWorktree;
 			}
-			const message = buildCompletionMessage(agent, run);
+			let effectiveAgent = agent;
+			if (retiredWorktree) {
+				const updated = updateAgentWorktreeResult(id, retiredWorktree);
+				if (updated) {
+					effectiveAgent = updated;
+				} else {
+					agent.result = {
+						...(agent.result ?? {}),
+						exitCode: agent.result?.exitCode ?? 1,
+						messages: agent.result?.messages ?? [],
+						stderr: agent.result?.stderr ?? "",
+						usage: agent.result?.usage ?? EMPTY_USAGE,
+						...(retiredWorktree.gitBranch ? { gitBranch: retiredWorktree.gitBranch } : {}),
+						worktreeOutcome: retiredWorktree.worktreeOutcome,
+					};
+				}
+			}
+			const message = buildCompletionMessage(effectiveAgent, run);
 			// Issue #556: the line between "this class of death is retried" and "a
 			// second death is not made to matter" is the change-shape rule, and the
 			// completion notice is where the conductor reads it. Appended as its own
@@ -448,12 +521,19 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 			// `agent.cwd`; its retry snapshot's cwd is used only when it is absolute
 			// (describeWorktreeState refuses a relative one rather than resolving it
 			// against this process's cwd).
+			const teardownInfo = retiredWorktree
+				? retiredWorktree
+				: agent.result?.worktreeOutcome
+					? agent.result
+					: undefined;
 			const settledMessage =
 				message.details.status === "completed"
 					? advisedMessage
 					: withWorktreeState(
 							advisedMessage,
-							describeWorktreeState(agent.cwd ?? run?.originalParams?.cwd),
+							teardownInfo
+								? formatWorktreeTeardownSummary(teardownInfo)
+								: describeWorktreeState(agent.cwd ?? run?.originalParams?.cwd),
 						);
 			// Issue #179 (D2): resolve delivery from the CLASSIFIED notification
 			// status, not the raw agent status — otherwise a run whose completion

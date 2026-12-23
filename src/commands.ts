@@ -38,6 +38,7 @@ import {
 	showRecoverySelector,
 	showRetryMenu,
 	showRunHistory,
+	showSandboxSelector,
 	showSLAConfig,
 	showSLAStats,
 	showTemplateManager,
@@ -87,7 +88,7 @@ export function createCommands(
 		description: "Configure subagent model and thinking level",
 		getArgumentCompletions: (prefix: string) => {
 			const options = [
-				"history", "historyentries", "monitor", "dashboard", "preset", "templates", "retry", "completionnotify", "recovery",
+				"history", "historyentries", "monitor", "dashboard", "preset", "templates", "retry", "sandbox", "completionnotify", "recovery",
 			];
 			const filtered = options.filter((o) => o.startsWith(prefix));
 			return filtered.length > 0
@@ -103,6 +104,7 @@ export function createCommands(
 				concurrency: () => showConcurrencyInput(ctx, state, applyConfig),
 				depth: () => showDepthInput(ctx, state, applyConfig),
 				approval: () => showApprovalModeSelector(ctx, state, applyConfig),
+				sandbox: () => showSandboxSelector(ctx, state, applyConfig),
 				completionnotify: () => showCompletionNotifySelector(ctx, state, applyConfig),
 				recovery: () => showRecoverySelector(ctx, state, applyConfig),
 				costlimit: () => showCostLimitInput(ctx, state, applyConfig),
