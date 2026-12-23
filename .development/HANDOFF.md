@@ -4,8 +4,8 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: ccffbf1 (2026-12-23)
-In flight: nothing — v3.0.0 release prepared (docs step 2, ccffbf1); no worktrees open
+Verified: b868830 (2026-12-23)
+In flight: nothing — v3.0.0 merged to main (tag v3.0.0); draft release awaits maintainer publish + npm staged approval
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
