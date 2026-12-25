@@ -100,7 +100,12 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `notify-completion.ts` | Builds and sends the completion-push wake message for terminal background runs. |
 | `params.ts` | Param resolution: per-call + preset merge, thinking caps, timeout normalization, tool and git/approval resolution, auto-routing. |
 | `paths.ts` | Package-root path resolution (`pkgPath()`) so shipped assets resolve from the extension directory. |
-| `policy.ts` | Declarative policy-as-code: strict v1 schema validation, two-tier loader, monotonic merger, and pre-spawn evaluator. |
+| `policy-eval.ts` | Pure pre-spawn policy evaluator: toolset semantics, model checks, floors/ceilings, and resource caps. |
+| `policy-loader.ts` | Two-tier filesystem policy loader with trust checks and fail-closed path resolution. |
+| `policy-merge.ts` | Monotonic two-tier policy merge (host ceilings; repo may only tighten) with provenance. |
+| `policy-schema.ts` | Policy schema types, constants, and strict v1 document validation. |
+| `policy-snapshot.ts` | Policy application audit snapshots and result-note formatting. |
+| `policy.ts` | Public facade for declarative policy-as-code: schema, two-tier loader, monotonic merge, evaluator, and audit snapshots. |
 | `preflight.ts` | Pre-spawn environment checks: pi binary, scratch-root writability, cwd readability. |
 | `prelude.ts` | Shared guard/validation prelude for delegation modes: the individual gates (cost, approval, targets, H1), the per-unit pre-pass, and the batch modes' model tail. |
 | `presets.ts` | Preset loading, parsing, validation, and the file-backed custom-preset tier. |
@@ -147,7 +152,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `worktree-report.ts` | Formats the read-only worktree state a failed or stopped run may have left behind (issue #474). |
 | `worktree-state.ts` | Durable per-run worktree state store (ADR 0026 pattern): write-ahead WorktreeRecord persistence, guarded boot reconciliation, shared terminal/abandon cleanup, and 30-day age sweep. |
 
-**74 modules** — every one is listed because a new module without a purpose fails CI.
+**79 modules** — every one is listed because a new module without a purpose fails CI.
 
 <!-- END GENERATED: module-map -->
 

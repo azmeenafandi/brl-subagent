@@ -49,6 +49,7 @@ import { resolveDispatchPreset, resolveSubagentParams, snapshotOriginalParams } 
 import {
 	depthLimitRejection,
 	evaluatePolicyForDispatch,
+	evaluateUnitPolicyAtCwd,
 	formatPolicyNotesFor,
 	formatValidationWarnings,
 	gateSessionCost,
@@ -65,6 +66,7 @@ import {
 	resolveUnitWorktreePreflight,
 	runPreTaskValidation,
 	validateDelegationTargets,
+	validatePolicySandboxPreflight,
 	validateSandboxPreflight,
 	validateWorktreePreflight,
 } from "./prelude";
@@ -72,6 +74,7 @@ import {
 	backgroundConcurrencyViolation,
 	buildRunPolicySnapshot,
 	derivePolicyExplicitFlags,
+	effectiveMaxDepth,
 	type EffectivePolicy,
 	type EvaluatedDispatch,
 } from "./policy";
@@ -273,7 +276,7 @@ export function createBackgroundPipeline(
 		if (!loadedPolicy.ok) return loadedPolicy.error;
 		if (loadedPolicy.policy.maxDepth) {
 			const currentDepth = getCurrentDepth();
-			const maxDepth = loadedPolicy.policy.maxDepth.value;
+			const maxDepth = effectiveMaxDepth(state.config.maxSubagentDepth, loadedPolicy.policy).value;
 			if (currentDepth >= maxDepth) return depthLimitRejection(currentDepth, maxDepth);
 		}
 
@@ -435,21 +438,13 @@ export function createBackgroundPipeline(
 			if (!targets.ok) return targets.error;
 
 			// #704: evaluate policy against this unit's own cwd, toolset and model.
-			const loadedUnitPolicy = loadDispatchPolicy(targets.cwd);
-			if (!loadedUnitPolicy.ok) return prefixPolicyError(loadedUnitPolicy.error, taskPrefix);
-			const baseFlags = derivePolicyExplicitFlags(
-				params,
-				globalParams.resolvedPreset,
-				globalParams.resolvedDryRun,
-			);
-			const evaluatedUnitPolicy = evaluatePolicyForDispatch(loadedUnitPolicy.policy, {
+			const evaluatedUnitPolicy = evaluateUnitPolicyAtCwd({
+				cwd: targets.cwd,
+				log,
+				prefix: taskPrefix,
 				params,
 				preset: globalParams.resolvedPreset,
 				resolvedDryRun: globalParams.resolvedDryRun,
-				explicit: {
-					timeout: baseFlags.timeout || merged.timeout !== undefined,
-					tools: baseFlags.tools || merged.toolOptions?.tools !== undefined,
-				},
 				shape: "parallel",
 				isBackground: true,
 				sandbox: globalParams.resolvedSandbox,
@@ -460,15 +455,14 @@ export function createBackgroundPipeline(
 				toolOptions: merged.toolOptions,
 				model: `${stepModel.provider}/${stepModel.id}`,
 			});
-			if (!evaluatedUnitPolicy.ok) {
-				return prefixPolicyError(evaluatedUnitPolicy.error, taskPrefix);
-			}
+			if (!evaluatedUnitPolicy.ok) return evaluatedUnitPolicy.error;
+			const unitPolicy = evaluatedUnitPolicy.policy;
 			const unitEffective = evaluatedUnitPolicy.effective;
 			if (unitEffective.gitMode === "branch") return branchRejection();
 			const unitConcurrency = backgroundConcurrencyViolation(
 				state.activeSubagents,
 				taskList.length,
-				loadedUnitPolicy.policy,
+				unitPolicy,
 			);
 			if (unitConcurrency) {
 				return prefixPolicyError(
@@ -478,18 +472,15 @@ export function createBackgroundPipeline(
 					taskPrefix,
 				);
 			}
-			if (
-				loadedUnitPolicy.policy.active &&
-				unitEffective.sandbox !== "none" &&
-				unitEffective.sandbox !== modeEffective.sandbox
-			) {
-				const unitSandboxPreflight = validateSandboxPreflight(unitEffective.sandbox, log, {
-					projectRoot: targets.cwd,
-				});
-				if (!unitSandboxPreflight.ok) {
-					return prefixPolicyError(unitSandboxPreflight.error, taskPrefix);
-				}
-			}
+			const unitSandboxError = validatePolicySandboxPreflight({
+				policy: unitPolicy,
+				modeSandbox: modeEffective.sandbox,
+				effectiveSandbox: unitEffective.sandbox,
+				log,
+				cwd: targets.cwd,
+				prefix: taskPrefix,
+			});
+			if (unitSandboxError) return unitSandboxError;
 
 			const wtPreflight = resolveUnitWorktreePreflight({
 				declaredWorktreePolicy: taskList[i].worktreePolicy,
@@ -519,7 +510,7 @@ export function createBackgroundPipeline(
 			if (preTask.error) return preTask.error;
 			for (const w of preTask.warnings) taskWarnings.push(`${taskPrefix}: ${w}`);
 
-			const policySnapshot = loadedUnitPolicy.policy.active
+			const policySnapshot = unitPolicy.active
 				? buildRunPolicySnapshot({
 						model: `${stepModel.provider}/${stepModel.id}`,
 						effective: unitEffective,
@@ -537,7 +528,7 @@ export function createBackgroundPipeline(
 				effectiveToolOptions: unitEffective.toolOptions,
 				sandbox: unitEffective.sandbox,
 				sandboxNetwork: unitEffective.sandboxNetwork,
-				policy: loadedUnitPolicy.policy,
+				policy: unitPolicy,
 				policyEffective: unitEffective,
 				...(policySnapshot ? { policySnapshot } : {}),
 			});
@@ -655,7 +646,9 @@ export function createBackgroundPipeline(
 						excludeTools: merged.toolOptions?.excludeTools,
 						noBuiltinTools: merged.toolOptions?.noBuiltinTools,
 						preset: globalParams.resolvedPreset?.name,
-						...(globalParams.resolvedSandbox !== "none" ? { sandbox: globalParams.resolvedSandbox } : {}),
+						...(modeExplicit.sandbox && globalParams.resolvedSandbox !== "none"
+							? { sandbox: globalParams.resolvedSandbox }
+							: {}),
 						...(globalParams.resolvedSandboxNetwork !== undefined ? { sandboxNetwork: globalParams.resolvedSandboxNetwork } : {}),
 						...(globalParams.resolvedSandboxReadOnlyPaths !== undefined ? { sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths } : {}),
 						...(globalParams.resolvedDryRun ? { dryRun: true } : {}),
@@ -1138,7 +1131,7 @@ export function createBackgroundPipeline(
 		if (!loadedPolicy.ok) return loadedPolicy.error;
 		if (loadedPolicy.policy.maxDepth) {
 			const currentDepth = getCurrentDepth();
-			const maxDepth = loadedPolicy.policy.maxDepth.value;
+			const maxDepth = effectiveMaxDepth(state.config.maxSubagentDepth, loadedPolicy.policy).value;
 			if (currentDepth >= maxDepth) {
 				return depthLimitRejection(currentDepth, maxDepth);
 			}

@@ -46,6 +46,16 @@ vi.mock("../sandbox-os", async (importOriginal) => ({
 	})),
 }));
 
+vi.mock("../sandbox-docker", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../sandbox-docker")>()),
+	probeDockerSandbox: vi.fn(() => ({
+		ok: true,
+		tier: "docker",
+		binaryPath: "/usr/bin/docker",
+		detail: "stub",
+	})),
+}));
+
 vi.mock("@earendil-works/pi-coding-agent", () => {
 	class DynamicBorder {}
 	const getMarkdownTheme = () => ({});
@@ -165,6 +175,17 @@ function makeCtx() {
 }
 
 type Ctx = ReturnType<typeof makeCtx>;
+
+/** Seed session config through the real session_start restore path. */
+async function startSession(config: Record<string, unknown>): Promise<void> {
+	const ctx = makeCtx();
+	const stateEntry = { type: "custom", customType: CUSTOM_ENTRY_TYPES.state, data: config };
+	ctx.sessionManager.getEntries = () => [stateEntry, ...entries] as unknown[];
+	ctx.sessionManager.appendCustomEntry = (customType: string, data: unknown) => {
+		entries.push({ type: "custom", customType, data });
+	};
+	if (sessionStartHandler) await sessionStartHandler({}, ctx as never);
+}
 
 function textOf(result: { content: Array<{ type: string; text: string }> }): string {
 	return result.content.map((c) => c.text).join("\n");
@@ -447,6 +468,109 @@ describe("policy wiring falsifiers (#704 Unit 2)", () => {
 		expect(textOf(worktreeRefused)).toContain("requires a git repository");
 		expect(h.runSubagent).not.toHaveBeenCalled();
 		expect(runs()).toHaveLength(0);
+	});
+
+	it("noBuiltinTools cannot evade minSandboxForWrites or allowedTools narrowing", async () => {
+		writePolicy("repo", { version: 1, minSandboxForWrites: "os" });
+		const result = await execute({ task: "work with extensions", background: false, noBuiltinTools: true });
+		expect(result.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+		expect(runs()[0].sandbox).toBe("os");
+		expect(runs()[0].policy?.effective.sandbox).toBe("os");
+
+		h.runSubagent.mockClear();
+		writePolicy("repo", { version: 1, allowedTools: ["read"] });
+		const narrowed = await execute({ task: "extension work", background: false, noBuiltinTools: true });
+		expect(narrowed.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+		expect(runs().at(-1)?.policy?.effective.tools).toEqual([]);
+	});
+
+	it("refuses an explicit timeout >= 2^31 normalized to undefined instead of clamping it", async () => {
+		writePolicy("repo", { version: 1, maxTimeoutMs: 600_000 });
+		const result = await execute({
+			task: "over-ceiling timeout",
+			background: false,
+			timeout: 2 ** 31,
+		});
+		expect(result.isError).toBe(true);
+		expect(textOf(result)).toContain("'maxTimeoutMs' (repo)");
+		expect(textOf(result)).toContain(`${2 ** 31}ms`);
+		expect(h.runSubagent).not.toHaveBeenCalled();
+		expect(runs()).toHaveLength(0);
+	});
+
+	it("background depth gate respects min(config.maxSubagentDepth, policy.maxDepth)", async () => {
+		const previous = process.env.BRL_SUBAGENT_DEPTH;
+		process.env.BRL_SUBAGENT_DEPTH = "1";
+		try {
+			await startSession({ maxSubagentDepth: 1 });
+			writePolicy("repo", { version: 1, maxDepth: 5 });
+			const single = await executeBg({ task: "bg work", background: true });
+			expect(single.isError).toBe(true);
+			expect(textOf(single)).toContain("Cannot delegate further");
+			expect(h.spawnBackgroundSession).not.toHaveBeenCalled();
+
+			const fanOut = await executeBg({
+				background: true,
+				tasks: [{ task: "fanout work", label: "one" }],
+			});
+			expect(fanOut.isError).toBe(true);
+			expect(textOf(fanOut)).toContain("Cannot delegate further");
+			expect(h.spawnBackgroundSession).not.toHaveBeenCalled();
+		} finally {
+			if (previous === undefined) delete process.env.BRL_SUBAGENT_DEPTH;
+			else process.env.BRL_SUBAGENT_DEPTH = previous;
+		}
+	});
+
+	it("chain acquireSlot applies a unit repo's stricter maxConcurrency", async () => {
+		await startSession({ maxParallel: 4, approvalMode: "writes" });
+		const unitDir = join(env.testCwd, "unit-repo");
+		mkdirSync(unitDir, { recursive: true });
+		writeJson(join(unitDir, ".pi", "brl-subagent", "policy.json"), {
+			version: 1,
+			maxConcurrency: 1,
+		});
+		// Occupy the one allowed foreground slot with a live background run.
+		const active = await executeBg({ task: "keep active", background: true });
+		expect(active.isError).toBeFalsy();
+		expect(h.spawnBackgroundSession).toHaveBeenCalledTimes(1);
+
+		const controller = new AbortController();
+		const pending = tool.execute(
+			"call-chain-policy",
+			{ chain: [{ task: "step", cwd: unitDir }], background: false },
+			controller.signal,
+			undefined,
+			makeCtx(),
+		);
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		controller.abort();
+		const result = await pending;
+		expect(textOf(result)).toContain("Chain cancelled while waiting for concurrency slot");
+		expect(h.runSubagent).not.toHaveBeenCalled();
+	});
+
+	it("unit retry re-adopts a policy floor instead of restoring a config-derived sandbox as explicit", async () => {
+		await startSession({ sandbox: "os", approvalMode: "writes" });
+		writePolicy("repo", { version: 1, minSandbox: "docker" });
+		const initial = await execute({
+			background: false,
+			tasks: [{ task: "unit work", label: "unit" }],
+		});
+		expect(initial.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+		const unitRun = runs().at(-1)!;
+		expect(unitRun.sandbox).toBe("docker");
+		expect(unitRun.policy?.effective.sandbox).toBe("docker");
+		expect(unitRun.originalParams?.sandbox).toBeUndefined();
+
+		h.runSubagent.mockClear();
+		const retried = await execute({ retryRunId: unitRun.id, background: false });
+		expect(retried.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+		expect(runs().at(-1)?.sandbox).toBe("docker");
 	});
 
 	it("keeps no-policy behavior byte-identical (no policy record or note)", async () => {

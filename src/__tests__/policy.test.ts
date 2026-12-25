@@ -7,6 +7,7 @@
  * and the pure evaluateDispatchPolicy omitted-adoption / explicit-conflict split.
  */
 
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -26,9 +27,12 @@ import {
 	hasWriteCapability,
 	loadEffectivePolicy,
 	mergePolicies,
+	OPAQUE_EXTENSION_TOOLS,
 	resolveAgentDir,
+	resolveEffectiveToolset,
 	resolveHostPolicyPath,
 	resolveRepoPolicyPath,
+	tightestConcurrencyPolicy,
 	validatePolicyDocument,
 } from "../policy";
 
@@ -290,6 +294,28 @@ describe("mergePolicies (monotonic host + repo merge)", () => {
 		);
 		expect(merged.allowedModels).toEqual({ value: ["anthropic/*"], tier: "host" });
 		expect(merged.deniedTools).toEqual({ value: ["bash", "edit"], tier: "host" });
+	});
+
+	it("intersects allowedModels case-insensitively while model matching is case-insensitive", () => {
+		const same = mergePolicies(
+			doc({ allowedModels: ["Anthropic/*"] }),
+			doc({ allowedModels: ["anthropic/*"] }),
+		);
+		expect(same.allowedModels).toEqual({ value: ["Anthropic/*"], tier: "host" });
+		expect(checkPolicyModel(same, "Anthropic/Claude-Sonnet-4")).toEqual({ ok: true });
+		expect(checkPolicyModel(same, "openai/gpt-5").ok).toBe(false);
+
+		const tightened = mergePolicies(
+			doc({ allowedModels: ["Anthropic/*", "OpenAI/GPT-5"] }),
+			doc({ allowedModels: ["anthropic/*"] }),
+		);
+		expect(tightened.allowedModels).toEqual({ value: ["Anthropic/*"], tier: "repo" });
+
+		const denied = mergePolicies(
+			doc({ deniedModels: ["OpenAI/GPT-5"] }),
+			doc({ deniedModels: ["openai/gpt-5"] }),
+		);
+		expect(denied.deniedModels).toEqual({ value: ["OpenAI/GPT-5"], tier: "host" });
 	});
 
 	it("falsifier 1: a repo policy cannot loosen any host floor/ceiling", () => {
@@ -593,6 +619,39 @@ describe("loadEffectivePolicy (fresh two-tier loader, fail closed)", () => {
 			expect(result.error).toContain("unreadable");
 		}
 	});
+
+	it("refuses a repo FIFO policy path and a host symlink to a FIFO without blocking", () => {
+		if (process.platform === "win32") return;
+		const root = makeTempDir("brl-policy-repo-fifo-");
+		const cleanAgent = makeTempDir("brl-policy-repo-fifo-agent-");
+		const repoPath = repoPolicyPath(root);
+		mkdirSync(dirname(repoPath), { recursive: true });
+		if (spawnSync("mkfifo", [repoPath]).status !== 0) return;
+		const repoResult = loadEffectivePolicy({ cwd: root, agentDir: cleanAgent, repoRoot: root });
+		expect(repoResult.ok).toBe(false);
+		if (!repoResult.ok) {
+			expect(repoResult.tier).toBe("repo");
+			expect(repoResult.error).toContain("regular file");
+		}
+
+		const agentDir = makeTempDir("brl-policy-host-fifo-agent-");
+		const fifoTarget = join(makeTempDir("brl-policy-host-fifo-target-"), "policy.json");
+		if (spawnSync("mkfifo", [fifoTarget]).status !== 0) return;
+		chmodSync(fifoTarget, 0o644);
+		const hostPath = hostPolicyPath(agentDir);
+		mkdirSync(dirname(hostPath), { recursive: true });
+		symlinkSync(fifoTarget, hostPath);
+		const hostResult = loadEffectivePolicy({
+			cwd: makeTempDir("brl-policy-host-fifo-repo-"),
+			agentDir,
+			repoRoot: makeTempDir("brl-policy-host-fifo-repo-root-"),
+		});
+		expect(hostResult.ok).toBe(false);
+		if (!hostResult.ok) {
+			expect(hostResult.tier).toBe("host");
+			expect(hostResult.error).toContain("regular file");
+		}
+	});
 });
 
 // ---------------------------------------------------------------------------
@@ -782,6 +841,113 @@ describe("evaluateDispatchPolicy (omitted adoption vs explicit conflict)", () =>
 		);
 		expect(noBuiltins.ok && noBuiltins.effective.hasWriteCapability).toBe(false);
 		expect(noBuiltins.ok && noBuiltins.effective.sandbox).toBe("none");
+	});
+
+	it("models noBuiltinTools extension tools as write-capable and enforces tool rules non-vacuously", () => {
+		expect(resolveEffectiveToolset({ noBuiltinTools: true })).toEqual({
+			builtins: [],
+			extensionTools: true,
+		});
+		expect(effectiveToolset({ noBuiltinTools: true })).toEqual([OPAQUE_EXTENSION_TOOLS]);
+		expect(hasWriteCapability({ noBuiltinTools: true })).toBe(true);
+		expect(hasWriteCapability({ noBuiltinTools: true, tools: [] })).toBe(false);
+		expect(resolveEffectiveToolset({ noBuiltinTools: true, tools: [] })).toEqual({
+			builtins: [],
+			extensionTools: false,
+		});
+
+		// Falsifier 4 without a tool rule: extension/custom tools may write, so the
+		// write qualifier still applies instead of treating the toolset as empty.
+		const writeFloor = evaluateDispatchPolicy(
+			evalInput({
+				policy: mergePolicies(doc({ minSandboxForWrites: "os" }), undefined),
+				toolOptions: { noBuiltinTools: true },
+				explicit: { tools: false },
+			}),
+		);
+		expect(writeFloor.ok).toBe(true);
+		if (writeFloor.ok) {
+			expect(writeFloor.effective.hasWriteCapability).toBe(true);
+			expect(writeFloor.effective.sandbox).toBe("os");
+			expect(writeFloor.effective.applied).toContainEqual({
+				rule: "minSandboxForWrites",
+				tier: "host",
+				value: "os",
+			});
+		}
+		const gitFloor = evaluateDispatchPolicy(
+			evalInput({
+				policy: mergePolicies(doc({ requiredGitModeForWrites: "worktree" }), undefined),
+				toolOptions: { noBuiltinTools: true },
+				explicit: { tools: false, gitMode: false },
+			}),
+		);
+		expect(gitFloor.ok).toBe(true);
+		if (gitFloor.ok) expect(gitFloor.effective.gitMode).toBe("worktree");
+
+		// Omitted tools under a tool rule cannot pretend the extension/custom set is
+		// empty; the enforceable narrowing is zero tools (--no-tools).
+		const allowedOpaque = evaluateDispatchPolicy(
+			evalInput({
+				policy: mergePolicies(doc({ allowedTools: ["read"] }), undefined),
+				toolOptions: { noBuiltinTools: true },
+				explicit: { tools: false },
+			}),
+		);
+		expect(allowedOpaque.ok).toBe(true);
+		if (allowedOpaque.ok) {
+			expect(allowedOpaque.effective.toolOptions?.tools).toEqual([]);
+			expect(allowedOpaque.effective.hasWriteCapability).toBe(false);
+			expect(allowedOpaque.effective.applied).toContainEqual({
+				rule: "allowedTools",
+				tier: "host",
+				value: ["read"],
+			});
+		}
+
+		// Explicit tools plus noBuiltinTools keeps extension/custom tools that a
+		// tool policy cannot verify, so it refuses rather than silently allowing them.
+		const explicitOpaque = evaluateDispatchPolicy(
+			evalInput({
+				policy: mergePolicies(doc({ allowedTools: ["read"] }), undefined),
+				toolOptions: { noBuiltinTools: true, tools: ["read"] },
+				explicit: { tools: true },
+			}),
+		);
+		expect(explicitOpaque.ok).toBe(false);
+		if (!explicitOpaque.ok) {
+			expect(explicitOpaque.rule).toBe("allowedTools");
+			expect(explicitOpaque.error).toContain("noBuiltinTools");
+		}
+	});
+
+	it("refuses an explicit timeout that normalization dropped as over-ceiling", () => {
+		const policy = mergePolicies(doc({ maxTimeoutMs: 600_000 }), undefined);
+		const refused = evaluateDispatchPolicy(
+			evalInput({
+				policy,
+				timeout: undefined,
+				declaredTimeout: 2 ** 31,
+				explicit: { timeout: true },
+			}),
+		);
+		expect(refused.ok).toBe(false);
+		if (!refused.ok) {
+			expect(refused.tier).toBe("host");
+			expect(refused.rule).toBe("maxTimeoutMs");
+			expect(refused.error).toContain(`${2 ** 31}ms`);
+		}
+		// Non-explicit dropped timeouts still adopt the ceiling on the background path.
+		const adopted = evaluateDispatchPolicy(
+			evalInput({
+				policy,
+				timeout: undefined,
+				isBackground: true,
+				explicit: { timeout: false },
+			}),
+		);
+		expect(adopted.ok).toBe(true);
+		if (adopted.ok) expect(adopted.effective.timeout).toBe(600_000);
 	});
 
 	it("allowSandboxNetwork false forbids explicit true and clamps a non-explicit true", () => {
@@ -1109,9 +1275,22 @@ describe("resource-cap helpers and explicit flag derivation", () => {
 	it("computes effective toolsets and write capability from the resolved toolset", () => {
 		expect(effectiveToolset(undefined)).toEqual(["read", "bash", "edit", "write", "grep", "find", "ls"]);
 		expect(effectiveToolset({ tools: ["read", "read", "bash"], excludeTools: ["bash"] })).toEqual(["read"]);
-		expect(effectiveToolset({ tools: ["read", "bash"], noBuiltinTools: true })).toEqual([]);
+		expect(effectiveToolset({ tools: ["read", "bash"], noBuiltinTools: true })).toEqual([
+			OPAQUE_EXTENSION_TOOLS,
+		]);
+		expect(effectiveToolset({ tools: [], noBuiltinTools: true })).toEqual([]);
 		expect(hasWriteCapability({ tools: [...READ_ONLY_TOOLS] })).toBe(false);
 		expect(hasWriteCapability({ tools: ["read", "edit"] })).toBe(true);
 		expect(hasWriteCapability(undefined)).toBe(true);
+		expect(hasWriteCapability({ noBuiltinTools: true })).toBe(true);
+	});
+
+	it("tightestConcurrencyPolicy picks the strictest unit policy for a shared chain slot", () => {
+		const looser = mergePolicies(doc({ maxConcurrency: 4 }), undefined);
+		const stricter = mergePolicies(doc({ maxConcurrency: 1 }), undefined);
+		expect(tightestConcurrencyPolicy([looser, stricter])).toBe(stricter);
+		expect(tightestConcurrencyPolicy([stricter, looser])).toBe(stricter);
+		expect(tightestConcurrencyPolicy([looser, mergePolicies(undefined, undefined)])).toBe(looser);
+		expect(tightestConcurrencyPolicy([mergePolicies(undefined, undefined), undefined])).toBeUndefined();
 	});
 });

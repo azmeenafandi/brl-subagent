@@ -168,6 +168,7 @@ export function evaluatePolicyForDispatch(
 		sandboxNetwork: input.sandboxNetwork,
 		gitMode: input.gitMode,
 		timeout: input.timeout,
+		declaredTimeout: input.timeout ?? input.params.timeout ?? input.preset?.timeout,
 		toolOptions: input.toolOptions,
 		model: input.model,
 		explicit,
@@ -193,6 +194,91 @@ export function checkPolicyModelForDispatch(
 	const checked = checkPolicyModel(policy, model);
 	if (checked.ok) return undefined;
 	return rejection(checked.error);
+}
+
+export interface UnitPolicyAtCwdInput {
+	cwd: string;
+	log: Logger;
+	prefix?: string;
+	params: PolicyExplicitParams;
+	preset?: SubagentPreset | null;
+	resolvedDryRun?: boolean;
+	shape: DispatchShape;
+	isBackground?: boolean;
+	sandbox: SandboxMode;
+	sandboxNetwork: boolean;
+	gitMode: GitMode;
+	gitModeExplicit?: boolean;
+	timeout: number | undefined;
+	toolOptions?: SubagentToolOptions;
+	model?: string;
+}
+
+export type UnitPolicyAtCwdOutcome =
+	| { ok: false; error: ToolResult<undefined> }
+	| { ok: true; policy: EffectivePolicy; effective: EvaluatedDispatch };
+
+/**
+ * Shared per-unit policy pass: load the unit's own-cwd policy fresh, derive
+ * explicitness, and evaluate against the unit's effective toolset/timeout/model.
+ * Used by the foreground per-unit pre-pass and the background fan-out pre-pass.
+ */
+export function evaluateUnitPolicyAtCwd(input: UnitPolicyAtCwdInput): UnitPolicyAtCwdOutcome {
+	const loaded = loadDispatchPolicy(input.cwd);
+	if (!loaded.ok) return { ok: false, error: prefixPolicyError(loaded.error, input.prefix) };
+	const baseFlags = derivePolicyExplicitFlags(
+		input.params,
+		input.preset ?? undefined,
+		input.resolvedDryRun ?? false,
+	);
+	const evaluated = evaluatePolicyForDispatch(loaded.policy, {
+		params: input.params,
+		preset: input.preset,
+		resolvedDryRun: input.resolvedDryRun,
+		explicit: {
+			timeout: baseFlags.timeout || input.timeout !== undefined,
+			tools: baseFlags.tools || input.toolOptions?.tools !== undefined,
+		},
+		shape: input.shape,
+		isBackground: input.isBackground,
+		sandbox: input.sandbox,
+		sandboxNetwork: input.sandboxNetwork,
+		gitMode: input.gitMode,
+		gitModeExplicit: input.gitModeExplicit,
+		timeout: input.timeout,
+		toolOptions: input.toolOptions,
+		model: input.model,
+	});
+	if (!evaluated.ok) {
+		return { ok: false, error: prefixPolicyError(evaluated.error, input.prefix) };
+	}
+	return { ok: true, policy: loaded.policy, effective: evaluated.effective };
+}
+
+/**
+ * Fail-closed sandbox preflight for a policy-adopted sandbox tier, shared by
+ * the foreground per-unit pre-pass and the background fan-out pre-pass.
+ */
+export function validatePolicySandboxPreflight(input: {
+	policy: EffectivePolicy;
+	modeSandbox: SandboxMode;
+	effectiveSandbox: SandboxMode;
+	log: Logger;
+	cwd: string;
+	prefix?: string;
+}): ToolResult<undefined> | undefined {
+	if (
+		!input.policy.active ||
+		input.effectiveSandbox === "none" ||
+		input.effectiveSandbox === input.modeSandbox
+	) {
+		return undefined;
+	}
+	const sbPreflight = validateSandboxPreflight(input.effectiveSandbox, input.log, {
+		projectRoot: input.cwd,
+	});
+	if (!sbPreflight.ok) return prefixPolicyError(sbPreflight.error, input.prefix);
+	return undefined;
 }
 
 /** Prefix a unit-level policy rejection with the unit's display prefix. */
@@ -879,23 +965,13 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 		let unitPolicy: EffectivePolicy | undefined;
 		let unitPolicyEffective: EvaluatedDispatch | undefined;
 		if (policyContext) {
-			const loaded = loadDispatchPolicy(targets.cwd);
-			if (!loaded.ok) {
-				return { ok: false, error: prefixPolicyError(loaded.error, display.prefix) };
-			}
-			const baseFlags = derivePolicyExplicitFlags(
-				policyContext.params,
-				policyContext.preset ?? undefined,
-				policyContext.resolvedDryRun ?? false,
-			);
-			const evaluated = evaluatePolicyForDispatch(loaded.policy, {
+			const evaluated = evaluateUnitPolicyAtCwd({
+				cwd: targets.cwd,
+				log,
+				prefix: display.prefix,
 				params: policyContext.params,
 				preset: policyContext.preset,
 				resolvedDryRun: policyContext.resolvedDryRun,
-				explicit: {
-					timeout: baseFlags.timeout || merged.timeout !== undefined,
-					tools: baseFlags.tools || merged.toolOptions?.tools !== undefined,
-				},
 				shape: policyContext.shape,
 				isBackground: policyContext.isBackground,
 				sandbox: policyContext.sandbox,
@@ -906,10 +982,8 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 				toolOptions: merged.toolOptions,
 				model: undefined,
 			});
-			if (!evaluated.ok) {
-				return { ok: false, error: prefixPolicyError(evaluated.error, display.prefix) };
-			}
-			unitPolicy = loaded.policy;
+			if (!evaluated.ok) return { ok: false, error: evaluated.error };
+			unitPolicy = evaluated.policy;
 			unitPolicyEffective = evaluated.effective;
 			unitTimeout = evaluated.effective.timeout;
 			unitToolOptions = evaluated.effective.toolOptions;
@@ -917,16 +991,15 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 			unitSandboxNetwork = evaluated.effective.sandboxNetwork;
 			effectiveGitMode = evaluated.effective.gitMode;
 			effectiveGitModeExplicit = evaluated.effective.gitModeExplicit;
-			if (
-				loaded.policy.active &&
-				unitSandbox !== "none" &&
-				unitSandbox !== policyContext.sandbox
-			) {
-				const sbPreflight = validateSandboxPreflight(unitSandbox, log, { projectRoot: targets.cwd });
-				if (!sbPreflight.ok) {
-					return { ok: false, error: prefixPolicyError(sbPreflight.error, display.prefix) };
-				}
-			}
+			const sandboxError = validatePolicySandboxPreflight({
+				policy: evaluated.policy,
+				modeSandbox: policyContext.sandbox,
+				effectiveSandbox: evaluated.effective.sandbox,
+				log,
+				cwd: targets.cwd,
+				prefix: display.prefix,
+			});
+			if (sandboxError) return { ok: false, error: sandboxError };
 		}
 
 		const wt = resolveUnitWorktreePreflight({

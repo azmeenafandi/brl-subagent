@@ -1,0 +1,229 @@
+// Purpose: Monotonic two-tier policy merge (host ceilings; repo may only tighten) with provenance.
+
+import type { GitMode } from "./types";
+import {
+	GIT_MODE_RANK,
+	SANDBOX_RANK,
+	type EffectivePolicy,
+	type PolicyDocument,
+	type PolicyRule,
+	type PolicyRuleKey,
+	type PolicyTier,
+} from "./policy-schema";
+
+function dedupeBy<T>(items: readonly T[], keyOf: (item: T) => string): T[] {
+	const seen = new Set<string>();
+	const out: T[] = [];
+	for (const item of items) {
+		const key = keyOf(item);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(item);
+	}
+	return out;
+}
+
+function mergeRuleMax<T>(
+	host: PolicyRule<T> | undefined,
+	repo: PolicyRule<T> | undefined,
+	compare: (a: T, b: T) => number,
+): PolicyRule<T> | undefined {
+	if (!host && !repo) return undefined;
+	if (!repo) return host;
+	if (!host) return repo;
+	const cmp = compare(host.value, repo.value);
+	return cmp >= 0 ? host : repo;
+}
+
+function mergeRuleMin(
+	host: PolicyRule<number> | undefined,
+	repo: PolicyRule<number> | undefined,
+): PolicyRule<number> | undefined {
+	if (!host && !repo) return undefined;
+	if (!repo) return host;
+	if (!host) return repo;
+	return host.value <= repo.value ? host : repo;
+}
+
+function mergeBoolAnd(
+	host: PolicyRule<boolean> | undefined,
+	repo: PolicyRule<boolean> | undefined,
+): PolicyRule<boolean> | undefined {
+	if (!host && !repo) return undefined;
+	if (!repo) return host;
+	if (!host) return repo;
+	if (!host.value) return host;
+	if (!repo.value) return repo;
+	return host;
+}
+
+function mergeAllowlist<T extends string>(
+	host: PolicyRule<T[]> | undefined,
+	repo: PolicyRule<T[]> | undefined,
+	keyOf: (item: T) => string = (item) => item,
+): PolicyRule<T[]> | undefined {
+	if (!host) return repo ? { value: dedupeBy(repo.value, keyOf), tier: "repo" } : undefined;
+	if (!repo) return { value: dedupeBy(host.value, keyOf), tier: "host" };
+	const hostUnique = dedupeBy(host.value, keyOf);
+	const repoKeys = new Set(repo.value.map(keyOf));
+	const intersection = hostUnique.filter((item) => repoKeys.has(keyOf(item)));
+	const tier: PolicyTier = intersection.length < hostUnique.length ? "repo" : "host";
+	return { value: intersection, tier };
+}
+
+function mergeDenylist<T extends string>(
+	host: PolicyRule<T[]> | undefined,
+	repo: PolicyRule<T[]> | undefined,
+	keyOf: (item: T) => string = (item) => item,
+): PolicyRule<T[]> | undefined {
+	if (!host) return repo ? { value: dedupeBy(repo.value, keyOf), tier: "repo" } : undefined;
+	if (!repo) return { value: dedupeBy(host.value, keyOf), tier: "host" };
+	const hostUnique = dedupeBy(host.value, keyOf);
+	const hostKeys = new Set(hostUnique.map(keyOf));
+	const repoUnique = dedupeBy(repo.value, keyOf).filter((item) => !hostKeys.has(keyOf(item)));
+	return {
+		value: [...hostUnique, ...repoUnique],
+		tier: repoUnique.length > 0 ? "repo" : "host",
+	};
+}
+
+function mergeGitModeListAllowlist(
+	host: PolicyRule<GitMode[]> | undefined,
+	repo: PolicyRule<GitMode[]> | undefined,
+): PolicyRule<GitMode[]> | undefined {
+	return mergeAllowlist(host, repo);
+}
+
+function mergeGitModeListDenylist(
+	host: PolicyRule<GitMode[]> | undefined,
+	repo: PolicyRule<GitMode[]> | undefined,
+): PolicyRule<GitMode[]> | undefined {
+	return mergeDenylist(host, repo);
+}
+
+function asRule<T>(value: T | undefined, tier: PolicyTier): PolicyRule<T> | undefined {
+	return value === undefined ? undefined : { value, tier };
+}
+
+/** Model patterns match case-insensitively, so their allow/deny set keys do too. */
+const modelKey = (item: string): string => item.trim().toLowerCase();
+
+/**
+ * Monotonically merge host and repo documents: the repo tier may tighten a
+ * host ceiling/floor but can never loosen it. Every effective rule carries the
+ * tier provenance that owns it.
+ */
+export function mergePolicies(
+	hostDoc?: PolicyDocument | null,
+	repoDoc?: PolicyDocument | null,
+	meta: Partial<Pick<EffectivePolicy, "hostPath" | "repoPath" | "repoRoot" | "present">> = {},
+): EffectivePolicy {
+	const host = hostDoc ?? undefined;
+	const repo = repoDoc ?? undefined;
+
+	const minSandbox = mergeRuleMax(
+		host && asRule(host.minSandbox, "host"),
+		repo && asRule(repo.minSandbox, "repo"),
+		(a, b) => SANDBOX_RANK[a] - SANDBOX_RANK[b],
+	);
+	const minSandboxForWrites = mergeRuleMax(
+		host && asRule(host.minSandboxForWrites, "host"),
+		repo && asRule(repo.minSandboxForWrites, "repo"),
+		(a, b) => SANDBOX_RANK[a] - SANDBOX_RANK[b],
+	);
+	const allowSandboxNetwork = mergeBoolAnd(
+		host && asRule(host.allowSandboxNetwork, "host"),
+		repo && asRule(repo.allowSandboxNetwork, "repo"),
+	);
+	const requiredGitModeForWrites = mergeRuleMax(
+		host && asRule(host.requiredGitModeForWrites, "host"),
+		repo && asRule(repo.requiredGitModeForWrites, "repo"),
+		(a, b) => GIT_MODE_RANK[a] - GIT_MODE_RANK[b],
+	);
+	const allowedGitModes = mergeGitModeListAllowlist(
+		host && asRule(host.allowedGitModes, "host"),
+		repo && asRule(repo.allowedGitModes, "repo"),
+	);
+	const deniedGitModes = mergeGitModeListDenylist(
+		host && asRule(host.deniedGitModes, "host"),
+		repo && asRule(repo.deniedGitModes, "repo"),
+	);
+	const allowedModels = mergeAllowlist(
+		host && asRule(host.allowedModels, "host"),
+		repo && asRule(repo.allowedModels, "repo"),
+		modelKey,
+	);
+	const deniedModels = mergeDenylist(
+		host && asRule(host.deniedModels, "host"),
+		repo && asRule(repo.deniedModels, "repo"),
+		modelKey,
+	);
+	const allowedTools = mergeAllowlist(
+		host && asRule(host.allowedTools, "host"),
+		repo && asRule(repo.allowedTools, "repo"),
+	);
+	const deniedTools = mergeDenylist(
+		host && asRule(host.deniedTools, "host"),
+		repo && asRule(repo.deniedTools, "repo"),
+	);
+	const maxTimeoutMs = mergeRuleMin(
+		host && asRule(host.maxTimeoutMs, "host"),
+		repo && asRule(repo.maxTimeoutMs, "repo"),
+	);
+	const maxCostUsd = mergeRuleMin(
+		host && asRule(host.maxCostUsd, "host"),
+		repo && asRule(repo.maxCostUsd, "repo"),
+	);
+	const maxConcurrency = mergeRuleMin(
+		host && asRule(host.maxConcurrency, "host"),
+		repo && asRule(repo.maxConcurrency, "repo"),
+	);
+	const maxDepth = mergeRuleMin(
+		host && asRule(host.maxDepth, "host"),
+		repo && asRule(repo.maxDepth, "repo"),
+	);
+
+	const provenance: Partial<Record<PolicyRuleKey, PolicyTier>> = {};
+	const rules: Array<[PolicyRuleKey, PolicyRule<unknown> | undefined]> = [
+		["minSandbox", minSandbox],
+		["minSandboxForWrites", minSandboxForWrites],
+		["allowSandboxNetwork", allowSandboxNetwork],
+		["requiredGitModeForWrites", requiredGitModeForWrites],
+		["allowedGitModes", allowedGitModes],
+		["deniedGitModes", deniedGitModes],
+		["allowedModels", allowedModels],
+		["deniedModels", deniedModels],
+		["allowedTools", allowedTools],
+		["deniedTools", deniedTools],
+		["maxTimeoutMs", maxTimeoutMs],
+		["maxCostUsd", maxCostUsd],
+		["maxConcurrency", maxConcurrency],
+		["maxDepth", maxDepth],
+	];
+	for (const [key, rule] of rules) {
+		if (rule) provenance[key] = rule.tier;
+	}
+
+	return {
+		hostPath: meta.hostPath ?? "",
+		repoPath: meta.repoPath ?? "",
+		repoRoot: meta.repoRoot ?? "",
+		present: meta.present ?? { host: hostDoc !== undefined && hostDoc !== null, repo: repoDoc !== undefined && repoDoc !== null },
+		active: rules.some(([, rule]) => rule !== undefined),
+		provenance,
+		...(minSandbox ? { minSandbox } : {}),
+		...(minSandboxForWrites ? { minSandboxForWrites } : {}),
+		...(allowSandboxNetwork ? { allowSandboxNetwork } : {}),
+		...(requiredGitModeForWrites ? { requiredGitModeForWrites } : {}),
+		...(allowedGitModes ? { allowedGitModes } : {}),
+		...(deniedGitModes ? { deniedGitModes } : {}),
+		...(allowedModels ? { allowedModels } : {}),
+		...(deniedModels ? { deniedModels } : {}),
+		...(allowedTools ? { allowedTools } : {}),
+		...(deniedTools ? { deniedTools } : {}),
+		...(maxTimeoutMs ? { maxTimeoutMs } : {}),
+		...(maxCostUsd ? { maxCostUsd } : {}),
+		...(maxConcurrency ? { maxConcurrency } : {}),
+		...(maxDepth ? { maxDepth } : {}),
+	};
+}

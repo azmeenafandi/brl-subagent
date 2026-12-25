@@ -31,7 +31,7 @@ import type { AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { acquireSlot, releaseSlot, repaintStatus } from "./concurrency";
 import { Intercom } from "./messaging";
-import { runModePrologue } from "./mode-prologue";
+import { runModePrologue, type ModeGlobalParams } from "./mode-prologue";
 import { modelIsAvailable, parseModelString } from "./model-availability";
 import { resolveGitMode, shouldDropUnitTimeout, THINKING_UNIT_TIMEOUT_DROP_NOTICE, type UnitShape } from "./params";
 import {
@@ -45,7 +45,7 @@ import {
 	resolveModeModel,
 	validateUnitPrePass,
 } from "./prelude";
-import { buildRunPolicySnapshot, type EffectivePolicy } from "./policy";
+import { buildRunPolicySnapshot, derivePolicyExplicitFlags, tightestConcurrencyPolicy, type EffectivePolicy } from "./policy";
 import { buildSubagentPrompt, describePromptMode } from "./prompt";
 import { currentProcessOwner } from "./recovery";
 import { runSubagent } from "./runner";
@@ -79,6 +79,7 @@ import {
 	type GraphWave,
 	type ParallelDetails,
 	type Priority,
+	type SandboxMode,
 	type SubagentResult,
 	type SubagentRun,
 	type SubTaskParams,
@@ -163,6 +164,25 @@ interface ModeRunners {
 		step: SubTaskParams,
 		merged: MergedSubTaskParams,
 	) => void;
+}
+
+/**
+ * Pre-policy sandbox for a unit's retry snapshot: only a caller/preset-declared
+ * sandbox is preserved. A config-derived default is re-adopted on retry, so it
+ * must not re-enter as an explicit param and trip a stricter policy floor.
+ */
+function explicitOriginalParamsSandbox(
+	params: DelegateTaskParams,
+	globalParams: Pick<ModeGlobalParams, "resolvedPreset" | "resolvedDryRun" | "resolvedSandbox">,
+): SandboxMode | undefined {
+	const explicit = derivePolicyExplicitFlags(
+		params,
+		globalParams.resolvedPreset,
+		globalParams.resolvedDryRun,
+	);
+	return explicit.sandbox && globalParams.resolvedSandbox !== "none"
+		? globalParams.resolvedSandbox
+		: undefined;
 }
 
 /**
@@ -448,6 +468,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 		});
 		if (!pro.ok) return pro.error;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
+		const originalSandboxForRetry = explicitOriginalParamsSandbox(params, globalParams);
 
 		// Per-step pre-pass (issue #222): resolve + validate EVERY step before
 		// any spawn, so a single bad step rejects the chain with nothing
@@ -520,8 +541,13 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				: DEFAULT_PRIORITY
 		);
 
-		// Acquire concurrency slot for the chain
-		const acquired = await acquireSlot(state, ctx, signal, chainPriority, pro.policy);
+		// Acquire concurrency slot for the chain — it holds one slot across every
+		// unit, so the strictest dispatch/unit maxConcurrency policy applies.
+		const chainPolicy = tightestConcurrencyPolicy([
+			pro.policy,
+			...stepPass.units.map((u) => u.policy),
+		]);
+		const acquired = await acquireSlot(state, ctx, signal, chainPriority, chainPolicy);
 		if (!acquired) {
 			return {
 				content: [
@@ -650,10 +676,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 										}
 									: {}),
 								...(policySnapshot ? { policy: policySnapshot } : {}),
-								originalParamsSandbox:
-									globalParams.resolvedSandbox !== "none"
-										? globalParams.resolvedSandbox
-										: undefined,
+								originalParamsSandbox: originalSandboxForRetry,
 							}
 						: undefined;
 				const { runId, run } = createUnitRun(
@@ -924,6 +947,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 		});
 		if (!pro.ok) return pro.error;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
+		const originalSandboxForRetry = explicitOriginalParamsSandbox(params, globalParams);
 
 		const callPolicyError = invalidWorktreePolicyRejection(params.worktreePolicy);
 		if (callPolicyError) return callPolicyError;
@@ -1074,10 +1098,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 								: {}),
 							...(globalParams.resolvedDryRun ? { dryRun: true } : {}),
 							...(policySnapshot ? { policy: policySnapshot } : {}),
-							originalParamsSandbox:
-								globalParams.resolvedSandbox !== "none"
-									? globalParams.resolvedSandbox
-									: undefined,
+							originalParamsSandbox: originalSandboxForRetry,
 						}
 					: undefined;
 			const { runId, run } = createUnitRun(
@@ -1485,6 +1506,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 		});
 		if (!pro.ok) return pro.error;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
+		const originalSandboxForRetry = explicitOriginalParamsSandbox(params, globalParams);
 
 		// Mode tail (issue #379): model resolution (preset + per-call override,
 		// auto-route included in `resolvedPreset`), the empty-model rejection and
@@ -1744,10 +1766,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 											}
 										: {}),
 									...(policySnapshot ? { policy: policySnapshot } : {}),
-									originalParamsSandbox:
-										globalParams.resolvedSandbox !== "none"
-											? globalParams.resolvedSandbox
-											: undefined,
+									originalParamsSandbox: originalSandboxForRetry,
 								}
 							: undefined;
 					const { runId, run } = createUnitRun(
