@@ -242,7 +242,7 @@ export function buildCompletionMessage(
 	if (sandbox && sandbox !== "none") {
 		parts.push(`Sandbox: ${sandbox}`);
 	}
-	const appliedPolicy = run?.policy?.applied ?? [];
+	const appliedPolicy = run?.policy?.applied ?? agent.policy?.applied ?? [];
 	const policyLine = formatPolicySummaryLine(appliedPolicy);
 	if (policyLine) parts.push(policyLine);
 	const dryRun = agent.dryRun ?? run?.dryRun;

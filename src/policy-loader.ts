@@ -18,7 +18,7 @@ export interface LoadPolicyOptions {
 
 export type LoadPolicyResult =
 	| { ok: true; policy: EffectivePolicy }
-	| { ok: false; error: string; tier: PolicyTier; path: string };
+	| { ok: false; error: string; tier: PolicyTier; path: string; present: { host: boolean; repo: boolean } };
 
 // ---------------------------------------------------------------------------
 // Two-tier loader with filesystem trust checks
@@ -187,24 +187,25 @@ export function loadEffectivePolicy(options: LoadPolicyOptions): LoadPolicyResul
 	const repoPath = repo.path;
 
 	const hostRead = readHostPolicyFile(hostPath);
-	if (hostRead.kind === "rejected") {
-		return { ok: false, error: `host policy at "${hostPath}" failed trust check: ${hostRead.reason}`, tier: "host", path: hostPath };
-	}
 	const repoRead = readRepoPolicyFile(repoPath, repo.repoRoot);
+	const present = { host: hostRead.kind !== "absent", repo: repoRead.kind !== "absent" };
+	if (hostRead.kind === "rejected") {
+		return { ok: false, error: `host policy at "${hostPath}" failed trust check: ${hostRead.reason}`, tier: "host", path: hostPath, present };
+	}
 	if (repoRead.kind === "rejected") {
-		return { ok: false, error: `repo policy at "${repoPath}" failed trust check: ${repoRead.reason}`, tier: "repo", path: repoPath };
+		return { ok: false, error: `repo policy at "${repoPath}" failed trust check: ${repoRead.reason}`, tier: "repo", path: repoPath, present };
 	}
 
 	let hostDoc: PolicyDocument | undefined;
 	if (hostRead.kind === "ok") {
 		const parsed = parseAndValidate("host", hostPath, hostRead.text);
-		if (!parsed.ok) return parsed;
+		if (!parsed.ok) return { ...parsed, present };
 		hostDoc = parsed.doc;
 	}
 	let repoDoc: PolicyDocument | undefined;
 	if (repoRead.kind === "ok") {
 		const parsed = parseAndValidate("repo", repoPath, repoRead.text);
-		if (!parsed.ok) return parsed;
+		if (!parsed.ok) return { ...parsed, present };
 		repoDoc = parsed.doc;
 	}
 
@@ -212,7 +213,7 @@ export function loadEffectivePolicy(options: LoadPolicyOptions): LoadPolicyResul
 		hostPath,
 		repoPath,
 		repoRoot: repo.repoRoot,
-		present: { host: hostRead.kind === "ok", repo: repoRead.kind === "ok" },
+		present,
 	});
 	return { ok: true, policy };
 }

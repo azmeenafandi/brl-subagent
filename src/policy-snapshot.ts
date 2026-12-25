@@ -90,6 +90,16 @@ export interface PolicyInspectionPaths {
 	repoPath: string;
 }
 
+function tierPathLines(
+	present: { host: boolean; repo: boolean },
+	paths: PolicyInspectionPaths,
+): string[] {
+	return [
+		`Host policy: ${paths.hostPath} (${present.host ? "present" : "absent"})`,
+		`Repo policy: ${paths.repoPath} (${present.repo ? "present" : "absent"})`,
+	];
+}
+
 /** Render the /brl-subagent policy modal lines for one fresh load result. */
 export function formatPolicyInspection(
 	result: LoadPolicyResult,
@@ -97,8 +107,7 @@ export function formatPolicyInspection(
 ): string[] {
 	if (!result.ok) {
 		return [
-			`Host policy: ${paths.hostPath}`,
-			`Repo policy: ${paths.repoPath}`,
+			...tierPathLines(result.present, paths),
 			"",
 			`Policy invalid — failed closed at the ${result.tier} tier`,
 			`Tier: ${result.tier}`,
@@ -107,11 +116,7 @@ export function formatPolicyInspection(
 		];
 	}
 	const policy = result.policy;
-	const lines = [
-		`Host policy: ${paths.hostPath} (${policy.present.host ? "present" : "absent"})`,
-		`Repo policy: ${paths.repoPath} (${policy.present.repo ? "present" : "absent"})`,
-		"",
-	];
+	const lines = [...tierPathLines(policy.present, paths), ""];
 	const rules = activeRuleLines(policy);
 	if (rules.length === 0) {
 		lines.push("Effective policy: unconstrained (no active rules)");

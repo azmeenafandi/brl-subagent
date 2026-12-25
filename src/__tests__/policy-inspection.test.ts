@@ -148,13 +148,23 @@ describe("/brl-subagent policy modal (#704 M2)", () => {
 		writeFileSync(repoPath, "{ not json");
 
 		const repoText = await renderPolicy(cwd);
-		expect(repoText).toContain(`Host policy: ${hostPath}`);
-		expect(repoText).toContain(`Repo policy: ${repoPath}`);
+		expect(repoText).toContain(`Host policy: ${hostPath} (absent)`);
+		expect(repoText).toContain(`Repo policy: ${repoPath} (present)`);
 		expect(repoText).toContain("failed closed at the repo tier");
 		expect(repoText).toContain("Tier: repo");
 		expect(repoText).toContain(`Path: ${repoPath}`);
 		expect(repoText).toContain("not valid JSON");
 		expect(getPolicyMenuSummary(cwd)).toBe("Invalid");
+
+		const bothCwd = temp("brl-policy-inspect-invalid-both-");
+		const both = setTiers(bothCwd);
+		writeJson(both.hostPath, { version: 1, minSandbox: "os" });
+		mkdirSync(dirname(both.repoPath), { recursive: true });
+		writeFileSync(both.repoPath, "{ not json");
+		const bothText = await renderPolicy(bothCwd);
+		expect(bothText).toContain(`Host policy: ${both.hostPath} (present)`);
+		expect(bothText).toContain(`Repo policy: ${both.repoPath} (present)`);
+		expect(bothText).toContain("failed closed at the repo tier");
 
 		if (process.platform === "win32") return;
 		const cwd2 = temp("brl-policy-inspect-invalid-host-");
@@ -162,6 +172,8 @@ describe("/brl-subagent policy modal (#704 M2)", () => {
 		writeJson(tiers.hostPath, { version: 1, minSandbox: "os" });
 		chmodSync(tiers.hostPath, 0o666);
 		const hostText = await renderPolicy(cwd2);
+		expect(hostText).toContain(`Host policy: ${tiers.hostPath} (present)`);
+		expect(hostText).toContain(`Repo policy: ${tiers.repoPath} (absent)`);
 		expect(hostText).toContain("failed closed at the host tier");
 		expect(hostText).toContain("Tier: host");
 		expect(hostText).toContain("group/world writable");
