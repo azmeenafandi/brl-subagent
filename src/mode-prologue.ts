@@ -46,14 +46,18 @@ import { getCurrentDepth } from "./sanitize";
 import { preflightCheck } from "./preflight";
 import {
 	depthLimitRejection,
+	evaluatePolicyForDispatch,
 	gateSessionCost,
 	invalidDryRunRejection,
 	invalidSandboxRejection,
+	loadDispatchPolicy,
+	policyCwdForDispatch,
 	rejection,
 	runPreTaskValidation,
 	validateDelegationTargets,
 	validateSandboxPreflight,
 } from "./prelude";
+import { derivePolicyExplicitFlags, effectiveMaxDepth, type EffectivePolicy, type EvaluatedDispatch } from "./policy";
 
 /** The params object the shared resolver consumes (`ResolveInputParams`,
  * params.ts) — the same type the background and single paths pass. */
@@ -87,6 +91,9 @@ export type ModePrologueOutcome =
 			resolvedCwd: string;
 			/** The depth the depth gate measured — every unit spawns at `+ 1`. */
 			currentDepth: number;
+			/** #704: dispatch-level loaded policy and mode-level evaluation. */
+			policy: EffectivePolicy;
+			policyEffective: EvaluatedDispatch;
 		};
 
 /**
@@ -111,6 +118,10 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 	const dryRunInvalid = invalidDryRunRejection({ dryRun: params.dryRun, gitMode: params.gitMode, shape });
 	if (dryRunInvalid) return { ok: false, error: dryRunInvalid };
 
+	// 0d. #704: load policy fresh for this dispatch before cost/depth gates.
+	const loadedPolicy = loadDispatchPolicy(policyCwdForDispatch(params.cwd, ctx.cwd));
+	if (!loadedPolicy.ok) return { ok: false, error: loadedPolicy.error };
+
 	// 1. Session cost gate (R5) — the first gate of every batch mode.
 	const costError = gateSessionCost({
 		state,
@@ -118,6 +129,7 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 		log,
 		units,
 		label: `${label} delegation`,
+		policy: loadedPolicy.policy,
 	});
 	if (costError) return { ok: false, error: costError };
 
@@ -125,14 +137,15 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 	//    design (they spawn in-process SDK sessions, which do not stamp the
 	//    depth env key); pinning the asymmetry, not "fixing" it here.
 	const currentDepth = getCurrentDepth();
-	if (currentDepth >= state.config.maxSubagentDepth) {
+	const effectiveDepth = effectiveMaxDepth(state.config.maxSubagentDepth, loadedPolicy.policy).value;
+	if (currentDepth >= effectiveDepth) {
 		log.warn(`${label} delegation rejected: max depth reached`, {
 			currentDepth,
-			maxDepth: state.config.maxSubagentDepth,
+			maxDepth: effectiveDepth,
 		});
 		return {
 			ok: false,
-			error: depthLimitRejection(currentDepth, state.config.maxSubagentDepth),
+			error: depthLimitRejection(currentDepth, effectiveDepth),
 		};
 	}
 
@@ -145,6 +158,34 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 	const targets = validateDelegationTargets({ ctx, effectiveCwd: globalParams.effectiveCwd });
 	if (!targets.ok) return { ok: false, error: targets.error };
 
+	// 4b. #704: mode-level policy evaluation runs before preflight so upgraded
+	//     sandbox/gitMode values flow through fail-closed preflight. Write-
+	//     qualified rules are deferred to each unit's per-unit pre-pass.
+	const modeExplicit = derivePolicyExplicitFlags(
+		params,
+		globalParams.resolvedPreset,
+		globalParams.resolvedDryRun,
+	);
+	const modeToolOptions = modeExplicit.tools
+		? globalParams.toolOptions
+		: { tools: [] as string[] };
+	const modePolicy = evaluatePolicyForDispatch(loadedPolicy.policy, {
+		params,
+		preset: globalParams.resolvedPreset,
+		resolvedDryRun: globalParams.resolvedDryRun,
+		shape,
+		isBackground: false,
+		sandbox: globalParams.resolvedSandbox,
+		sandboxNetwork: globalParams.resolvedSandboxNetwork,
+		gitMode: globalParams.resolvedGitMode,
+		gitModeExplicit: globalParams.gitModeExplicit,
+		timeout: globalParams.timeout,
+		toolOptions: modeToolOptions,
+		skipWriteQualifiers: true,
+	});
+	if (!modePolicy.ok) return { ok: false, error: modePolicy.error };
+	const modeEffective = modePolicy.effective;
+
 	// 5. Pre-flight checks — fail fast before consuming resources (IN6).
 	const pfResult = preflightCheck(targets.cwd);
 	if (!pfResult.ok) {
@@ -153,7 +194,7 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 	}
 
 	// 5b. Fail-closed OS sandbox preflight (D6) — applies to all sources (call, preset, config).
-	const sbPreflight = validateSandboxPreflight(globalParams.resolvedSandbox, log, { projectRoot: targets.cwd });
+	const sbPreflight = validateSandboxPreflight(modeEffective.sandbox, log, { projectRoot: targets.cwd });
 	if (!sbPreflight.ok) return { ok: false, error: sbPreflight.error };
 
 	// 6. H1 at mode entry — mode-level params only, never prefixed and never
@@ -164,9 +205,9 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 		label,
 		preTask: {
 			task: globalParams.task,
-			toolOptions: globalParams.toolOptions,
+			toolOptions: modeExplicit.tools ? modeEffective.toolOptions : globalParams.toolOptions,
 			thinkingLevel: globalParams.thinkingLevel,
-			gitMode: globalParams.resolvedGitMode,
+			gitMode: modeEffective.gitMode,
 			outputFile: globalParams.outputFile,
 			// Project-local process checks key on the DISPATCH cwd (the project
 			// whose manifest opts in).
@@ -175,5 +216,12 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 	});
 	if (preTask.error) return { ok: false, error: preTask.error };
 
-	return { ok: true, globalParams, resolvedCwd: targets.cwd, currentDepth };
+	return {
+		ok: true,
+		globalParams,
+		resolvedCwd: targets.cwd,
+		currentDepth,
+		policy: loadedPolicy.policy,
+		policyEffective: modeEffective,
+	};
 }

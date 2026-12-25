@@ -173,7 +173,21 @@ export function finalizeRunRecord(
  * a clean `task`; the fallback is a defensive invariant that also resolves a
  * legacy pre-#411 record whose `task` still carries the preamble. Fresh records
  * carry no `originalParams.task` and resolve from `run.task` exactly as before.
+ *
+ * #704 D9: a sandbox tier that policy tightened onto the run is NOT restored as
+ * a retry input — the retry re-evaluates live policy from the caller's declared
+ * params instead of pinning the old policy's choice.
  */
+export function runSandboxWasPolicyTightened(
+	run: Pick<SubagentRun, "policy">,
+): boolean {
+	return (
+		run.policy?.applied.some(
+			(entry) => entry.rule === "minSandbox" || entry.rule === "minSandboxForWrites",
+		) ?? false
+	);
+}
+
 export function resolveRetryParams(
 	params: {
 		// task is optional here by design: the retry path is reachable in
@@ -227,7 +241,8 @@ export function resolveRetryParams(
 		background: params.background ?? orig?.background,
 		gitMode: params.gitMode ?? orig?.gitMode,
 		worktreePolicy: params.worktreePolicy ?? orig?.worktreePolicy,
-		sandbox: params.sandbox ?? orig?.sandbox ?? run.sandbox,
+		sandbox:
+			params.sandbox ?? orig?.sandbox ?? (runSandboxWasPolicyTightened(run) ? undefined : run.sandbox),
 		sandboxNetwork: params.sandboxNetwork ?? orig?.sandboxNetwork,
 		sandboxReadOnlyPaths: params.sandboxReadOnlyPaths ?? orig?.sandboxReadOnlyPaths,
 		dryRun: params.dryRun ?? orig?.dryRun ?? run.dryRun,

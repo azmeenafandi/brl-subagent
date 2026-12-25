@@ -6,6 +6,7 @@
  */
 
 import type { DispatchKind } from "./dispatch-header";
+import type { RunPolicySnapshot } from "./policy";
 import type { delegateTaskParamsSchema } from "./schema";
 import type { TranscriptMessage } from "./transcript-tail";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
@@ -539,6 +540,12 @@ export interface SubagentRun {
 	sandbox?: SandboxMode;
 	/** #684 M3: true when this run executed as a preview (worktree + unconditional discard). */
 	dryRun?: boolean;
+	/**
+	 * #704 Milestone 1: the policy-tightened effective dispatch values and the
+	 * rules that produced them. Additive: absent when no policy rules were active,
+	 * and `originalParams` keeps the caller's declared params for retries.
+	 */
+	policy?: RunPolicySnapshot;
 	originalParams?: SnapshotParams & {
 		/** Issue #179 (D1/D2): classification stamped by the failure paths. */
 		errorCategory?: ErrorCategory;

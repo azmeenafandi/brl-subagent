@@ -3,6 +3,12 @@
     "effect": "dep.visibleRunsFor"
   },
   {
+    "effect": "git.getRepoRoot",
+    "payload": {
+      "cwd": "<cwd>"
+    }
+  },
+  {
     "effect": "preflight.check",
     "payload": {
       "cwd": "<cwd>"

@@ -48,7 +48,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import * as fs from "node:fs";
 import { isAbsolute, join } from "node:path";
 import * as eventBus from "./event-bus";
-import { resolveRetryParams } from "./history";
+import { resolveRetryParams, runSandboxWasPolicyTightened } from "./history";
 import {
 	EMPTY_USAGE,
 	type DelegateTaskParams,
@@ -380,7 +380,12 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 				retryParams.gitMode = "worktree";
 				retryParams.worktreePolicy = heldWorktree.worktreePolicy;
 			}
-			if (run.sandbox && run.sandbox !== "none" && !retryParams.sandbox) {
+			if (
+				run.sandbox &&
+				run.sandbox !== "none" &&
+				!retryParams.sandbox &&
+				!runSandboxWasPolicyTightened(run)
+			) {
 				retryParams.sandbox = run.sandbox;
 			}
 			if (run.dryRun && !retryParams.dryRun) {

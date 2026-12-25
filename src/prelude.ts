@@ -46,8 +46,10 @@
  */
 
 import type { Logger } from "./logging";
+import type { DispatchShape } from "./params";
 import type { SessionState } from "./state";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { resolve as resolvePath } from "node:path";
 import {
 	approvalBlocksBackground,
 	isSandboxMode,
@@ -57,6 +59,7 @@ import {
 	THINKING_LEVELS,
 	WORKTREE_POLICIES,
 	type ApprovalMode,
+	type DelegateTaskParams,
 	type GitMode,
 	type SandboxMode,
 	type SubagentPreset,
@@ -69,6 +72,20 @@ import { probeOsSandbox } from "./sandbox-os";
 import { probeDockerSandbox } from "./sandbox-docker";
 import { validateCwd, validateOutputFile } from "./sanitize";
 import { validatePreTask, type ValidateConfig } from "./validate";
+import {
+	checkPolicyModel,
+	derivePolicyExplicitFlags,
+	effectiveSessionCostLimit,
+	evaluateDispatchPolicy,
+	formatPolicyApplicationNote,
+	loadEffectivePolicy,
+	type EffectivePolicy,
+	type EvaluatedDispatch,
+	type PolicyApplication,
+	type PolicyExplicitFlags,
+	type PolicyRuleKey,
+	type PolicyTier,
+} from "./policy";
 import { modelIsAvailable, parseModelString } from "./model-availability";
 
 /** The standard rejection result shape shared by these gates. */
@@ -78,6 +95,246 @@ export function rejection(text: string): ToolResult<undefined> {
 		details: undefined,
 		isError: true,
 	};
+}
+
+// ── Dispatch policy (#704): load, evaluate, attribute ───────────────────
+
+/** The caller-declared fields used to derive policy explicitness. */
+export type PolicyExplicitParams = Pick<
+	DelegateTaskParams,
+	"sandbox" | "sandboxNetwork" | "gitMode" | "timeout" | "tools" | "dryRun"
+>;
+
+/**
+ * Pre-policy sandbox for a unit's retry snapshot: only a caller/preset-declared
+ * sandbox is preserved. A config-derived default is re-adopted on retry, so it
+ * must not re-enter as an explicit param and trip a stricter policy floor.
+ */
+export function explicitOriginalParamsSandbox(
+	params: PolicyExplicitParams,
+	globalParams: {
+		resolvedPreset?: SubagentPreset;
+		resolvedDryRun: boolean;
+		resolvedSandbox: SandboxMode;
+	},
+): SandboxMode | undefined {
+	const explicit = derivePolicyExplicitFlags(
+		params,
+		globalParams.resolvedPreset,
+		globalParams.resolvedDryRun,
+	);
+	return explicit.sandbox && globalParams.resolvedSandbox !== "none"
+		? globalParams.resolvedSandbox
+		: undefined;
+}
+
+export type LoadedDispatchPolicy =
+	| { ok: true; policy: EffectivePolicy }
+	| { ok: false; error: ToolResult<undefined> };
+
+/** Resolve a dispatch/unit target cwd the same way the target gate will. */
+export function policyCwdForDispatch(rawCwd: string | undefined, ctxCwd: string): string {
+	return rawCwd ? resolvePath(ctxCwd, rawCwd) : ctxCwd;
+}
+
+/** Load both policy tiers fresh for one dispatch cwd; fail closed on any defect. */
+export function loadDispatchPolicy(cwd: string): LoadedDispatchPolicy {
+	const loaded = loadEffectivePolicy({ cwd });
+	if (!loaded.ok) return { ok: false, error: rejection(`Cannot delegate: ${loaded.error}`) };
+	return { ok: true, policy: loaded.policy };
+}
+
+export interface EvaluatePolicyInput {
+	params: PolicyExplicitParams;
+	preset?: SubagentPreset | null;
+	resolvedDryRun?: boolean;
+	/** Extra explicit flags declared by a per-unit call surface. */
+	explicit?: Partial<PolicyExplicitFlags>;
+	shape?: DispatchShape;
+	isBackground?: boolean;
+	sandbox: SandboxMode;
+	sandboxNetwork: boolean;
+	gitMode: GitMode;
+	gitModeExplicit?: boolean;
+	timeout: number | undefined;
+	toolOptions?: SubagentToolOptions;
+	model?: string;
+	skipWriteQualifiers?: boolean;
+}
+
+export type EvaluatePolicyOutcome =
+	| { ok: false; error: ToolResult<undefined>; tier?: PolicyTier; rule?: PolicyRuleKey }
+	| { ok: true; policy: EffectivePolicy; effective: EvaluatedDispatch };
+
+/** Evaluate a loaded policy against one resolved dispatch/unit input. */
+export function evaluatePolicyForDispatch(
+	policy: EffectivePolicy,
+	input: EvaluatePolicyInput,
+): EvaluatePolicyOutcome {
+	const base = derivePolicyExplicitFlags(
+		input.params,
+		input.preset ?? undefined,
+		input.resolvedDryRun ?? false,
+	);
+	const explicit: PolicyExplicitFlags = {
+		sandbox: base.sandbox || input.explicit?.sandbox === true,
+		sandboxNetwork: base.sandboxNetwork || input.explicit?.sandboxNetwork === true,
+		gitMode: base.gitMode || input.explicit?.gitMode === true,
+		timeout: base.timeout || input.explicit?.timeout === true,
+		tools: base.tools || input.explicit?.tools === true,
+	};
+	const result = evaluateDispatchPolicy({
+		policy,
+		shape: input.shape,
+		isBackground: input.isBackground,
+		sandbox: input.sandbox,
+		sandboxNetwork: input.sandboxNetwork,
+		gitMode: input.gitMode,
+		timeout: input.timeout,
+		declaredTimeout: input.timeout ?? input.params.timeout ?? input.preset?.timeout,
+		toolOptions: input.toolOptions,
+		model: input.model,
+		explicit,
+		skipWriteQualifiers: input.skipWriteQualifiers,
+	});
+	if (!result.ok) {
+		return { ok: false, error: rejection(result.error), tier: result.tier, rule: result.rule };
+	}
+	// Byte-identical no-policy behavior: keep the caller's own gitModeExplicit.
+	const effective =
+		!policy.active && input.gitModeExplicit !== undefined
+			? { ...result.effective, gitModeExplicit: input.gitModeExplicit }
+			: result.effective;
+	return { ok: true, policy, effective };
+}
+
+/** Refuse a resolved model outside the policy's allowed/denied ceilings. */
+export function checkPolicyModelForDispatch(
+	policy: EffectivePolicy,
+	model: string | undefined,
+): ToolResult<undefined> | undefined {
+	if (!model) return undefined;
+	const checked = checkPolicyModel(policy, model);
+	if (checked.ok) return undefined;
+	return rejection(checked.error);
+}
+
+export interface UnitPolicyAtCwdInput {
+	cwd: string;
+	log: Logger;
+	prefix?: string;
+	params: PolicyExplicitParams;
+	preset?: SubagentPreset | null;
+	resolvedDryRun?: boolean;
+	shape: DispatchShape;
+	isBackground?: boolean;
+	sandbox: SandboxMode;
+	sandboxNetwork: boolean;
+	gitMode: GitMode;
+	gitModeExplicit?: boolean;
+	timeout: number | undefined;
+	toolOptions?: SubagentToolOptions;
+	model?: string;
+}
+
+export type UnitPolicyAtCwdOutcome =
+	| { ok: false; error: ToolResult<undefined> }
+	| { ok: true; policy: EffectivePolicy; effective: EvaluatedDispatch };
+
+/**
+ * Shared per-unit policy pass: load the unit's own-cwd policy fresh, derive
+ * explicitness, and evaluate against the unit's effective toolset/timeout/model.
+ * Used by the foreground per-unit pre-pass and the background fan-out pre-pass.
+ */
+export function evaluateUnitPolicyAtCwd(input: UnitPolicyAtCwdInput): UnitPolicyAtCwdOutcome {
+	const loaded = loadDispatchPolicy(input.cwd);
+	if (!loaded.ok) return { ok: false, error: prefixPolicyError(loaded.error, input.prefix) };
+	const baseFlags = derivePolicyExplicitFlags(
+		input.params,
+		input.preset ?? undefined,
+		input.resolvedDryRun ?? false,
+	);
+	const evaluated = evaluatePolicyForDispatch(loaded.policy, {
+		params: input.params,
+		preset: input.preset,
+		resolvedDryRun: input.resolvedDryRun,
+		explicit: {
+			timeout: baseFlags.timeout || input.timeout !== undefined,
+			tools: baseFlags.tools || input.toolOptions?.tools !== undefined,
+		},
+		shape: input.shape,
+		isBackground: input.isBackground,
+		sandbox: input.sandbox,
+		sandboxNetwork: input.sandboxNetwork,
+		gitMode: input.gitMode,
+		gitModeExplicit: input.gitModeExplicit,
+		timeout: input.timeout,
+		toolOptions: input.toolOptions,
+		model: input.model,
+	});
+	if (!evaluated.ok) {
+		return { ok: false, error: prefixPolicyError(evaluated.error, input.prefix) };
+	}
+	return { ok: true, policy: loaded.policy, effective: evaluated.effective };
+}
+
+/**
+ * Fail-closed sandbox preflight for a policy-adopted sandbox tier, shared by
+ * the foreground per-unit pre-pass and the background fan-out pre-pass.
+ */
+export function validatePolicySandboxPreflight(input: {
+	policy: EffectivePolicy;
+	modeSandbox: SandboxMode;
+	effectiveSandbox: SandboxMode;
+	log: Logger;
+	cwd: string;
+	/** Mode-level cwd the mode preflight probed (Docker image is per-project). */
+	modeCwd?: string;
+	prefix?: string;
+}): ToolResult<undefined> | undefined {
+	const dockerUnitCwdDiffers =
+		input.effectiveSandbox === "docker" &&
+		input.modeCwd !== undefined &&
+		input.cwd !== input.modeCwd;
+	if (
+		input.effectiveSandbox === "none" ||
+		(input.effectiveSandbox === input.modeSandbox && !dockerUnitCwdDiffers) ||
+		(!input.policy.active && !dockerUnitCwdDiffers)
+	) {
+		return undefined;
+	}
+	const sbPreflight = validateSandboxPreflight(input.effectiveSandbox, input.log, {
+		projectRoot: input.cwd,
+	});
+	if (!sbPreflight.ok) return prefixPolicyError(sbPreflight.error, input.prefix);
+	return undefined;
+}
+
+/** Prefix a unit-level policy rejection with the unit's display prefix. */
+export function prefixPolicyError(
+	error: ToolResult<undefined>,
+	prefix?: string,
+): ToolResult<undefined> {
+	if (!prefix) return error;
+	const text = error.content[0]?.type === "text" ? error.content[0].text : "";
+	return rejection(`${prefix}: ${text}`);
+}
+
+/** Render deduped policy-adoption notes for a result (empty when none applied). */
+export function formatPolicyNotesFor(
+	groups: readonly (readonly PolicyApplication[])[],
+): string {
+	const seen = new Set<string>();
+	const unique: PolicyApplication[] = [];
+	for (const group of groups) {
+		for (const entry of group) {
+			const key = `${entry.rule}:${entry.tier}:${JSON.stringify(entry.value)}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			unique.push(entry);
+		}
+	}
+	return formatPolicyApplicationNote(unique);
 }
 
 // ── Shared rejection messages (one wording, every dispatch path) ────────
@@ -418,18 +675,31 @@ export function gateSessionCost(input: {
 	units: number;
 	/** e.g. "Parallel delegation" → log line "Parallel delegation rejected: session cost limit reached". */
 	label: string;
+	/** #704 D7: when present, `maxCostUsd` tightens the configured session limit. */
+	policy?: EffectivePolicy;
 }): ToolResult<undefined> | undefined {
 	const { state, ctx, log, units, label } = input;
 	const perTaskEstimate =
 		state.config.perTaskCostEstimate > 0
 			? state.config.perTaskCostEstimate
 			: 0.05;
-	if (state.checkCostLimit(perTaskEstimate * units, ctx)) {
+	const estimate = perTaskEstimate * units;
+	const configLimit = state.config.sessionCostLimit;
+	const effective = input.policy
+		? effectiveSessionCostLimit(configLimit, input.policy)
+		: { value: configLimit };
+	const limit = effective.value;
+	const policyTightened = Boolean(
+		input.policy?.maxCostUsd && (configLimit === 0 || input.policy.maxCostUsd.value < configLimit),
+	);
+	const exceeded = policyTightened
+		? limit !== 0 && state.getSessionTotalCost(ctx) + estimate > limit
+		: state.checkCostLimit(estimate, ctx);
+	if (exceeded) {
 		const currentTotal = state.getSessionTotalCost(ctx);
-		const limit = state.config.sessionCostLimit;
 		log.warn(`${label}: session cost limit reached`, {
 			currentTotal,
-			estimatedCost: perTaskEstimate * units,
+			estimatedCost: estimate,
 			limit,
 		});
 		return rejection(
@@ -572,6 +842,21 @@ export interface UnitPrePassSource {
 	outputFile?: string;
 	thinkingLevel: ThinkingLevel;
 	toolOptions?: SubagentToolOptions;
+	timeout?: number;
+}
+
+/** Dispatch-level inputs a per-unit policy pass needs (the unit's own cwd
+ * comes from its validated target). */
+export interface UnitPolicyContext {
+	params: PolicyExplicitParams;
+	preset?: SubagentPreset | null;
+	shape: DispatchShape;
+	isBackground?: boolean;
+	resolvedDryRun?: boolean;
+	sandbox: SandboxMode;
+	sandboxNetwork: boolean;
+	gitMode: GitMode;
+	gitModeExplicit?: boolean;
 }
 
 /** One validated unit: the handler's unit and merged source, plus the
@@ -583,6 +868,15 @@ export interface ValidatedUnit<U, M extends UnitPrePassSource> {
 	outputFile: string | undefined;
 	gitMode: GitMode;
 	worktreeRepoRoot: string | undefined;
+	/** Unit display prefix (e.g. `Task 1 ("one")`) for policy rejections. */
+	prefix?: string;
+	/** #704: policy-tightened effective values applied to this unit. */
+	effectiveTimeout?: number;
+	effectiveToolOptions?: SubagentToolOptions;
+	sandbox?: SandboxMode;
+	sandboxNetwork?: boolean;
+	policy?: EffectivePolicy;
+	policyEffective?: EvaluatedDispatch;
 }
 
 export interface UnitPrePassInput<U, M extends UnitPrePassSource> {
@@ -628,6 +922,8 @@ export interface UnitPrePassInput<U, M extends UnitPrePassSource> {
 	declaredThinkingLevel: (unit: U) => unknown;
 	/** Optional per-unit declared `worktreePolicy` reader (validated prior to H1). */
 	declaredWorktreePolicy?: (unit: U) => unknown;
+	/** #704: when supplied, every unit evaluates policy against its own unitCwd. */
+	policyContext?: UnitPolicyContext;
 }
 
 export type UnitPrePassOutcome<U, M extends UnitPrePassSource> =
@@ -662,6 +958,7 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 		force,
 		declaredThinkingLevel,
 		declaredWorktreePolicy,
+		policyContext,
 	} = input;
 	const validated: Array<ValidatedUnit<U, M>> = [];
 	const warnings: string[] = [];
@@ -688,10 +985,56 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 		});
 		if (!targets.ok) return { ok: false, error: targets.error };
 
+		let effectiveGitMode = gitMode;
+		let effectiveGitModeExplicit = gitModeExplicit ?? false;
+		let unitTimeout = merged.timeout;
+		let unitToolOptions = merged.toolOptions;
+		let unitSandbox: SandboxMode | undefined;
+		let unitSandboxNetwork: boolean | undefined;
+		let unitPolicy: EffectivePolicy | undefined;
+		let unitPolicyEffective: EvaluatedDispatch | undefined;
+		if (policyContext) {
+			const evaluated = evaluateUnitPolicyAtCwd({
+				cwd: targets.cwd,
+				log,
+				prefix: display.prefix,
+				params: policyContext.params,
+				preset: policyContext.preset,
+				resolvedDryRun: policyContext.resolvedDryRun,
+				shape: policyContext.shape,
+				isBackground: policyContext.isBackground,
+				sandbox: policyContext.sandbox,
+				sandboxNetwork: policyContext.sandboxNetwork,
+				gitMode: policyContext.gitMode,
+				gitModeExplicit: policyContext.gitModeExplicit,
+				timeout: merged.timeout,
+				toolOptions: merged.toolOptions,
+				model: undefined,
+			});
+			if (!evaluated.ok) return { ok: false, error: evaluated.error };
+			unitPolicy = evaluated.policy;
+			unitPolicyEffective = evaluated.effective;
+			unitTimeout = evaluated.effective.timeout;
+			unitToolOptions = evaluated.effective.toolOptions;
+			unitSandbox = evaluated.effective.sandbox;
+			unitSandboxNetwork = evaluated.effective.sandboxNetwork;
+			effectiveGitMode = evaluated.effective.gitMode;
+			effectiveGitModeExplicit = evaluated.effective.gitModeExplicit;
+			const sandboxError = validatePolicySandboxPreflight({
+				policy: evaluated.policy,
+				modeSandbox: policyContext.sandbox,
+				effectiveSandbox: evaluated.effective.sandbox,
+				log,
+				cwd: targets.cwd,
+				prefix: display.prefix,
+			});
+			if (sandboxError) return { ok: false, error: sandboxError };
+		}
+
 		const wt = resolveUnitWorktreePreflight({
 			declaredWorktreePolicy: declaredWorktreePolicy?.(unit),
-			gitMode,
-			gitModeExplicit: gitModeExplicit ?? false,
+			gitMode: effectiveGitMode,
+			gitModeExplicit: effectiveGitModeExplicit,
 			cwd: targets.cwd,
 			log,
 			prefix: display.prefix,
@@ -705,6 +1048,17 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 			outputFile: targets.outputFile,
 			gitMode: wt.effectiveGitMode,
 			worktreeRepoRoot: wt.repoRoot,
+			prefix: display.prefix,
+			...(policyContext
+				? {
+						effectiveTimeout: unitTimeout,
+						effectiveToolOptions: unitToolOptions,
+						sandbox: unitSandbox,
+						sandboxNetwork: unitSandboxNetwork,
+						policy: unitPolicy,
+						policyEffective: unitPolicyEffective,
+					}
+				: {}),
 		});
 
 		const validation = runPreTaskValidation({
@@ -714,7 +1068,7 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 			logContext: display.logContext,
 			preTask: {
 				task: display.task ?? merged.task,
-				toolOptions: merged.toolOptions,
+				toolOptions: unitToolOptions,
 				thinkingLevel: merged.thinkingLevel,
 				gitMode: wt.effectiveGitMode,
 				outputFile: merged.outputFile,
