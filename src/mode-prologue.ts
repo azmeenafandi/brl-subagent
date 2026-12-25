@@ -49,6 +49,7 @@ import {
 	evaluatePolicyForDispatch,
 	gateSessionCost,
 	invalidDryRunRejection,
+	invalidOutputSchemaRejection,
 	invalidSandboxRejection,
 	loadDispatchPolicy,
 	policyCwdForDispatch,
@@ -151,6 +152,8 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 
 	// 3. Resolve the global params exactly once (IN4).
 	const globalParams = resolveSubagentParams(params, state, ctx, log);
+	const outputSchemaError = invalidOutputSchemaRejection(globalParams.outputSchema);
+	if (outputSchemaError) return { ok: false, error: outputSchemaError };
 
 	// 4. Mode-level target validation — cwd only. Every unit's own outputFile
 	//    is validated by the per-unit pre-pass (IN5); the message bytes are

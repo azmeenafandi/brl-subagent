@@ -98,6 +98,8 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `mode-runners.ts` | The three foreground batch-mode runners (chain, parallel, graph) plus their per-unit helpers, built over one runtime context. |
 | `model-availability.ts` | Model identity + auth-aware availability: parse a provider/model-id string and check catalog presence plus configured provider auth. |
 | `notify-completion.ts` | Builds and sends the completion-push wake message for terminal background runs. |
+| `output-contract-extension.ts` | Hidden internal Pi extension registering the `submit_output` contract tool (foreground manifest entry + background in-memory factory). |
+| `output-contract.ts` | Typed output contract core — schema/payload validation, strict JSON fallback extraction, 0o600 manifest/result I/O, and bounded text rendering. |
 | `params.ts` | Param resolution: per-call + preset merge, thinking caps, timeout normalization, tool and git/approval resolution, auto-routing. |
 | `paths.ts` | Package-root path resolution (`pkgPath()`) so shipped assets resolve from the extension directory. |
 | `policy-eval.ts` | Pure pre-spawn policy evaluator: toolset semantics, model checks, floors/ceilings, and resource caps. |
@@ -152,7 +154,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `worktree-report.ts` | Formats the read-only worktree state a failed or stopped run may have left behind (issue #474). |
 | `worktree-state.ts` | Durable per-run worktree state store (ADR 0026 pattern): write-ahead WorktreeRecord persistence, guarded boot reconciliation, shared terminal/abandon cleanup, and 30-day age sweep. |
 
-**79 modules** — every one is listed because a new module without a purpose fails CI.
+**81 modules** — every one is listed because a new module without a purpose fails CI.
 
 <!-- END GENERATED: module-map -->
 

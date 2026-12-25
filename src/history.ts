@@ -202,6 +202,7 @@ export function resolveRetryParams(
 		thinkingLevel?: string;
 		priority?: string;
 		outputFile?: string;
+		outputSchema?: Record<string, unknown>;
 		timeout?: number;
 		cwd?: string;
 		tools?: string[];
@@ -222,6 +223,7 @@ export function resolveRetryParams(
 	run: SubagentRun,
 ): typeof params {
 	const orig = run.originalParams;
+	const outputSchema = params.outputSchema ?? orig?.outputSchema;
 	return {
 		task: params.task || orig?.task || run.task,
 		label: params.label ?? run.label,
@@ -232,6 +234,7 @@ export function resolveRetryParams(
 		thinkingLevel: params.thinkingLevel ?? orig?.thinkingLevel,
 		priority: params.priority ?? orig?.priority,
 		outputFile: params.outputFile ?? orig?.outputFile,
+		...(outputSchema !== undefined ? { outputSchema } : {}),
 		timeout: params.timeout ?? orig?.timeout,
 		cwd: params.cwd ?? orig?.cwd,
 		tools: params.tools ?? orig?.tools,

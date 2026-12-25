@@ -12,6 +12,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { THINKING_LEVELS, isSandboxMode, type SubagentPreset, type ThinkingLevel } from "./types";
 import { applyFrontmatterMappers, loadMarkdownRecords, type FrontmatterFieldMapper, type FrontmatterMapContext } from "./loader";
+import { validateOutputSchema } from "./output-contract";
 
 // `parseFrontmatter` moved to loader.ts when the four loader copies collapsed
 // into one walk (issue #380). Re-exported so the existing import sites keep
@@ -22,12 +23,94 @@ export { parseFrontmatter } from "./loader";
 // Preset validation
 // ---------------------------------------------------------------------------
 
+type PresetSchemaResolution =
+	| { ok: true; schema?: Record<string, unknown> }
+	| { ok: false; error: string };
+
+/**
+ * Resolve one preset's `outputSchema` (single-line inline JSON) or
+ * `outputSchemaFile` (sibling JSON file contained in the preset `.md`
+ * directory) and validate it with the shared output-schema validator.
+ */
+function resolvePresetOutputSchema(
+	meta: Record<string, unknown>,
+	fileName: string,
+	filePath?: string,
+): PresetSchemaResolution {
+	const hasInline = meta.outputSchema !== undefined;
+	const hasFile = meta.outputSchemaFile !== undefined;
+	if (hasInline && hasFile) {
+		return { ok: false, error: "declare either outputSchema or outputSchemaFile, not both" };
+	}
+	if (!hasInline && !hasFile) return { ok: true };
+	if (hasInline) {
+		let parsed: unknown = meta.outputSchema;
+		if (typeof meta.outputSchema === "string") {
+			try {
+				parsed = JSON.parse(meta.outputSchema);
+			} catch (error) {
+				return {
+					ok: false,
+					error: `outputSchema must be valid inline JSON (${error instanceof Error ? error.message : String(error)})`,
+				};
+			}
+		}
+		const validated = validateOutputSchema(parsed);
+		if (!validated.ok) return { ok: false, error: validated.error };
+		return { ok: true, schema: validated.schema };
+	}
+	const raw = meta.outputSchemaFile;
+	if (typeof raw !== "string" || raw.trim() === "") {
+		return { ok: false, error: `outputSchemaFile must be a non-empty relative path, got "${String(raw)}"` };
+	}
+	if (path.isAbsolute(raw)) {
+		return { ok: false, error: `outputSchemaFile "${raw}" must be relative to the preset directory` };
+	}
+	const sourceFile = path.resolve(filePath ?? fileName);
+	const baseDir = path.dirname(sourceFile);
+	const target = path.resolve(baseDir, raw);
+	const rel = path.relative(baseDir, target);
+	if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+		return { ok: false, error: `outputSchemaFile "${raw}" escapes the preset directory` };
+	}
+	let content: string;
+	try {
+		const realBase = fs.realpathSync(baseDir);
+		const realTarget = fs.realpathSync(target);
+		const realRel = path.relative(realBase, realTarget);
+		if (realRel === "" || realRel.startsWith("..") || path.isAbsolute(realRel)) {
+			return {
+				ok: false,
+				error: `outputSchemaFile "${raw}" resolves outside the preset directory`,
+			};
+		}
+		content = fs.readFileSync(realTarget, "utf-8");
+	} catch (error) {
+		return {
+			ok: false,
+			error: `Cannot read outputSchemaFile "${raw}": ${error instanceof Error ? error.message : String(error)}`,
+		};
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(content);
+	} catch (error) {
+		return {
+			ok: false,
+			error: `outputSchemaFile "${raw}" is not valid JSON (${error instanceof Error ? error.message : String(error)})`,
+		};
+	}
+	const validated = validateOutputSchema(parsed);
+	if (!validated.ok) return { ok: false, error: validated.error };
+	return { ok: true, schema: validated.schema };
+}
+
 /**
  * Validate that a parsed preset has the required name field, its thinkingLevel
- * (if set) is a valid value, and its outputFile (if set) is a string.
+ * (if set) is a valid value, and its outputFile/outputSchema (if set) are valid.
  * Returns validation errors, or empty array if valid.
  */
-export function validatePreset(meta: Record<string, unknown>, fileName: string): string[] {
+export function validatePreset(meta: Record<string, unknown>, fileName: string, filePath?: string): string[] {
 	const errors: string[] = [];
 
 	if (!meta.name || typeof meta.name !== "string") {
@@ -69,6 +152,11 @@ export function validatePreset(meta: Record<string, unknown>, fileName: string):
 		errors.push(
 			`Preset "${meta.name}" (${fileName}): outputFile must be a string, got "${String(meta.outputFile)}".`,
 		);
+	}
+
+	const schemaResolution = resolvePresetOutputSchema(meta, fileName, filePath);
+	if (!schemaResolution.ok) {
+		errors.push(`Preset "${meta.name}" (${fileName}): ${schemaResolution.error}.`);
 	}
 
 	return errors;
@@ -137,6 +225,11 @@ const PRESET_FIELD_MAPPERS = {
 	model: (meta) => (meta.model as string) || undefined,
 	inheritSystemPrompt: (meta) => (meta.inheritSystemPrompt === "false" ? false : undefined),
 	outputFile: (meta) => (meta.outputFile as string) || undefined,
+	outputSchema: (meta, ctx) => {
+		const resolved = resolvePresetOutputSchema(meta, ctx.filePath ?? "", ctx.filePath);
+		return resolved.ok ? resolved.schema : undefined;
+	},
+	outputSchemaFile: (meta) => (typeof meta.outputSchemaFile === "string" ? meta.outputSchemaFile : undefined),
 	tools: (meta) => (Array.isArray(meta.tools) ? (meta.tools as string[]) : undefined),
 	excludeTools: (meta) =>
 		Array.isArray(meta.excludeTools) ? (meta.excludeTools as string[]) : undefined,
@@ -161,8 +254,9 @@ function presetFromFrontmatter(
 	meta: Record<string, unknown>,
 	body: string,
 	name: string,
+	filePath?: string,
 ): SubagentPreset {
-	const ctx: FrontmatterMapContext = { name, body };
+	const ctx: FrontmatterMapContext = { name, body, filePath };
 	return applyFrontmatterMappers<SubagentPreset>(PRESET_FIELD_MAPPERS, meta, ctx);
 }
 
@@ -261,6 +355,11 @@ export function validateAllPresets(presets: SubagentPreset[]): string[] {
 
 		if (preset.tools !== undefined && !Array.isArray(preset.tools)) {
 			errors.push(`Preset "${preset.name}": tools must be an array.`);
+		}
+
+		if (preset.outputSchema !== undefined) {
+			const validated = validateOutputSchema(preset.outputSchema);
+			if (!validated.ok) errors.push(`Preset "${preset.name}": ${validated.error}.`);
 		}
 	}
 
@@ -384,6 +483,8 @@ export function buildFrontmatter(preset: SubagentPreset): string {
 		for (const p of preset.sandboxReadOnlyPaths) lines.push(`  - ${p}`);
 	}
 	if (preset.promptGuideline) lines.push(`promptGuideline: "${preset.promptGuideline}"`);
+	if (preset.outputSchema) lines.push(`outputSchema: ${JSON.stringify(preset.outputSchema)}`);
+	else if (preset.outputSchemaFile) lines.push(`outputSchemaFile: ${preset.outputSchemaFile}`);
 	return lines.join("\n");
 }
 

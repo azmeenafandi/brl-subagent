@@ -223,6 +223,7 @@ function toSubTaskResult(
 	| "worktreeState"
 	| "dryRun"
 	| "diffFiles"
+	| "structuredOutput"
 > {
 	return {
 		exitCode: result.exitCode,
@@ -240,6 +241,7 @@ function toSubTaskResult(
 		...(result.worktreeOutcome ? { worktreeOutcome: result.worktreeOutcome } : {}),
 		...(result.dryRun ? { dryRun: true } : {}),
 		...(result.diffFiles ? { diffFiles: result.diffFiles } : {}),
+		...(result.structuredOutput !== undefined ? { structuredOutput: result.structuredOutput } : {}),
 		...(isSubagentError(result)
 			? {
 					worktreeState: result.worktreeOutcome
@@ -595,6 +597,8 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					merged.outputFile,
 					unitToolOptions?.tools,
 					globalParams.resolvedPreset?.promptGuideline,
+					merged.outputSchema,
+					unitToolOptions?.tools !== undefined && unitToolOptions.tools.length === 0,
 				);
 
 				// Create SubTaskResult for this step
@@ -721,6 +725,14 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 									readOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
 									projectRoot: stepCwds[i],
 									conductorCwd: ctx.cwd,
+								}
+							: undefined,
+						merged.outputSchema
+							? {
+									schema: merged.outputSchema,
+									...(unit.outputFile ?? merged.outputFile
+										? { outputFile: unit.outputFile ?? merged.outputFile }
+										: {}),
 								}
 							: undefined,
 					);
@@ -1167,6 +1179,8 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					effectiveOutputFile,
 					unitToolOptions?.tools,
 					globalParams.resolvedPreset?.promptGuideline,
+					merged.outputSchema,
+					unitToolOptions?.tools !== undefined && unitToolOptions.tools.length === 0,
 				);
 
 				const result = await runSubagent(
@@ -1197,6 +1211,12 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 								projectRoot: unitCwd,
 								sharedLinks: worktreeHandle?.sharedLinks,
 								conductorCwd: ctx.cwd,
+							}
+						: undefined,
+					merged.outputSchema
+						? {
+								schema: merged.outputSchema,
+								...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
 							}
 						: undefined,
 				);
@@ -1684,6 +1704,8 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 						merged.outputFile,
 						unitToolOptions?.tools,
 						globalParams.resolvedPreset?.promptGuideline,
+						merged.outputSchema,
+						unitToolOptions?.tools !== undefined && unitToolOptions.tools.length === 0,
 					);
 
 					// Acquire concurrency slot — issue #114: per-unit priority wins the
@@ -1811,6 +1833,14 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 										readOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
 										projectRoot: nodeCwd,
 										conductorCwd: ctx.cwd,
+									}
+								: undefined,
+							merged.outputSchema
+								? {
+										schema: merged.outputSchema,
+										...(unit?.outputFile ?? merged.outputFile
+											? { outputFile: unit?.outputFile ?? merged.outputFile }
+											: {}),
 									}
 								: undefined,
 						);

@@ -73,7 +73,7 @@ delegate_task({
 
 ### Multi-Step Modes
 
-Beyond single tasks, `delegate_task` supports three multi-step shapes. Per-step overrides are accepted for `model`, `thinkingLevel`, `tools`, `excludeTools`, `noBuiltinTools`, `systemPrompt`, `inheritSystemPrompt`, `outputFile`, `timeout`, and `cwd`.
+Beyond single tasks, `delegate_task` supports three multi-step shapes. Per-step overrides are accepted for `model`, `thinkingLevel`, `tools`, `excludeTools`, `noBuiltinTools`, `systemPrompt`, `inheritSystemPrompt`, `outputFile`, `outputSchema`, `timeout`, and `cwd`.
 
 - **`chain` (sequential):** Steps execute in order, and `{previous}` injects the prior step's output into the next prompt. Chains always run in the foreground.
 - **`tasks` (parallel):** Independent tasks execute concurrently, up to 8 at a time. Under an effective `approvalMode` of `auto`, `tasks` fans out into one background subagent per item (returning one ID per task and waking the conductor once per agent). Pass `background: false` to run the batch in the foreground.
@@ -138,11 +138,15 @@ tools:
   - bash
 # Optional: capture findings to a file (requires the write tool)
 outputFile: findings.md
+# Optional: validate typed structured output inline (single-line JSON) ...
+# outputSchema: {"type":"object","properties":{"verdict":{"type":"string"}},"required":["verdict"]}
+# ... or load a sibling JSON Schema file contained in this preset directory
+# outputSchemaFile: reviewer.schema.json
 thinkingLevel: high
 ---
 ```
 
-A preset `outputFile` requires the `write` tool, so excluding `write` causes a hard pre-dispatch error. Timeouts are intentionally excluded from presets because deadlines belong to the call or template rather than the persona.
+A preset `outputFile` requires the `write` tool, so excluding `write` causes a hard pre-dispatch error. Timeouts are intentionally excluded from presets because deadlines belong to the call or template rather than the persona. A preset may declare either inline `outputSchema` or a contained sibling `outputSchemaFile` (not both); an invalid custom schema warns and skips the preset at load time.
 
 ### Custom and Built-in Templates
 
@@ -262,6 +266,14 @@ Two-tier merge is strictly monotonic — the repo tier may only tighten the host
 
 Use `/brl-subagent policy` (or the config menu's **View Effective Policy** row) to inspect the loaded host/repo paths, the effective merged ceilings, and the owning tier for each active rule. When no policy files exist, behavior is unchanged.
 
+### Typed Output Contracts
+
+Pass `outputSchema` on a single, `tasks`, `chain`, or `graph` dispatch (or on a preset) to require validated structured output. The schema must be a JSON Schema object with top-level `type: "object"`; boolean/non-object schemas and remote `$ref` URLs are rejected pre-spawn. Precedence is per-unit `outputSchema` > call-level `outputSchema` > preset `outputSchema`/`outputSchemaFile`, and the resolved schema is snapshotted for retries.
+
+While a contract is active, the subagent receives a deterministic schema instruction section and may call the internal `submit_output` tool. The last valid call wins; validation failures are returned live with exact JSON-path errors so the subagent can correct itself. If `submit_output` is never validly called (for example with `tools: []`), the run falls back to `outputFile` when set and readable, or to the final assistant text, accepting only a single raw JSON value or one fenced ```json block. Clean-exit validation failure settles the run as `failed` with `errorCategory: "schema_violation"` (never transport-retried), JSON-path diagnostics, standard worktree teardown, and no `structuredOutput`.
+
+Accepted `structuredOutput` is capped at 256 KB serialized JSON and appears in full on `SubagentResult`, `SubTaskResult`, `get_subagent_result` details, and completion wake details; inline wake/result text renders a bounded 8 KB summary. `outputSchema` and `outputFile` may be combined independently: a successful `submit_output` supplies `structuredOutput` without overwriting `outputFile`. Dispatches without `outputSchema` remain byte-identical.
+
 ### Capability Pre-Flight and Empty Tool Lists
 
 Capability pre-flight checks run prior to spawning to verify whether the resolved toolset can plausibly complete the task (for example, blocking an execution or test task that lacks `bash`, or a search task that lacks `find`, `ls`, `grep`, and `bash`). Passing `force: true` downgrades capability blocks to warnings, although requesting `outputFile` without a write tool remains a hard error.
@@ -312,6 +324,7 @@ All settings configured through slash commands persist across sessions.
 |---|---|
 | `BRL_LOG_LEVEL` | Minimum log level written to the log file: `debug`, `info` (default), `warn`, or `error`. Read once at module load; unrecognised values fall back to `info`. |
 | `BRL_SANDBOX_DOCKER_IMAGE` | Explicit Docker image for `sandbox: "docker"`, overriding `package.json`'s `brl-subagent.sandboxDockerImage`. No default image or implicit pull is used. |
+| `BRL_OUTPUT_CONTRACT` | Internal per-run manifest path set by the extension for foreground `outputSchema` runs; stripped before child `bash` execution. Do not set manually. |
 
 ### `delegate_task` Parameters
 
@@ -329,6 +342,7 @@ All settings configured through slash commands persist across sessions.
 | `inheritSystemPrompt` | boolean | `true` | Inherit the main session's system prompt; set `false` to reduce token usage. |
 | `thinkingLevel` | string | Config max | `off` / `minimal` / `low` / `medium` / `high` / `xhigh` (matched exactly; capped at configured max; pi's `max` is not accepted). |
 | `outputFile` | string | None | Path where the subagent writes full findings while returning a summary. |
+| `outputSchema` | object | None | JSON Schema object (top-level `type: "object"`) validating `structuredOutput`; per-unit value overrides call/preset. |
 | `timeout` | number | 30m (bg) | Maximum duration in milliseconds (no default cap for foreground runs). |
 | `cwd` | string | Conductor cwd | Working directory for the delegated subagent. |
 | `background` | boolean | Conditional | Run asynchronously; defaults to `true` for single/`tasks` under `approvalMode: "auto"`. |

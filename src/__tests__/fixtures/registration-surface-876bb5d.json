@@ -17,6 +17,7 @@
 				"You can customize per-call via inheritSystemPrompt and systemPrompt: set inheritSystemPrompt: false to save context, provide a systemPrompt for custom instructions, or use both to add instructions on top of inheritance.",
 				"Set thinkingLevel per call to match task complexity. The level is capped at the user's configured maximum. Map tasks to levels using this heuristic: off = file listing, grep, simple read. minimal = file diff, syntax check, find-and-replace. low = refactoring, test generation, documentation. medium = default — code review, debugging, moderate analysis. high = security audit, architecture review, complex debugging. xhigh = multi-step causal reasoning, research, novel problem solving. Default to 'off' or 'minimal' for trivial tasks — do not waste the user's budget.",
 				"Use outputFile to have the subagent write full findings to disk and return only a structured summary — saves context tokens for large investigations.",
+				"Pass outputSchema (a JSON Schema object with top-level type \"object\") when you need validated structuredOutput on the result/wake. Per-unit outputSchema overrides the call-level value, which overrides a preset schema; invalid or missing output settles as failed with errorCategory schema_violation.",
 				"Set timeout (in ms) to limit how long a subagent can run. Useful for tasks that might hang or get stuck. Background runs default to a 30-minute deadline when no timeout is given; a foreground run has no default. An explicit positive timeout is honored as given — except a raw value ≥ 2³¹−1 ms or a nonpositive value (both normalize to no timeout; for a background run the 30-minute default then applies, a foreground run has none) and the opt-in high-thinking foreground switch that may drop it. 30 minutes is a background default, not a ceiling.",
 				"Set cwd to override the subagent's working directory. Defaults to the current project directory.",
 				"Set label to give the subagent a human-readable name (e.g., 'security-audit' or 'docs-review'). Labels appear in the status bar and tool call display.",
@@ -72,6 +73,13 @@
 					"outputFile": {
 						"type": "string",
 						"description": "Project-relative path where the subagent should write its full findings. When provided, the subagent is instructed to write complete output to this file and return only a structured summary."
+					},
+					"outputSchema": {
+						"type": "object",
+						"patternProperties": {
+							"^.*$": {}
+						},
+						"description": "JSON Schema object (top-level type \"object\") the subagent's structured output must satisfy. Validated pre-spawn and live; invalid output settles the unit as failed with errorCategory 'schema_violation'."
 					},
 					"label": {
 						"type": "string",
@@ -259,6 +267,13 @@
 								"outputFile": {
 									"type": "string"
 								},
+								"outputSchema": {
+									"type": "object",
+									"patternProperties": {
+										"^.*$": {}
+									},
+									"description": "JSON Schema object (top-level type \"object\") the subagent's structured output must satisfy. Validated pre-spawn and live; invalid output settles the unit as failed with errorCategory 'schema_violation'."
+								},
 								"tools": {
 									"type": "array",
 									"items": {
@@ -363,6 +378,13 @@
 								"outputFile": {
 									"type": "string"
 								},
+								"outputSchema": {
+									"type": "object",
+									"patternProperties": {
+										"^.*$": {}
+									},
+									"description": "JSON Schema object (top-level type \"object\") the subagent's structured output must satisfy. Validated pre-spawn and live; invalid output settles the unit as failed with errorCategory 'schema_violation'."
+								},
 								"tools": {
 									"type": "array",
 									"items": {
@@ -461,6 +483,13 @@
 								},
 								"outputFile": {
 									"type": "string"
+								},
+								"outputSchema": {
+									"type": "object",
+									"patternProperties": {
+										"^.*$": {}
+									},
+									"description": "JSON Schema object (top-level type \"object\") the subagent's structured output must satisfy. Validated pre-spawn and live; invalid output settles the unit as failed with errorCategory 'schema_violation'."
 								},
 								"tools": {
 									"type": "array",

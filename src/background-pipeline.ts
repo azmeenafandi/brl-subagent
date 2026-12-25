@@ -55,6 +55,7 @@ import {
 	formatValidationWarnings,
 	gateSessionCost,
 	invalidDryRunRejection,
+	invalidOutputSchemaRejection,
 	invalidSandboxRejection,
 	invalidThinkingLevelRejection,
 	invalidWorktreePolicyRejection,
@@ -166,6 +167,8 @@ interface BackgroundAgentSpawnRequest {
 	worktreePolicy?: WorktreePolicy;
 	worktreeRepoRoot?: string;
 	outputFile?: string;
+	/** Issue #705 M1: typed output schema for this background run. */
+	outputSchema?: Record<string, unknown>;
 	buildSystemPrompt?: (outputFile: string | undefined) => string;
 	reuseWorktree?: WorktreeRecord;
 	originalParams?: SubagentRun["originalParams"];
@@ -295,6 +298,8 @@ export function createBackgroundPipeline(
 
 		// Resolve global params once — same call shape as runParallelMode.
 		const globalParams = resolveSubagentParams(params, state, ctx, log);
+		const outputSchemaError = invalidOutputSchemaRejection(globalParams.outputSchema);
+		if (outputSchemaError) return outputSchemaError;
 
 		// Resolve the global model once (per-call model beats preset/config).
 		// ADR 0027 (S3): the retired `resolveSubagentModel` wrapper called the
@@ -428,6 +433,11 @@ export function createBackgroundPipeline(
 				taskPrefix,
 			);
 			if (declaredThinkingError) return declaredThinkingError;
+			const taskOutputSchemaError = invalidOutputSchemaRejection(
+				merged.outputSchema,
+				taskPrefix,
+			);
+			if (taskOutputSchemaError) return taskOutputSchemaError;
 
 			// Per-task model override wins; the global model is the fallback.
 			const stepModel = resolveStepModel(ctx, merged.model, globalModel);
@@ -600,6 +610,8 @@ export function createBackgroundPipeline(
 					unitOutputFile,
 					taskToolOptions?.tools,
 					globalParams.resolvedPreset?.promptGuideline,
+					merged.outputSchema,
+					taskToolOptions?.tools !== undefined && taskToolOptions.tools.length === 0,
 				);
 			const subagentPrompt = buildUnitPrompt(outputFile);
 			const unitPriority = merged.priority ?? (params.priority as string | undefined);
@@ -626,6 +638,10 @@ export function createBackgroundPipeline(
 								buildSystemPrompt: buildUnitPrompt,
 							}
 						: {}),
+					...(merged.outputSchema ? { outputSchema: merged.outputSchema } : {}),
+					...(merged.outputSchema && taskGitMode !== "worktree" && outputFile
+						? { outputFile }
+						: {}),
 					sandbox: taskSandbox,
 					sandboxNetwork: taskSandboxNetwork,
 					sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
@@ -644,6 +660,7 @@ export function createBackgroundPipeline(
 						thinkingLevel: merged.thinkingLevel,
 						priority: unitPriority,
 						outputFile: merged.outputFile,
+						...(merged.outputSchema !== undefined ? { outputSchema: merged.outputSchema } : {}),
 						timeout: merged.timeout,
 						cwd: merged.effectiveCwd,
 						tools: merged.toolOptions?.tools,
@@ -754,6 +771,7 @@ export function createBackgroundPipeline(
 			worktreePolicy: spawn.worktreePolicy,
 			worktreeRepoRoot: spawn.worktreeRepoRoot,
 			outputFile: spawn.outputFile,
+			...(spawn.outputSchema ? { outputSchema: spawn.outputSchema } : {}),
 			buildSystemPrompt: spawn.buildSystemPrompt,
 			reuseWorktree: spawn.reuseWorktree,
 			// Issue #98/#108: snapshotOriginalParams is the single source of truth
@@ -1126,6 +1144,8 @@ export function createBackgroundPipeline(
 		// Resolve the preset and its model BEFORE the background branch so the
 		// preset's model (and system prompt) are honored in background mode.
 		const bgResolved = resolveSubagentParams({ ...params, task: singleTask }, state, ctx, log);
+		const bgOutputSchemaError = invalidOutputSchemaRejection(bgResolved.outputSchema);
+		if (bgOutputSchemaError) return bgOutputSchemaError;
 		const {
 			resolvedPreset: bgResolvedPreset,
 			autoRoutedPreset: bgAutoRoutedPreset,
@@ -1284,6 +1304,8 @@ export function createBackgroundPipeline(
 					outputFile,
 					bgResolved.toolOptions?.tools,
 					bgResolvedPreset?.promptGuideline,
+					bgResolved.outputSchema,
+					bgResolved.toolOptions?.tools !== undefined && bgResolved.toolOptions.tools.length === 0,
 				);
 			const bgPrompt = buildBgPrompt(bgResolvedOutputFile);
 
@@ -1315,14 +1337,27 @@ export function createBackgroundPipeline(
 							reuseWorktree,
 						}
 					: {}),
+				...(bgResolved.outputSchema ? { outputSchema: bgResolved.outputSchema } : {}),
+				...(bgResolved.outputSchema && effectiveBgGitMode !== "worktree" && bgResolvedOutputFile
+					? { outputFile: bgResolvedOutputFile }
+					: {}),
 				sandbox: bgResolved.resolvedSandbox,
 				sandboxNetwork: bgResolved.resolvedSandboxNetwork,
 				sandboxReadOnlyPaths: bgResolved.resolvedSandboxReadOnlyPaths,
 				...(bgResolved.resolvedDryRun ? { dryRun: true } : {}),
 				...(policySnapshot ? { policy: policySnapshot } : {}),
 				originalParams: attemptContext
-					? { ...snapshotOriginalParams(params), task: singleTask }
-					: snapshotOriginalParams(params),
+					? {
+							...snapshotOriginalParams({
+								...params,
+								...(bgResolved.outputSchema ? { outputSchema: bgResolved.outputSchema } : {}),
+							}),
+							task: singleTask,
+						}
+					: snapshotOriginalParams({
+							...params,
+							...(bgResolved.outputSchema ? { outputSchema: bgResolved.outputSchema } : {}),
+						}),
 				sanitizeCwd: bgResolved.effectiveCwd,
 				dispatchId: bgIdentity.dispatchId,
 				resumeOf: bgIdentity.resumeOf,

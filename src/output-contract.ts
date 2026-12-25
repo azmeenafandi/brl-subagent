@@ -361,13 +361,13 @@ export function extractStructuredOutput(text: string): ExtractStructuredOutputRe
 	}
 }
 
-function readFallbackFile(outputFile: string): { kind: "ok"; text: string } | { kind: "missing" } | { kind: "error"; error: string } {
+function readFallbackFile(outputFile: string): { kind: "ok"; text: string } | { kind: "missing" } | { kind: "read-error"; error: string } {
 	try {
 		return { kind: "ok", text: readFileSync(outputFile, "utf8") };
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException | undefined)?.code;
 		if (code === "ENOENT" || code === "ENOTDIR") return { kind: "missing" };
-		return { kind: "error", error: error instanceof Error ? error.message : String(error) };
+		return { kind: "read-error", error: error instanceof Error ? error.message : String(error) };
 	}
 }
 
@@ -385,7 +385,7 @@ export function captureFallbackStructuredOutput(input: {
 	let source: "outputFile" | "text" = "text";
 	if (input.outputFile) {
 		const read = readFallbackFile(input.outputFile);
-		if (read.kind === "error") {
+		if (read.kind === "read-error") {
 			return {
 				ok: false,
 				error: `Could not read outputFile "${input.outputFile}": ${read.error}`,

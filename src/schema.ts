@@ -83,10 +83,22 @@ const STEP_WORKTREE_POLICY_FIELD = {
 	),
 };
 
+/** Issue #705 M1: validated structured-output JSON Schema object for one subtask. */
+const OUTPUT_SCHEMA_FIELD = {
+	outputSchema: Type.Optional(
+		Type.Record(Type.String(), Type.Any(), {
+			description:
+				"JSON Schema object (top-level type \"object\") the subagent's structured output must satisfy. " +
+				"Validated pre-spawn and live; invalid output settles the unit as failed with errorCategory 'schema_violation'.",
+		}),
+	),
+};
+
 const STEP_TAIL_FIELDS = {
 	cwd: Type.Optional(Type.String({})),
 	timeout: Type.Optional(Type.Number({})),
 	outputFile: Type.Optional(Type.String({})),
+	...OUTPUT_SCHEMA_FIELD,
 	tools: Type.Optional(Type.Array(Type.String({}))),
 	excludeTools: Type.Optional(Type.Array(Type.String({}))),
 	noBuiltinTools: Type.Optional(Type.Boolean({})),
@@ -132,6 +144,7 @@ export const delegateTaskParamsSchema = Type.Object({
 						"and return only a structured summary.",
 				}),
 			),
+			...OUTPUT_SCHEMA_FIELD,
 			label: Type.Optional(
 				Type.String({
 					description:

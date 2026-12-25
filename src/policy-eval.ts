@@ -227,7 +227,13 @@ function evaluateToolPolicy(
 						`denies tool '${tool}' (explicitly requested)`,
 					);
 				}
-				if (policy.allowedTools && !policy.allowedTools.value.includes(tool)) {
+				// Issue #705 M1: submit_output is an internal contract sink (zero fs/shell
+				// capability), never blocked by a policy tool allowlist.
+				if (
+					tool !== "submit_output" &&
+					policy.allowedTools &&
+					!policy.allowedTools.value.includes(tool)
+				) {
 					return policyViolation(
 						policy.allowedTools.tier,
 						"allowedTools",

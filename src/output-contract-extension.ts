@@ -1,6 +1,7 @@
 // Purpose: Hidden internal Pi extension registering the `submit_output` contract tool (foreground manifest entry + background in-memory factory).
 
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
+import { pkgPath } from "./paths";
 import {
 	OUTPUT_CONTRACT_ENV_KEY,
 	formatOutputValidationIssues,
@@ -14,6 +15,11 @@ import { SANDBOX_POLICY_ENV_KEY } from "./sandbox-policy";
 
 /** Inline extension identifier for the output-contract extension. */
 export const OUTPUT_CONTRACT_EXTENSION_ID = "brl-subagent-output-contract";
+
+/** Resolve the absolute path to this shipped non-discoverable extension entry point. */
+export function outputContractExtensionEntryPath(): string {
+	return pkgPath("src", "output-contract-extension.ts");
+}
 
 /** The internal tool name a subagent calls to submit structured output. */
 export const OUTPUT_CONTRACT_TOOL_NAME = "submit_output";
