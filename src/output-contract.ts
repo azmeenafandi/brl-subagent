@@ -86,6 +86,78 @@ function isLocalRef(value: unknown): boolean {
 	return typeof value === "string" && value.startsWith("#");
 }
 
+interface LocalRefUse {
+	path: string;
+	ref: string;
+}
+
+function collectLocalRefs(
+	schema: unknown,
+	path: string,
+	seen: WeakSet<object>,
+	refs: LocalRefUse[],
+	anchors: Set<string>,
+): void {
+	if (!schema || typeof schema !== "object") return;
+	if (seen.has(schema as object)) return;
+	seen.add(schema as object);
+	if (Array.isArray(schema)) {
+		for (let index = 0; index < schema.length; index += 1) {
+			collectLocalRefs(schema[index], `${path}/${index}`, seen, refs, anchors);
+		}
+		return;
+	}
+	for (const [key, value] of Object.entries(schema as Record<string, unknown>)) {
+		if (key === "$ref" && typeof value === "string" && isLocalRef(value)) {
+			refs.push({ path: `${path}/$ref`, ref: value });
+		}
+		if (key === "$anchor" && typeof value === "string") {
+			anchors.add(value);
+		}
+		collectLocalRefs(value, `${path}/${key}`, seen, refs, anchors);
+	}
+}
+
+function decodePointerSegment(segment: string): string | undefined {
+	try {
+		return decodeURIComponent(segment).replace(/~1/g, "/").replace(/~0/g, "~");
+	} catch {
+		return undefined;
+	}
+}
+
+function resolveLocalRef(root: Record<string, unknown>, ref: string, anchors: ReadonlySet<string>): boolean {
+	if (ref === "#") return true;
+	if (!ref.startsWith("#/")) return anchors.has(ref.slice(1));
+	let current: unknown = root;
+	for (const rawSegment of ref.slice(2).split("/")) {
+		const segment = decodePointerSegment(rawSegment);
+		if (segment === undefined) return false;
+		if (Array.isArray(current)) {
+			if (!/^(0|[1-9]\d*)$/.test(segment)) return false;
+			const index = Number(segment);
+			if (index >= current.length) return false;
+			current = current[index];
+		} else if (isRecord(current)) {
+			if (!Object.prototype.hasOwnProperty.call(current, segment)) return false;
+			current = current[segment];
+		} else {
+			return false;
+		}
+	}
+	return true;
+}
+
+function findDanglingLocalRef(root: Record<string, unknown>): LocalRefUse | undefined {
+	const refs: LocalRefUse[] = [];
+	const anchors = new Set<string>();
+	collectLocalRefs(root, "$", new WeakSet<object>(), refs, anchors);
+	for (const use of refs) {
+		if (!resolveLocalRef(root, use.ref, anchors)) return use;
+	}
+	return undefined;
+}
+
 /**
  * Scan a JSON Schema tree for remote `$ref` values. Local fragment references
  * (`#/...`) are allowed; any other URL or path would escape the contract, so it
@@ -146,6 +218,14 @@ export function validateOutputSchema(raw: unknown): ValidateOutputSchemaResult {
 			ok: false,
 			error: `outputSchema contains a remote $ref URL at ${remoteRef}; only local #/... references are supported`,
 			issues: [{ path: `${remoteRef.split(" ")[0]}`, message: "remote $ref URLs are not supported" }],
+		};
+	}
+	const danglingRef = findDanglingLocalRef(raw);
+	if (danglingRef) {
+		return {
+			ok: false,
+			error: `outputSchema contains a dangling local $ref ${JSON.stringify(danglingRef.ref)} at ${danglingRef.path}; local references must resolve within the schema`,
+			issues: [{ path: danglingRef.path, message: `unresolved local $ref ${JSON.stringify(danglingRef.ref)}` }],
 		};
 	}
 	let serialized: string;

@@ -65,6 +65,43 @@ describe("validateOutputSchema (pre-spawn fail closed)", () => {
 		});
 		expect(local.ok).toBe(true);
 	});
+
+	it("rejects dangling local $refs pre-spawn while accepting valid local pointers and anchors", () => {
+		const dangling = validateOutputSchema({
+			type: "object",
+			$defs: { n: { type: "number" } },
+			properties: { a: { $ref: "#/$defs/missing" } },
+		});
+		expect(dangling.ok).toBe(false);
+		if (!dangling.ok) {
+			expect(dangling.error).toMatch(/dangling local \$ref/);
+			expect(dangling.error).toContain("#/$defs/missing");
+		}
+
+		const nestedDangling = validateOutputSchema({
+			type: "object",
+			$defs: { obj: { type: "object", properties: { x: { type: "string" } } } },
+			properties: { a: { $ref: "#/$defs/obj/properties/missing" } },
+		});
+		expect(nestedDangling.ok).toBe(false);
+
+		const valid = validateOutputSchema({
+			type: "object",
+			$defs: {
+				n: { type: "number" },
+				"a/b~c": { type: "string" },
+				tree: { type: "object", properties: { child: { $ref: "#" } } },
+				anchored: { $anchor: "named", type: "boolean" },
+			},
+			properties: {
+				n: { $ref: "#/$defs/n" },
+				pointer: { $ref: "#/$defs/a~1b~0c" },
+				root: { $ref: "#" },
+				anchor: { $ref: "#named" },
+			},
+		});
+		expect(valid.ok).toBe(true);
+	});
 });
 
 describe("validateOutputValue (live validation + 256 KB cap)", () => {

@@ -163,7 +163,12 @@ afterAll(async () => {
 
 describe("delegate_task foreground + background outputSchema wiring (#705 M1)", () => {
 	it("rejects an invalid outputSchema pre-spawn (non-object/boolean schema or remote $ref)", async () => {
-		for (const outputSchema of [true, { type: "string" }, { type: "object", properties: { x: { $ref: "https://example.com/x" } } }]) {
+		for (const outputSchema of [
+			true,
+			{ type: "string" },
+			{ type: "object", properties: { x: { $ref: "https://example.com/x" } } },
+			{ type: "object", properties: { x: { $ref: "#/$defs/missing" } } },
+		]) {
 			const res = await tool.execute("c", { task: "review", outputSchema }, undefined, undefined, makeCtx());
 			expect(res.isError).toBe(true);
 			expect(res.content[0].text).toMatch(/Invalid outputSchema/i);
