@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 456c424 (2026-12-25)
-In flight: #705 Milestone 1 (typed output contracts) — implementation dispatch in progress
-Next action: #705 (open) — implement Milestone 1 typed output contracts
+Verified: a1d1988 (2026-12-25)
+In flight: nothing — PR #710 merged (a1d1988, #705 M1); #705 open for M2; release checkpoint open for merged src change
+Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
