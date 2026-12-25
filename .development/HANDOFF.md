@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 8ee5ba1 (2026-12-25)
-In flight: PR #709 open — #708 showLinesModal Kitty + async fix reviewed/approved, awaiting owner decision
-Next action: #708 (open) — PR #709 approved; owner merge decision
+Verified: 456c424 (2026-12-25)
+In flight: nothing — PR #709 merged (456c424, #708); #708 closed; release checkpoint open for merged src change
+Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
