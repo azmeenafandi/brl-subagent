@@ -49,6 +49,7 @@ import {
 	evaluatePolicyForDispatch,
 	gateSessionCost,
 	invalidDryRunRejection,
+	invalidOutputSchemaRejection,
 	invalidSandboxRejection,
 	loadDispatchPolicy,
 	policyCwdForDispatch,
@@ -72,6 +73,8 @@ export interface ModePrologueInput {
 	shape?: "chain" | "parallel" | "graph";
 	/** Units this dispatch would spawn — the cost estimate's multiplier (IN2). */
 	units: number;
+	/** True when any unit declares its own outputSchema (per-unit contract sink). */
+	hasPerUnitOutputSchema?: boolean;
 	/**
 	 * Mode-specific validation that MUST run before the cost gate. Graph uses
 	 * it for `validateGraph`; chain/parallel pass nothing. Returns the
@@ -151,6 +154,8 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 
 	// 3. Resolve the global params exactly once (IN4).
 	const globalParams = resolveSubagentParams(params, state, ctx, log);
+	const outputSchemaError = invalidOutputSchemaRejection(globalParams.outputSchema);
+	if (outputSchemaError) return { ok: false, error: outputSchemaError };
 
 	// 4. Mode-level target validation — cwd only. Every unit's own outputFile
 	//    is validated by the per-unit pre-pass (IN5); the message bytes are
@@ -181,6 +186,9 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 		gitModeExplicit: globalParams.gitModeExplicit,
 		timeout: globalParams.timeout,
 		toolOptions: modeToolOptions,
+		outputSchema: globalParams.outputSchema,
+		outputContractActive:
+			globalParams.outputSchema !== undefined || input.hasPerUnitOutputSchema === true,
 		skipWriteQualifiers: true,
 	});
 	if (!modePolicy.ok) return { ok: false, error: modePolicy.error };

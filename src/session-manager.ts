@@ -71,6 +71,12 @@ import { prepareRunScratch, markSettled } from './scratch-spawn';
 import { readRequiredGuard, resolveGuardPath, verifyGuardLoaded } from './background-guard';
 import { clearArmedRetry, isRetryCancelRequested } from './retry-armed';
 import { createBackgroundEnvExtensionFactory, createSandboxExtensionFactory, verifySandboxExtensionLoaded } from './sandbox-extension';
+import {
+	OUTPUT_CONTRACT_TOOL_NAME,
+	createOutputContractExtensionFactory,
+	verifyOutputContractExtensionLoaded,
+} from './output-contract-extension';
+import { resolveContractOutput, validateOutputSchema, type OutputSchema } from './output-contract';
 import { createOsSandboxBackend, probeOsSandbox } from './sandbox-os';
 import { createDockerSandboxBackend, probeDockerSandbox } from './sandbox-docker';
 import { parseDiff } from './diff';
@@ -1795,6 +1801,8 @@ export async function spawnBackgroundSession(
     worktreeRepoRoot?: string;
     /** Validated host outputFile path — re-anchored inside the worktree when gitMode is "worktree". */
     outputFile?: string;
+    /** Issue #705 M1: validated typed output schema (in-memory submit_output capture + fallback). */
+    outputSchema?: OutputSchema;
     /** Rebuilds the system prompt with a re-anchored outputFile for gitMode "worktree". */
     buildSystemPrompt?: (outputFile: string | undefined) => string;
     /** Retained attempt-1 WorktreeRecord handed off to attempt 2 on transport auto-retry. */
@@ -1872,6 +1880,22 @@ export async function spawnBackgroundSession(
   const guardName = readRequiredGuard(ctx.cwd);
   const guardPath = guardName === null ? null : resolveGuardPath(ctx.cwd, guardName);
   const effectiveCwd = params.cwd ?? ctx.cwd;
+  let outputSchema: OutputSchema | undefined;
+  if (params.outputSchema !== undefined) {
+    const validatedOutputSchema = validateOutputSchema(params.outputSchema);
+    if (!validatedOutputSchema.ok) {
+      throw new Error(`Invalid outputSchema: ${validatedOutputSchema.error}`);
+    }
+    outputSchema = validatedOutputSchema.schema;
+  }
+  let capturedOutput: { value: unknown } | undefined;
+  const outputContractFactory = outputSchema
+    ? createOutputContractExtensionFactory(outputSchema, {
+        onAccepted: (value) => {
+          capturedOutput = { value };
+        },
+      })
+    : undefined;
   const sandboxTier = params.sandbox === 'os' || params.sandbox === 'docker' ? params.sandbox : undefined;
   const useSandbox = sandboxTier !== undefined;
   let dockerImage: string | undefined;
@@ -1910,6 +1934,7 @@ export async function spawnBackgroundSession(
   let sandboxBackend: SandboxBackend | undefined;
   let runScratchDir = '';
   let sessionCwd = effectiveCwd;
+  let effectiveOutputFile = params.outputFile;
 
   const disposeSandboxBackend = (): void => {
     if (!sandboxBackend) return;
@@ -1979,6 +2004,7 @@ export async function spawnBackgroundSession(
 
     if (worktreeHandle) {
       const reanchoredOutput = reanchorOutputFile(effectiveCwd, params.outputFile, sessionCwd);
+      effectiveOutputFile = reanchoredOutput;
       if (reanchoredOutput !== params.outputFile) {
         params = {
           ...params,
@@ -2079,6 +2105,7 @@ export async function spawnBackgroundSession(
       ...(useSandbox ? { disabledBuiltinExtensions: ['mcp'] } : {}),
       ...(guardPath === null ? {} : { additionalExtensionPaths: [guardPath] }),
       extensionFactories: [
+        ...(outputContractFactory ? [outputContractFactory] : []),
         useSandbox
           ? createSandboxExtensionFactory(
               () => {
@@ -2112,6 +2139,9 @@ export async function spawnBackgroundSession(
     }
     if (useSandbox) {
       verifySandboxExtensionLoaded(loader, params.toolOptions?.noBuiltinTools !== true);
+    }
+    if (outputContractFactory) {
+      verifyOutputContractExtensionLoaded(loader);
     }
     // Issue #511 (U2): the scratch seam for the BACKGROUND surface, reached only
     // once the guard is verified (F3 of the PR #627 review: a refused spawn must not
@@ -2167,11 +2197,16 @@ export async function spawnBackgroundSession(
     const bgExcludeTools = params.toolOptions?.excludeTools;
     const bgEmptyTools = bgTools !== undefined && bgTools.length === 0;
     const bgNoBuiltinTools = params.toolOptions?.noBuiltinTools === true;
+    const bgDefaultTools = bgTools ?? ['read', 'bash', 'grep', 'find', 'ls', 'write', 'edit'];
+    const bgContractTools =
+      outputSchema && !bgDefaultTools.includes(OUTPUT_CONTRACT_TOOL_NAME)
+        ? [...bgDefaultTools, OUTPUT_CONTRACT_TOOL_NAME]
+        : bgDefaultTools;
     const bgToolSessionOpts = bgEmptyTools
       ? { noTools: 'all' as const }
       : bgNoBuiltinTools
         ? { noTools: 'builtin' as const }
-        : { tools: bgTools ?? ['read', 'bash', 'grep', 'find', 'ls', 'write', 'edit'] };
+        : { tools: bgContractTools };
     ({ session } = await createAgentSession({
       cwd: sessionCwd,
       agentDir,
@@ -3626,7 +3661,25 @@ export async function spawnBackgroundSession(
         assistantEvidence,
       });
 
-      if (outcome.status === 'failed') {
+      let effectiveOutcome = outcome;
+      let schemaFailureReason: string | undefined;
+      let structuredOutput: Record<string, unknown> | undefined;
+      if (outcome.status === 'completed' && outputSchema) {
+        const resolved = resolveContractOutput({
+          schema: outputSchema,
+          ...(capturedOutput !== undefined ? { captured: capturedOutput } : {}),
+          ...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
+          finalText: () => extractFinalOutput(session),
+        });
+        if (resolved.ok) {
+          structuredOutput = resolved.value;
+        } else {
+          effectiveOutcome = { status: 'failed', errorCategory: 'schema_violation' };
+          schemaFailureReason = resolved.error;
+        }
+      }
+
+      if (effectiveOutcome.status === 'failed') {
         settleFallback = 'failed';
         // Mid-run provider death / truncation / incomplete turn.
         // Issue #449: `assistantEvidence === 'absent'` is exactly the case this
@@ -3638,15 +3691,17 @@ export async function spawnBackgroundSession(
         // `session.state.errorMessage`, which this branch used to prefer; the
         // stale text may be appended, never substituted.
         const failureReason =
-          assistantEvidence === 'absent'
+          schemaFailureReason ??
+          (assistantEvidence === 'absent'
             ? providerErrorMessage
               ? `${NO_ASSISTANT_OUTPUT_REASON}\n${providerErrorMessage}`
               : NO_ASSISTANT_OUTPUT_REASON
-            : (providerErrorMessage ?? defaultTerminalMessage(terminalStopReason));
+            : (providerErrorMessage ?? defaultTerminalMessage(terminalStopReason)));
         const sanitizedError = sanitizeErrorMessage(failureReason, effectiveCwd);
+        const failureCategory = effectiveOutcome.errorCategory;
         const retainForTransportRetry = !params.dryRun && isTransportRetryable({
           status: 'failed',
-          errorCategory: outcome.errorCategory,
+          errorCategory: failureCategory,
           errorMessage: sanitizedError,
           attempt: run.attempt,
           originalParams: run.originalParams,
@@ -3667,7 +3722,7 @@ export async function spawnBackgroundSession(
           usage: agent.result?.usage ?? EMPTY_USAGE,
           stopReason: terminalStopReason,
           errorMessage: sanitizedError,
-          errorCategory: outcome.errorCategory,
+          errorCategory: failureCategory,
           ...(gitInfo.gitBranch
             ? {
                 gitBranch: gitInfo.gitBranch,
@@ -3688,7 +3743,7 @@ export async function spawnBackgroundSession(
         persistAgent(agent);
         finalizeRunEntry('failed', sanitizedError, {
           stopReason: terminalStopReason,
-          errorCategory: outcome.errorCategory,
+          errorCategory: failureCategory,
         });
         transcript.completeTranscript(id, 'failed');
         eventBus.emit(eventBus.createEvent('subagent:failed', id, { error: sanitizedError }));
@@ -3725,6 +3780,17 @@ export async function spawnBackgroundSession(
       // Issue #122: merge the session's summed usage onto the result record
       // before the persist + finalize — the entry's cost/tokens are real.
       recordSessionUsage();
+      if (structuredOutput !== undefined) {
+        agent.result = {
+          ...(agent.result ?? {
+            exitCode: 0,
+            messages: [],
+            stderr: '',
+            usage: { ...EMPTY_USAGE },
+          }),
+          structuredOutput,
+        } as SubagentResult;
+      }
       agents.set(id, agent);
       persistAgent(agent);
       // Issue #98: mirror the agent-record flip in the session run entry.

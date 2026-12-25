@@ -25,6 +25,7 @@ import {
 	TEMP_FILE_MODE,
 	MAX_TEMP_DIR_AGE_MS,
 	isProviderError,
+	isSubagentError,
 	classifyError,
 	SUBAGENT_ABORTED_MESSAGE,
 	SUBAGENT_SIGNAL_KILLED_MESSAGE,
@@ -50,6 +51,15 @@ import { createLogger, type Logger } from "./logging";
 import { buildEngineeringBarSection } from "./engineering-bar";
 import { readRequiredGuard, resolveGuardPath } from "./background-guard";
 import { sandboxExtensionEntryPath } from "./sandbox-extension";
+import { OUTPUT_CONTRACT_TOOL_NAME, outputContractExtensionEntryPath } from "./output-contract-extension";
+import {
+	OUTPUT_CONTRACT_ENV_KEY,
+	removeOutputContractArtifacts,
+	resolveContractOutput,
+	validateOutputSchema,
+	writeOutputContractManifest,
+	type OutputSchema,
+} from "./output-contract";
 import { probeSandboxTier } from "./prelude";
 import { SANDBOX_POLICY_ENV_KEY, removeSandboxManifest, resolveSandboxPolicy, writeSandboxManifest } from "./sandbox-policy";
 import { SCRATCH_ENV_KEY, prepareRunScratch } from "./scratch-spawn";
@@ -531,6 +541,7 @@ export function buildSubagentArgs(
 	model: { provider: string; id: string },
 	thinkingLevel: ThinkingLevel,
 	toolOptions?: SubagentToolOptions,
+	extraTools?: readonly string[],
 ): string[] {
 	const args: string[] = [
 		"--mode",
@@ -555,7 +566,11 @@ export function buildSubagentArgs(
 	} else if (toolOptions?.noBuiltinTools) {
 		args.push("--no-builtin-tools");
 	} else if (toolOptions?.tools && toolOptions.tools.length > 0) {
-		args.push("--tools", toolOptions.tools.join(","));
+		const tools = [...toolOptions.tools];
+		for (const extra of extraTools ?? []) {
+			if (!tools.includes(extra)) tools.push(extra);
+		}
+		args.push("--tools", tools.join(","));
 	}
 	if (toolOptions?.excludeTools && toolOptions.excludeTools.length > 0) {
 		args.push("--exclude-tools", toolOptions.excludeTools.join(","));
@@ -1372,6 +1387,12 @@ export interface RunSubagentSandboxOptions {
 	conductorCwd?: string;
 }
 
+/** Issue #705 M1: typed output contract options for one foreground run. */
+export interface RunSubagentOutputContractOptions {
+	schema: OutputSchema;
+	outputFile?: string;
+}
+
 export async function runSubagent(
 	cwd: string,
 	systemPrompt: string,
@@ -1400,6 +1421,7 @@ export async function runSubagent(
 	 */
 	runId?: string,
 	sandboxOptions?: RunSubagentSandboxOptions,
+	outputContract?: RunSubagentOutputContractOptions,
 ): Promise<SubagentResult> {
 	// Issue #511 (U2): resolve the scratch root, create this run's directory and
 	// admit `BRL_SCRATCH` into the child's environment — HERE, at the one
@@ -1425,6 +1447,9 @@ export async function runSubagent(
 	// #684 M2/M3: Foreground sandbox preparation ("os" Tier 1 or "docker" Tier 2; fail-closed pre-spawn).
 	let sandboxManifestPath: string | undefined;
 	let sandboxExtraArgs: string[] = [];
+	let contractManifestPath: string | undefined;
+	let contractResultPath: string | undefined;
+	let contractSchema: OutputSchema | undefined;
 	const sandboxOpts = sandboxOptions;
 	const sandboxTier = sandboxOpts?.sandbox === "os" || sandboxOpts?.sandbox === "docker" ? sandboxOpts.sandbox : undefined;
 	let tmpDir: string | null = null;
@@ -1438,6 +1463,44 @@ export async function runSubagent(
 	};
 
 	try {
+		if (outputContract) {
+			const validated = validateOutputSchema(outputContract.schema);
+			if (!validated.ok) {
+				return {
+					messages: [],
+					usage: { ...EMPTY_USAGE },
+					exitCode: 1,
+					stderr: validated.error,
+					errorMessage: `Invalid outputSchema: ${validated.error}`,
+					errorCategory: "schema_violation",
+				};
+			}
+			if (!runId || !scratch?.ok) {
+				return {
+					messages: [],
+					usage: { ...EMPTY_USAGE },
+					exitCode: 1,
+					stderr: "output contract requires a runId and writable per-run scratch directory.",
+					errorMessage: "output contract requires a runId and writable per-run scratch directory.",
+					errorCategory: "crash",
+				};
+			}
+			const written = writeOutputContractManifest({ runId, schema: validated.schema }, { log });
+			if (!written.ok) {
+				return {
+					messages: [],
+					usage: { ...EMPTY_USAGE },
+					exitCode: 1,
+					stderr: written.error,
+					errorMessage: `Output contract manifest refused: ${written.error}`,
+					errorCategory: "crash",
+				};
+			}
+			contractManifestPath = written.manifestPath;
+			contractResultPath = written.resultPath;
+			contractSchema = written.schema;
+		}
+
 		if (sandboxTier && sandboxOpts) {
 			const tierLabel = sandboxTier === "docker" ? "Docker" : "OS";
 			const sandboxFail = (error: string): SubagentResult => ({
@@ -1494,6 +1557,9 @@ export async function runSubagent(
 			}
 			sandboxManifestPath = written.manifestPath;
 			sandboxExtraArgs = ["--no-extensions", "--no-mcp", "-e", sandboxExtensionEntryPath()];
+			if (contractManifestPath) {
+				sandboxExtraArgs.push("-e", outputContractExtensionEntryPath());
+			}
 			if (guardPath !== null) {
 				sandboxExtraArgs.push("-e", guardPath);
 			}
@@ -1512,9 +1578,16 @@ ${msgBlock}`;
 			}
 		}
 
-		const args = buildSubagentArgs(model, thinkingLevel, toolOptions);
+		const args = buildSubagentArgs(
+			model,
+			thinkingLevel,
+			toolOptions,
+			contractManifestPath ? [OUTPUT_CONTRACT_TOOL_NAME] : undefined,
+		);
 		if (sandboxExtraArgs.length > 0) {
 			args.push(...sandboxExtraArgs);
+		} else if (contractManifestPath) {
+			args.push("-e", outputContractExtensionEntryPath());
 		}
 
 		// Issue #421: the project's engineering bar rides the same
@@ -1561,6 +1634,7 @@ ${msgBlock}`;
 				// must resolve its own run rather than inherit this one.
 				if (scratch) envOverrides[SCRATCH_ENV_KEY] = scratch.runDir;
 				if (sandboxManifestPath) envOverrides[SANDBOX_POLICY_ENV_KEY] = sandboxManifestPath;
+				if (contractManifestPath) envOverrides[OUTPUT_CONTRACT_ENV_KEY] = contractManifestPath;
 				const hasEnvOverrides = Object.keys(envOverrides).length > 0;
 				const proc = spawn(invocation.command, invocation.args, {
 					cwd,
@@ -1698,11 +1772,27 @@ ${msgBlock}`;
 			// classifyError so the appended context is included in the category.
 			enrichFailureDiagnostics(result, cwd);
 			result.errorCategory = classifyError(result);
+			if (contractSchema && contractResultPath && !isSubagentError(result)) {
+				const resolved = resolveContractOutput({
+					schema: contractSchema,
+					resultPath: contractResultPath,
+					...(outputContract?.outputFile ? { outputFile: outputContract.outputFile } : {}),
+					finalText: () => getFinalOutputFn(result.messages),
+				});
+				if (!resolved.ok) {
+					result.errorCategory = "schema_violation";
+					result.errorMessage = sanitizeErrorMessage(resolved.error, cwd);
+					result.structuredOutput = undefined;
+				} else {
+					result.structuredOutput = resolved.value;
+				}
+			}
 		} finally {
 			if (tmpDir && tmpFilePath) {
 				cleanupTempDir(tmpDir, tmpFilePath);
 			}
 			removeSandboxManifest(sandboxManifestPath);
+			removeOutputContractArtifacts(contractManifestPath, contractResultPath);
 		}
 
 		// E10: Extract outgoing intercom messages from output

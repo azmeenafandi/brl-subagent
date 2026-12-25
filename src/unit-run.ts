@@ -58,6 +58,7 @@ export interface UnitRunSource {
 	thinkingLevel: string;
 	priority?: Priority;
 	outputFile?: string;
+	outputSchema?: Record<string, unknown>;
 	timeout?: number;
 	effectiveCwd: string;
 	toolOptions?: SubagentToolOptions;
@@ -184,6 +185,7 @@ export function createUnitRun(
 			thinkingLevel: source.thinkingLevel,
 			priority: source.priority ?? priorityFloor,
 			outputFile: source.outputFile,
+			outputSchema: source.outputSchema,
 			timeout: source.timeout,
 			cwd: source.effectiveCwd,
 			tools: source.toolOptions?.tools,

@@ -50,10 +50,14 @@
 
 import { createLogger, type Logger } from "./logging";
 import {
+	contractManifestPath,
+	contractResultPath,
+	ensureContractParent,
 	ensureRunDir,
 	ensureSandboxManifestParent,
 	ensureWorktreeParent,
 	markRunDone,
+	pruneContracts,
 	pruneRuns,
 	resolveRoot,
 	sandboxManifestPath,
@@ -97,6 +101,11 @@ export type SandboxManifestParent =
 	| { ok: true; root: string; sandboxDir: string; manifestPath: string }
 	| { ok: false; code: ScratchRootCode; message: string };
 
+/** `prepareContractParent`'s verdict: `<root>/contracts` ensured at 0700, plus manifest and result paths. */
+export type ContractParent =
+	| { ok: true; root: string; contractsDir: string; manifestPath: string; resultPath: string }
+	| { ok: false; code: ScratchRootCode; message: string };
+
 /** What a caller may inject. Production passes nothing but the logger. */
 export interface PrepareScratchOptions {
 	/** The seam's own sink. Absent falls back to the module logger. */
@@ -113,6 +122,8 @@ export interface PrepareScratchOptions {
 	 * claimed from `pruneRuns`'s own best-effort contract.
 	 */
 	prune?: typeof pruneRuns;
+	/** Stale output-contract cleanup sweep, injected by tests only (production uses `pruneContracts`). */
+	pruneContracts?: typeof pruneContracts;
 }
 
 // ---------------------------------------------------------------------------
@@ -276,19 +287,69 @@ export function prepareSandboxManifestParent(
 	return { ok: true, root: parent.root, sandboxDir: parent.sandboxDir, manifestPath: target.path };
 }
 
+/**
+ * Resolve the scratch root (honoring `__setScratchRoot`), validate `runId`, and create
+ * `<root>/contracts` at `0700` so per-run `0600` output-contract manifests and result sidecars
+ * live outside `<runScratchDir>` (sandboxed tools cannot tamper with them).
+ */
+export function prepareContractParent(
+	runId: string,
+	options: PrepareScratchOptions = {},
+): ContractParent {
+	const log = options.log ?? fallbackLog;
+	const resolved = resolveScratchRoot(options, log);
+	if (!resolved.ok) return resolved;
+
+	const manifest = contractManifestPath(resolved.root, runId);
+	if (!manifest.ok) {
+		log.warn(`scratch contract manifest: refusing the spawn (${manifest.code}) — ${manifest.message}`);
+		return { ok: false, code: manifest.code, message: manifest.message };
+	}
+	const result = contractResultPath(resolved.root, runId);
+	if (!result.ok) {
+		log.warn(`scratch contract result: refusing the spawn (${result.code}) — ${result.message}`);
+		return { ok: false, code: result.code, message: result.message };
+	}
+	const parent = ensureContractParent(
+		resolved.root,
+		options.root?.platform ? { platform: options.root.platform } : {},
+	);
+	if (!parent.ok) {
+		log.warn(`scratch contract parent: refusing the spawn (${parent.code}) — ${parent.message}`);
+		return { ok: false, code: parent.code, message: parent.message };
+	}
+
+	const sweepContracts = options.pruneContracts ?? pruneContracts;
+	bestEffortPrune(parent.root, log, () =>
+		sweepContracts(parent.root, { exclude: [manifest.path, result.path] }),
+	);
+
+	return {
+		ok: true,
+		root: parent.root,
+		contractsDir: parent.contractsDir,
+		manifestPath: manifest.path,
+		resultPath: result.path,
+	};
+}
+
 /** The retention sweep: report what it removed, never throw, never fail the spawn. */
 function pruneSettled(root: string, runDir: string, log: Logger, sweep: typeof pruneRuns): void {
+	bestEffortPrune(root, log, () => sweep(root, { exclude: runDir }));
+}
+
+function bestEffortPrune(root: string, log: Logger, sweep: () => { removed: string[]; kept: string[] }): void {
 	try {
-		const pruned = sweep(root, { exclude: runDir });
+		const pruned = sweep();
 		if (pruned.removed.length > 0) {
-			log.debug("scratch root: pruned settled run directories", {
+			log.debug("scratch root: pruned settled scratch artifacts", {
 				root,
 				removed: pruned.removed.length,
 				kept: pruned.kept.length,
 			});
 		}
 	} catch (error) {
-		// `pruneRuns` reports rather than throws by construction; this belt covers
+		// The sweeps report rather than throw by construction; this belt covers
 		// a future edit of that contract, because a sweep is never worth a run.
 		log.warn("scratch root: prune failed — the spawn continues", {
 			root,

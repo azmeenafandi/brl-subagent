@@ -35,6 +35,7 @@ import { Type, type TSchema } from "typebox";
 import { formatBudgetLine, normalizeCompletionStatus } from "./notify-completion";
 import { formatStructuredDiffSummary } from "./diff";
 import { formatPolicySummaryLine } from "./policy";
+import { formatStructuredOutputSummary } from "./output-contract";
 import { sanitizeErrorMessage } from "./sanitize";
 import { transcriptDisplayPath } from "./transcript-path";
 
@@ -227,6 +228,11 @@ export function createAgentTools(): ToolDefinition<any, any, any>[] {
 				const truncated = full.length > 8000 ? full.slice(0, 8000) + "\n…[truncated — full output in transcript]" : full;
 				resultText += `\n\nFinal output:\n${truncated}`;
 			}
+
+			const structuredOutput = agent.result?.structuredOutput;
+			if (structuredOutput !== undefined) {
+				resultText += `\n\n${formatStructuredOutputSummary(structuredOutput)}`;
+			}
 			
 			// Include transcript if verbose
 			if (params.verbose) {
@@ -244,7 +250,7 @@ export function createAgentTools(): ToolDefinition<any, any, any>[] {
 			
 			return {
 				content: [{ type: "text" as const, text: resultText }],
-				details: undefined,
+				details: structuredOutput !== undefined ? { structuredOutput } : undefined,
 			};
 		},
 	});

@@ -32,6 +32,7 @@ import {
 	type AgentStatus,
 } from "./types";
 import { formatStructuredDiffSummary } from "./diff";
+import { formatStructuredOutputSummary } from "./output-contract";
 import { resolveTerminalRunEntry } from "./state";
 import { isTransportFailure } from "./transport-retry";
 import { formatPolicySummaryLine, type PolicyApplication } from "./policy";
@@ -58,6 +59,8 @@ export interface CompletionMessageDetails {
 	dryRun?: boolean;
 	diffFiles?: FileDiff[];
 	policyApplied?: PolicyApplication[];
+	/** Issue #705 M1: full validated structured output (text rendering is capped at 8 KB). */
+	structuredOutput?: Record<string, unknown>;
 }
 
 export interface CompletionMessagePayload {
@@ -253,6 +256,10 @@ export function buildCompletionMessage(
 	}
 	if (headline) parts.push(headline);
 	if (tail) parts.push(tail);
+	const structuredOutput = agent.result?.structuredOutput;
+	if (structuredOutput !== undefined) {
+		parts.push(formatStructuredOutputSummary(structuredOutput));
+	}
 	// Surface worktree branch/outcome in completed wakes only when worktreeOutcome
 	// is present (non-worktree `gitMode: "branch"` runs stay byte-identical;
 	// non-completed worktree wakes already receive `formatWorktreeTeardownSummary`
@@ -284,6 +291,7 @@ export function buildCompletionMessage(
 		...(appliedPolicy.length > 0
 			? { policyApplied: appliedPolicy.map((entry) => ({ ...entry })) }
 			: {}),
+		...(structuredOutput !== undefined ? { structuredOutput } : {}),
 	};
 
 	return { customType: "subagent-completion", content, display: true, details };

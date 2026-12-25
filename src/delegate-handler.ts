@@ -92,6 +92,7 @@ import {
 	formatValidationWarnings,
 	gateSessionCost,
 	invalidDryRunRejection,
+	invalidOutputSchemaRejection,
 	invalidSandboxRejection,
 	invalidThinkingLevelRejection,
 	invalidWorktreePolicyRejection,
@@ -144,6 +145,7 @@ import {
 } from "./worktree-lifecycle";
 import { appendWorktreeState } from "./worktree-report";
 import { formatStructuredDiffSummary, parseDiff } from "./diff";
+import { formatStructuredOutputSummary } from "./output-contract";
 
 // ---------------------------------------------------------------------------
 // Registration-time inventory summaries (moved with the guidance they feed)
@@ -987,6 +989,8 @@ interface ForegroundPrepared {
 	resolvedCwd: string;
 	/** The validated output file, or undefined when the caller set none. */
 	resolvedOutputFile: string | undefined;
+	/** Issue #705 M1: validated output schema (call-level > preset), if any. */
+	resolvedOutputSchema: Record<string, unknown> | undefined;
 	/** The H1 warnings note appended to the returned text (empty when clean). */
 	warningsNote: string;
 	/** The resolved model — provider/id, precedence already applied. */
@@ -1084,7 +1088,11 @@ function prepareForeground(
 		resolvedPreset,
 		autoRoutedPreset,
 		autoRouteKeyword,
+		outputSchema: resolvedOutputSchema,
 	} = resolveSubagentParams({ ...params, task: singleTask }, state, ctx, log);
+
+	const outputSchemaError = invalidOutputSchemaRejection(resolvedOutputSchema);
+	if (outputSchemaError) return { ok: false, result: outputSchemaError };
 
 	// F1: Validate CWD
 	const cwdResult = validateCwd(effectiveCwd, ctx.cwd);
@@ -1147,6 +1155,7 @@ function prepareForeground(
 		gitModeExplicit,
 		timeout,
 		toolOptions,
+		outputSchema: resolvedOutputSchema,
 	});
 	if (!evaluatedPolicy.ok) return { ok: false, result: evaluatedPolicy.error };
 	const policyEffective = evaluatedPolicy.effective;
@@ -1255,6 +1264,7 @@ function prepareForeground(
 			autoRouteKeyword,
 			resolvedCwd,
 			resolvedOutputFile,
+			resolvedOutputSchema,
 			warningsNote,
 			subagentModel,
 			currentDepth,
@@ -1447,6 +1457,14 @@ async function runForeground(
 			// Issue #511 (U2): the run record's id names the scratch directory.
 			run.id,
 			fgSandboxOptions,
+			effectivePrepared.resolvedOutputSchema
+				? {
+						schema: effectivePrepared.resolvedOutputSchema,
+						...(effectivePrepared.resolvedOutputFile
+							? { outputFile: effectivePrepared.resolvedOutputFile }
+							: {}),
+					}
+				: undefined,
 		);
 
 		// Auto-retry on timeout
@@ -1500,6 +1518,14 @@ async function runForeground(
 				// Issue #511 (U2): the run record's id names the scratch directory.
 				run.id,
 				fgSandboxOptions,
+				effectivePrepared.resolvedOutputSchema
+					? {
+							schema: effectivePrepared.resolvedOutputSchema,
+							...(effectivePrepared.resolvedOutputFile
+								? { outputFile: effectivePrepared.resolvedOutputFile }
+								: {}),
+						}
+					: undefined,
 			);
 		}
 
@@ -1832,7 +1858,12 @@ function registerForegroundRun(
 		// when the caller left it to the default).
 		priority: params.priority,
 		startedAt: new Date().toISOString(),
-		originalParams: snapshotOriginalParams(params),
+		originalParams: snapshotOriginalParams({
+			...params,
+			...(prepared.resolvedOutputSchema !== undefined
+				? { outputSchema: prepared.resolvedOutputSchema }
+				: {}),
+		}),
 		dispatchId: identity.dispatchId,
 		resumeOf: identity.resumeOf,
 		attempt: identity.attempt,
@@ -2111,11 +2142,17 @@ interface ForegroundRunInput {
 function buildForegroundRunInput(
 	prepared: Pick<
 		ForegroundPrepared,
-		"inheritSP" | "customSP" | "resolvedOutputFile" | "toolOptions" | "resolvedPreset" | "currentDepth"
+		| "inheritSP"
+		| "customSP"
+		| "resolvedOutputFile"
+		| "resolvedOutputSchema"
+		| "toolOptions"
+		| "resolvedPreset"
+		| "currentDepth"
 	>,
 	ctx: ExtensionContext,
 ): ForegroundRunInput {
-	const { inheritSP, customSP, resolvedOutputFile, toolOptions, resolvedPreset, currentDepth } = prepared;
+	const { inheritSP, customSP, resolvedOutputFile, resolvedOutputSchema, toolOptions, resolvedPreset, currentDepth } = prepared;
 	// Build system prompt
 	const basePrompt = ctx.getSystemPrompt();
 	const subagentPrompt = buildSubagentPrompt(
@@ -2125,6 +2162,8 @@ function buildForegroundRunInput(
 		resolvedOutputFile,
 		toolOptions?.tools,
 		resolvedPreset?.promptGuideline,
+		resolvedOutputSchema,
+		toolOptions?.tools !== undefined && toolOptions.tools.length === 0,
 	);
 	return {
 		subagentPrompt,
@@ -2349,12 +2388,23 @@ function successResult(
 	const dryRunDiffNote = result.dryRun && result.diffFiles?.length
 		? `\n\n${formatStructuredDiffSummary(result.diffFiles)}`
 		: "";
+	const structuredNote =
+		result.structuredOutput !== undefined
+			? `\n\n${formatStructuredOutputSummary(result.structuredOutput)}`
+			: "";
 
 	return {
 		content: [
 			{
 				type: "text" as const,
-				text: (finalOutput || "(no output)") + worktreeNote + dryRunDiffNote + autoRouteNote + warningsNote + policyNote,
+				text:
+					(finalOutput || "(no output)") +
+					worktreeNote +
+					dryRunDiffNote +
+					structuredNote +
+					autoRouteNote +
+					warningsNote +
+					policyNote,
 			},
 		],
 		details: result,
@@ -2468,6 +2518,7 @@ export function createDelegateHandler(
 			"You can customize per-call via inheritSystemPrompt and systemPrompt: set inheritSystemPrompt: false to save context, provide a systemPrompt for custom instructions, or use both to add instructions on top of inheritance.",
 			"Set thinkingLevel per call to match task complexity. The level is capped at the user's configured maximum. Map tasks to levels using this heuristic: off = file listing, grep, simple read. minimal = file diff, syntax check, find-and-replace. low = refactoring, test generation, documentation. medium = default — code review, debugging, moderate analysis. high = security audit, architecture review, complex debugging. xhigh = multi-step causal reasoning, research, novel problem solving. Default to 'off' or 'minimal' for trivial tasks — do not waste the user's budget.",
 			"Use outputFile to have the subagent write full findings to disk and return only a structured summary — saves context tokens for large investigations.",
+			"Pass outputSchema (a JSON Schema object with top-level type \"object\") when you need validated structuredOutput on the result/wake. Per-unit outputSchema overrides the call-level value, which overrides a preset schema; invalid or missing output settles as failed with errorCategory schema_violation.",
 			"Set timeout (in ms) to limit how long a subagent can run. Useful for tasks that might hang or get stuck. Background runs default to a 30-minute deadline when no timeout is given; a foreground run has no default. An explicit positive timeout is honored as given — except a raw value ≥ 2³¹−1 ms or a nonpositive value (both normalize to no timeout; for a background run the 30-minute default then applies, a foreground run has none) and the opt-in high-thinking foreground switch that may drop it. 30 minutes is a background default, not a ceiling.",
 			"Set cwd to override the subagent's working directory. Defaults to the current project directory.",
 			"Set label to give the subagent a human-readable name (e.g., 'security-audit' or 'docs-review'). Labels appear in the status bar and tool call display.",

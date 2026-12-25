@@ -29,6 +29,7 @@ import { createDockerSandboxBackend } from "./sandbox-docker";
 import { SANDBOX_POLICY_ENV_KEY, readSandboxManifest, type SandboxBackend } from "./sandbox-policy";
 import { getSafeEnv } from "./sanitize";
 import { SCRATCH_ENV_KEY } from "./scratch-spawn";
+import { OUTPUT_CONTRACT_ENV_KEY } from "./output-contract";
 
 /** Inline extension identifier for sandboxed background sessions. */
 export const SANDBOX_EXTENSION_ID = "brl-subagent-sandbox";
@@ -75,6 +76,7 @@ export function createBackgroundEnvSpawnHook(runScratchDir: string | (() => stri
 			if (typeof value === "string") env[key] = value;
 		}
 		delete env[SANDBOX_POLICY_ENV_KEY];
+		delete env[OUTPUT_CONTRACT_ENV_KEY];
 		return { ...context, env };
 	};
 }

@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => ({ spawn: vi.fn() }));
 
 vi.mock("node:child_process", () => ({ spawn: mocks.spawn }));
 
-import { __resetScratchWarning, __setScratchRoot, markSettled, prepareRunScratch, SCRATCH_ENV_KEY } from "../scratch-spawn";
+import { __resetScratchWarning, __setScratchRoot, markSettled, prepareContractParent, prepareRunScratch, SCRATCH_ENV_KEY } from "../scratch-spawn";
 import { DONE_MARKER, TMPFS_MAGIC } from "../scratch-root";
 import { runSubagent } from "../runner";
 import { finalizeRunRecord } from "../history";
@@ -272,6 +272,35 @@ describe("prepareRunScratch — resolve, create, prune", () => {
 
 		expect(prepared.ok).toBe(true);
 		expect(existsSync(join(rootOf(home), "runs", "run-prune"))).toBe(true);
+		expect(sink.warns.some((m) => m.includes("prune failed"))).toBe(true);
+	});
+
+	it("prunes aged leaked contract files on prepareContractParent and contains a throwing sweep", () => {
+		const home = sandbox();
+		const root = rootOf(home);
+		const contracts = join(root, "contracts");
+		mkdirSync(contracts, { recursive: true, mode: 0o700 });
+		const leaked = join(contracts, "dead.manifest.json");
+		writeFileSync(leaked, "{}", { mode: 0o600 });
+		const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+		utimesSync(leaked, old, old);
+		const fresh = join(contracts, "fresh.result.json");
+		writeFileSync(fresh, "{}", { mode: 0o600 });
+
+		const prepared = prepareContractParent("run-contract", { root: { platform: "linux", env: {}, home, statfs: EXT4 } });
+		expect(prepared.ok).toBe(true);
+		expect(existsSync(leaked)).toBe(false);
+		expect(existsSync(fresh)).toBe(true);
+
+		const sink = recorder();
+		const contained = prepareContractParent("run-contract-throw", {
+			root: { platform: "linux", env: {}, home, statfs: EXT4 },
+			log: sink.log,
+			pruneContracts: () => {
+				throw new Error("sweep exploded");
+			},
+		});
+		expect(contained.ok).toBe(true);
 		expect(sink.warns.some((m) => m.includes("prune failed"))).toBe(true);
 	});
 

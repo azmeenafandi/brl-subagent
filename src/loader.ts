@@ -96,6 +96,8 @@ export function parseFrontmatter(content: string): { meta: Record<string, unknow
 export interface FrontmatterMapContext {
 	name: string;
 	body: string;
+	/** Absolute path of the source `.md` file (preset schema sibling resolution). */
+	filePath?: string;
 }
 
 /**
@@ -147,9 +149,9 @@ export interface MarkdownTierSpec<T> {
 	/** Directories to scan, in precedence order (first occurrence of a name wins). */
 	dirs: readonly string[];
 	/** Frontmatter validator; a non-empty result skips the file (one warn per error). */
-	validate: (meta: Record<string, unknown>, fileName: string) => string[];
+	validate: (meta: Record<string, unknown>, fileName: string, filePath: string) => string[];
 	/** Family-specific record construction from validated frontmatter, body, and name. */
-	map: (meta: Record<string, unknown>, body: string, name: string) => T;
+	map: (meta: Record<string, unknown>, body: string, name: string, filePath: string) => T;
 	/** Log wording for this tier. */
 	messages: LoaderMessages;
 	/** Logger for the warn/info lines; omitted → silent. */
@@ -188,10 +190,11 @@ export function loadMarkdownRecords<T>(spec: MarkdownTierSpec<T>): T[] {
 			if (!file.endsWith(".md")) continue;
 
 			try {
-				const content = fs.readFileSync(path.join(dir, file), "utf-8");
+				const filePath = path.join(dir, file);
+				const content = fs.readFileSync(filePath, "utf-8");
 				const { meta, body } = parseFrontmatter(content);
 
-				const errors = spec.validate(meta, file);
+				const errors = spec.validate(meta, file, filePath);
 				if (errors.length > 0) {
 					for (const err of errors) {
 						spec.log?.warn(spec.messages.invalid, { file, error: err });
@@ -213,7 +216,7 @@ export function loadMarkdownRecords<T>(spec: MarkdownTierSpec<T>): T[] {
 					seenNames.add(name);
 				}
 
-				records.push(spec.map(meta, body, name));
+				records.push(spec.map(meta, body, name, filePath));
 			} catch (err) {
 				spec.log?.warn(spec.messages.readFailed, { file, error: (err as Error).message });
 			}

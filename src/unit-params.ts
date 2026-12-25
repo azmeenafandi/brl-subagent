@@ -35,6 +35,7 @@ export type MergedSubTaskParams = {
 	inheritSP: boolean;
 	customSP: string | undefined;
 	outputFile: string | undefined;
+	outputSchema?: Record<string, unknown>;
 	timeout: number | undefined;
 	effectiveCwd: string;
 	thinkingLevel: ThinkingLevel;
@@ -91,6 +92,7 @@ export function mergeSubTaskParams(
 		inheritSP: subTask.inheritSystemPrompt ?? globalParams.inheritSP,
 		customSP: subTask.systemPrompt ?? globalParams.customSP,
 		outputFile: subTask.outputFile ?? globalParams.outputFile,
+		outputSchema: subTask.outputSchema ?? globalParams.outputSchema,
 		timeout: subTask.timeout ?? globalParams.timeout,
 		effectiveCwd: subTask.cwd ?? globalParams.effectiveCwd,
 		thinkingLevel: mergedThinkingLevel,
@@ -104,6 +106,13 @@ export function mergeSubTaskParams(
 		resolvedApprovalMode: globalParams.resolvedApprovalMode,
 		worktreePolicy: subTask.worktreePolicy ?? globalParams.resolvedWorktreePolicy,
 	};
+}
+
+/** True when any unit declares its own outputSchema (a per-unit contract sink). */
+export function anyUnitHasOutputSchema(
+	units: readonly Pick<SubTaskParams, "outputSchema">[] | undefined,
+): boolean {
+	return units?.some((unit) => unit.outputSchema !== undefined) ?? false;
 }
 
 /**

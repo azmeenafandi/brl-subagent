@@ -72,6 +72,7 @@ import { probeOsSandbox } from "./sandbox-os";
 import { probeDockerSandbox } from "./sandbox-docker";
 import { validateCwd, validateOutputFile } from "./sanitize";
 import { validatePreTask, type ValidateConfig } from "./validate";
+import { validateOutputSchema } from "./output-contract";
 import {
 	checkPolicyModel,
 	derivePolicyExplicitFlags,
@@ -159,6 +160,10 @@ export interface EvaluatePolicyInput {
 	timeout: number | undefined;
 	toolOptions?: SubagentToolOptions;
 	model?: string;
+	/** Resolved output contract schema; only when present is the internal `submit_output` sink exempt from allowedTools. */
+	outputSchema?: Record<string, unknown>;
+	/** True when any call-level or per-unit output contract activates the internal sink. */
+	outputContractActive?: boolean;
 	skipWriteQualifiers?: boolean;
 }
 
@@ -194,6 +199,10 @@ export function evaluatePolicyForDispatch(
 		declaredTimeout: input.timeout ?? input.params.timeout ?? input.preset?.timeout,
 		toolOptions: input.toolOptions,
 		model: input.model,
+		outputSchema: input.outputSchema,
+		...(input.outputContractActive !== undefined
+			? { outputContractActive: input.outputContractActive }
+			: {}),
 		explicit,
 		skipWriteQualifiers: input.skipWriteQualifiers,
 	});
@@ -235,6 +244,8 @@ export interface UnitPolicyAtCwdInput {
 	timeout: number | undefined;
 	toolOptions?: SubagentToolOptions;
 	model?: string;
+	/** Resolved output contract schema for this unit (exempts only the real internal sink). */
+	outputSchema?: Record<string, unknown>;
 }
 
 export type UnitPolicyAtCwdOutcome =
@@ -271,6 +282,7 @@ export function evaluateUnitPolicyAtCwd(input: UnitPolicyAtCwdInput): UnitPolicy
 		timeout: input.timeout,
 		toolOptions: input.toolOptions,
 		model: input.model,
+		outputSchema: input.outputSchema,
 	});
 	if (!evaluated.ok) {
 		return { ok: false, error: prefixPolicyError(evaluated.error, input.prefix) };
@@ -418,6 +430,21 @@ export function invalidThinkingLevelRejection(
 			`Valid levels: ${THINKING_LEVELS.join(", ")} — matched exactly, so "High" and " high" are rejected too. ` +
 			`Omit thinkingLevel, or pass "", to use the configured maximum.`,
 	);
+}
+
+/**
+ * Runtime guard for `outputSchema` (issue #705 M1): fail closed pre-spawn on a
+ * non-object/boolean schema, a missing top-level `type: "object"`, or a remote
+ * `$ref` URL. Omitted (`undefined`) is allowed.
+ */
+export function invalidOutputSchemaRejection(
+	raw: unknown,
+	prefix?: string,
+): ToolResult<undefined> | undefined {
+	if (raw === undefined) return undefined;
+	const validated = validateOutputSchema(raw);
+	if (validated.ok) return undefined;
+	return rejection(`${prefix ? `${prefix}: ` : ""}Invalid outputSchema: ${validated.error}.`);
 }
 
 // ── Gate 0b: worktree mode & policy guards ──────────────────────────────
@@ -840,6 +867,7 @@ export interface UnitPrePassSource {
 	label?: string;
 	effectiveCwd: string;
 	outputFile?: string;
+	outputSchema?: Record<string, unknown>;
 	thinkingLevel: ThinkingLevel;
 	toolOptions?: SubagentToolOptions;
 	timeout?: number;
@@ -977,6 +1005,9 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 		);
 		if (thinkingError) return { ok: false, error: thinkingError };
 
+		const outputSchemaError = invalidOutputSchemaRejection(merged.outputSchema, display.prefix);
+		if (outputSchemaError) return { ok: false, error: outputSchemaError };
+
 		const targets = validateDelegationTargets({
 			ctx,
 			effectiveCwd: merged.effectiveCwd,
@@ -1010,6 +1041,7 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 				timeout: merged.timeout,
 				toolOptions: merged.toolOptions,
 				model: undefined,
+				outputSchema: merged.outputSchema,
 			});
 			if (!evaluated.ok) return { ok: false, error: evaluated.error };
 			unitPolicy = evaluated.policy;

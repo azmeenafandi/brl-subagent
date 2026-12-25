@@ -440,6 +440,97 @@ describe("policy wiring falsifiers (#704 Unit 2)", () => {
 		expect(h.runSubagent.mock.calls[0][16]).toBeUndefined();
 	});
 
+	it("allowedTools blocks a caller-supplied submit_output unless outputSchema registers the internal sink", async () => {
+		writePolicy("repo", { version: 1, allowedTools: ["read"] });
+		const schema = {
+			type: "object",
+			properties: { ok: { type: "boolean" } },
+			required: ["ok"],
+			additionalProperties: false,
+		};
+		const withoutSchema = await execute({
+			task: "inspect the tree",
+			background: false,
+			tools: ["read", "submit_output"],
+		});
+		expect(withoutSchema.isError).toBe(true);
+		expect(textOf(withoutSchema)).toContain("'allowedTools'");
+		expect(textOf(withoutSchema)).toContain("'submit_output'");
+		expect(h.runSubagent).not.toHaveBeenCalled();
+
+		const foreground = await execute({
+			task: "inspect the tree",
+			background: false,
+			tools: ["read", "submit_output"],
+			outputSchema: schema,
+		});
+		expect(foreground.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+
+		h.spawnBackgroundSession.mockClear();
+		const background = await executeBg({
+			task: "inspect the tree",
+			background: true,
+			tools: ["read", "submit_output"],
+			outputSchema: schema,
+		});
+		expect(background.isError).toBeFalsy();
+		expect(h.spawnBackgroundSession).toHaveBeenCalledTimes(1);
+	});
+
+	it("exempts submit_output at the mode gate only from active per-unit schemas, keeping mixed/no-schema units refused", async () => {
+		writePolicy("repo", { version: 1, allowedTools: ["read"] });
+		const schema = {
+			type: "object",
+			properties: { ok: { type: "boolean" } },
+			required: ["ok"],
+			additionalProperties: false,
+		};
+
+		const chain = await execute({
+			tools: ["read", "submit_output"],
+			chain: [{ task: "step one", outputSchema: schema }],
+		});
+		expect(chain.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+
+		h.runSubagent.mockClear();
+		const graph = await execute({
+			tools: ["read", "submit_output"],
+			graph: [{ id: "n1", task: "node one", dependsOn: [], outputSchema: schema }],
+		});
+		expect(graph.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+
+		h.spawnBackgroundSession.mockClear();
+		const backgroundTasks = await executeBg({
+			background: true,
+			tools: ["read", "submit_output"],
+			tasks: [{ task: "task one", outputSchema: schema }],
+		});
+		expect(backgroundTasks.isError).toBeFalsy();
+		expect(h.spawnBackgroundSession).toHaveBeenCalledTimes(1);
+
+		h.runSubagent.mockClear();
+		const noSchema = await execute({
+			tools: ["read", "submit_output"],
+			chain: [{ task: "step one" }],
+		});
+		expect(noSchema.isError).toBe(true);
+		expect(textOf(noSchema)).toContain("'allowedTools'");
+		expect(textOf(noSchema)).toContain("'submit_output'");
+		expect(h.runSubagent).not.toHaveBeenCalled();
+
+		const mixed = await execute({
+			tools: ["read", "submit_output"],
+			chain: [{ task: "step one", outputSchema: schema }, { task: "step two" }],
+		});
+		expect(mixed.isError).toBe(true);
+		expect(textOf(mixed)).toContain('Step 2 ("step two")');
+		expect(textOf(mixed)).toContain("'submit_output'");
+		expect(h.runSubagent).not.toHaveBeenCalled();
+	});
+
 	it("falsifier 5: policy-refused background/batch leaves zero artifacts and retry re-evaluates live policy", async () => {
 		writePolicy("repo", { version: 1, deniedModels: ["test/*"] });
 		const bgRefused = await executeBg({ task: "audit", background: true });

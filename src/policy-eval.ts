@@ -140,6 +140,10 @@ export interface EvaluateDispatchPolicyInput {
 	declaredTimeout?: number;
 	toolOptions?: SubagentToolOptions;
 	model?: string;
+	/** Resolved output contract schema; only when present is the internal `submit_output` sink registered. */
+	outputSchema?: Record<string, unknown>;
+	/** True when any call-level or per-unit output contract activates the internal sink. */
+	outputContractActive?: boolean;
 	explicit: PolicyExplicitFlags;
 	/**
 	 * Batch dispatches evaluate write-qualified rules per unit against the unit's
@@ -227,7 +231,19 @@ function evaluateToolPolicy(
 						`denies tool '${tool}' (explicitly requested)`,
 					);
 				}
-				if (policy.allowedTools && !policy.allowedTools.value.includes(tool)) {
+				// Issue #705 M1: submit_output is an internal contract sink (zero fs/shell
+				// capability), never blocked by a policy tool allowlist — but only when the
+				// output contract is actually active (call-level or per-unit schema
+				// present), so a caller-supplied custom tool that merely reuses the name
+				// cannot evade allowedTools.
+				const outputContractActive =
+					input.outputContractActive ?? input.outputSchema !== undefined;
+				const isInternalContractSink = outputContractActive && tool === "submit_output";
+				if (
+					!isInternalContractSink &&
+					policy.allowedTools &&
+					!policy.allowedTools.value.includes(tool)
+				) {
 					return policyViolation(
 						policy.allowedTools.tier,
 						"allowedTools",
