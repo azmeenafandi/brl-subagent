@@ -249,6 +249,19 @@ Set `sandbox` via `delegate_task`, a preset, or `/brl-subagent sandbox` to confi
 
 Both sandbox tiers fail closed before spawning if the required runtime, daemon, or local image is unavailable. Additional read-only host mounts can be declared via `sandboxReadOnlyPaths` (per call or preset) or in `package.json` under `brl-subagent.sandboxReadOnlyPaths`.
 
+### Declarative Policy-as-Code
+
+Operators and repositories can enforce pre-spawn governance with two canonical JSON policy files (no JS evaluation, no external dependencies):
+
+- **Host/operator tier:** `<agentDir>/brl-subagent/policy.json` (respecting `PI_CODING_AGENT_DIR`; default `~/.pi/agent/brl-subagent/policy.json`).
+- **Repo tier:** `<repoRoot>/.pi/brl-subagent/policy.json` (anchored at the repository root so a subdirectory cannot bypass it; works in non-Node repositories and stays separate from fail-open `package.json` project flags).
+
+Schema v1 is a flat ceiling document with `"version": 1` and strict validation (unknown top-level keys fail closed): `minSandbox`, `minSandboxForWrites` (`none`/`os`/`docker`), `allowSandboxNetwork`, `requiredGitModeForWrites` (`branch`/`worktree`), `allowedGitModes`/`deniedGitModes`, `allowedModels`/`deniedModels` (`provider/id` or `provider/*`, case-insensitive), `allowedTools`/`deniedTools`, `maxTimeoutMs`, `maxCostUsd`, `maxConcurrency`, and `maxDepth`.
+
+Two-tier merge is strictly monotonic — the repo tier may only tighten the host ceiling, never loosen it: sandbox floors take the stronger tier, `allowSandboxNetwork` is `host && repo`, `requiredGitModeForWrites` prefers `worktree`, numeric ceilings take the minimum, allowlists intersect, denylists union, and every effective rule keeps `[host]`/`[repo]` provenance. Omitted call/preset fields adopt the effective floors/ceilings transparently; explicit conflicts (call parameter or preset) refuse pre-spawn with the tier and violated rule named before any run record, worktree, or scratch directory exists. Write-capability qualifiers (`minSandboxForWrites`, `requiredGitModeForWrites`) apply only to tasks whose resolved effective toolset contains `write`, `edit`, or `bash`; strictly read-only tasks stay lightweight. Absent policy files are unconstrained; present unreadable, symlink-escaping, untrusted, unknown-version, or schema-invalid policy files fail closed pre-spawn. Policy is re-read fresh on every dispatch, including `retryRunId` and transport auto-retry.
+
+Use `/brl-subagent policy` (or the config menu's **View Effective Policy** row) to inspect the loaded host/repo paths, the effective merged ceilings, and the owning tier for each active rule. When no policy files exist, behavior is unchanged.
+
 ### Capability Pre-Flight and Empty Tool Lists
 
 Capability pre-flight checks run prior to spawning to verify whether the resolved toolset can plausibly complete the task (for example, blocking an execution or test task that lacks `bash`, or a search task that lacks `find`, `ls`, `grep`, and `bash`). Passing `force: true` downgrades capability blocks to warnings, although requesting `outputFile` without a write tool remains a hard error.
@@ -277,6 +290,7 @@ All settings configured through slash commands persist across sessions.
 | `/brl-subagent depth` | Set the maximum recursion depth |
 | `/brl-subagent approval` | Set the default change approval mode |
 | `/brl-subagent sandbox` | Set the default execution sandbox (`none` / `os` / `docker`) |
+| `/brl-subagent policy` | View effective merged policy, loaded paths, and tier attribution |
 | `/brl-subagent completionnotify` | Set completion-push wake behaviour (`all` / `failed` / `off`) |
 | `/brl-subagent recovery` | Set recovery notice posture for interrupted runs (`offer` / `off`) |
 | `/brl-subagent costlimit` | Set the session cost limit |

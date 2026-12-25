@@ -41,8 +41,9 @@ _Generated from each `.development/decisions/NNNN-*.md` record by `npm run docs:
 | 0031 | [Managed ephemeral git worktrees (`gitMode: "worktree"`)](./0031-ephemeral-git-worktrees.md) | Accepted | 2026-12-19 |
 | 0032 | [Swapped-operations Tier 1 OS execution sandbox (`sandbox: "os"`)](./0032-os-execution-sandbox.md) | Accepted | 2026-12-20 |
 | 0033 | [Docker Tier 2 execution sandbox (`sandbox: "docker"`) and `dryRun` preview mode](./0033-docker-sandbox-and-dry-run.md) | Accepted | 2026-12-21 |
+| 0034 | [Declarative Policy-as-Code (Two-Tier Monotonic Pre-Spawn Governance)](./0034-declarative-policy-as-code.md) | Accepted | 2026-12-25 |
 
-**33 decisions** — every one is listed because a record without a heading/Status/Date fails CI.
+**34 decisions** — every one is listed because a record without a heading/Status/Date fails CI.
 
 <!-- END GENERATED: adr-index -->
 

@@ -73,7 +73,7 @@ exports[`config-menu golden (D11) > renders identically with current values popu
     ],
     [
       "dim",
-      "  (1/21)",
+      "  (1/22)",
     ],
     [
       "accent",
@@ -98,7 +98,7 @@ exports[`config-menu golden (D11) > renders identically with current values popu
     "  View Run History                Browse past subagent runs",
     "  View Live Monitor               Watch running subagents in real-time",
     "  View Observability Dashboard    Real-time metrics, SLA, errors, and cost trends",
-    "  (1/21)",
+    "  (1/22)",
     " ↑↓ navigate • enter select • esc cancel                                                            ",
     "────────────────────────────────────────────────────────────────────────────────────────────────────",
   ],

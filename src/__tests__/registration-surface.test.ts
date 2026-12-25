@@ -249,6 +249,7 @@ describe("the /brl-subagent command surface (issue #483)", () => {
 				"retry",
 				"completionnotify",
 				"recovery",
+				"policy",
 			]),
 		);
 		// A prefix filters; a non-matching prefix yields null (the pre-move

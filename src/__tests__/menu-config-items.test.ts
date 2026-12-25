@@ -1,4 +1,4 @@
-// Purpose: Pins the menu-polish U2 (umbrella #345) presentation contract — the 18 config rows,
+// Purpose: Pins the menu-polish U2 (umbrella #345) presentation contract — the 19 config rows,
 // the one `(current)` marker syntax, the seven choice-screen titles, and the five canonical input
 // prompts. Presentation-only: nothing here asserts behavior, keys, actions, or row order.
 import { describe, expect, it, vi } from "vitest";
@@ -52,6 +52,7 @@ const CONFIG_VALUES = [
 	"history",
 	"monitor",
 	"dashboard",
+	"policy",
 	"retry",
 	"preset",
 	"templates",
@@ -192,7 +193,7 @@ function makeUi(options: { select?: string | null; input?: string | null } = {})
 const noop = () => {};
 
 // ---------------------------------------------------------------------------
-// 1. Value-set pin (18 rows, frozen order) across 3 fixture states
+// 1. Value-set pin (19 rows, frozen order) across 3 fixture states
 // ---------------------------------------------------------------------------
 
 describe("getConfigMenuItems — value-set pin", () => {
@@ -203,15 +204,15 @@ describe("getConfigMenuItems — value-set pin", () => {
 	];
 
 	for (const [name, build] of states) {
-		it(`pins the 18 handler values and their order (${name})`, () => {
+		it(`pins the 19 handler values and their order (${name})`, () => {
 			expect(configValues(getConfigMenuItems(build()))).toEqual([...CONFIG_VALUES]);
 		});
 	}
 
-	it("pins exactly 18 handler values plus 2 dividers", () => {
+	it("pins exactly 19 handler values plus 2 dividers", () => {
 		const items = getConfigMenuItems(defaultsState());
-		expect(items).toHaveLength(20);
-		expect(configValues(items)).toHaveLength(18);
+		expect(items).toHaveLength(21);
+		expect(configValues(items)).toHaveLength(19);
 		expect(items.filter((i) => i.value.startsWith("__divider__:"))).toHaveLength(2);
 	});
 });
@@ -248,7 +249,7 @@ describe("config menu section dividers", () => {
 		expect(values.indexOf("reset")).toBeGreaterThan(values.indexOf("templates"));
 	});
 
-	it("never dispatches: divider values are absent from the 18 handler values", () => {
+	it("never dispatches: divider values are absent from the 19 handler values", () => {
 		const dividers = getConfigMenuItems(defaultsState()).filter((i) =>
 			i.value.startsWith("__divider__:"),
 		);
@@ -333,6 +334,7 @@ const PINNED_LABELS: Record<string, string> = {
 	history: "View Run History",
 	monitor: "View Live Monitor",
 	dashboard: "View Observability Dashboard",
+	policy: "View Effective Policy",
 	preset: "Browse Presets",
 	templates: "Browse Templates",
 	retry: "Retry Failed Run",
@@ -385,6 +387,7 @@ describe("config row descriptions use the canonical menu tokens", () => {
 				history: "Browse past subagent runs",
 				monitor: "Watch running subagents in real-time",
 				dashboard: "Real-time metrics, SLA, errors, and cost trends",
+				policy: "None",
 				preset: "0 built-in, 0 custom",
 				templates: "0 built-in, 0 custom",
 				retry: "Select a failed subagent to retry",
@@ -409,6 +412,7 @@ describe("config row descriptions use the canonical menu tokens", () => {
 				history: "Browse past subagent runs",
 				monitor: "Watch running subagents in real-time",
 				dashboard: "Real-time metrics, SLA, errors, and cost trends",
+				policy: "None",
 				preset: "1 built-in, 2 custom",
 				templates: "1 built-in, 2 custom",
 				retry: "Select a failed subagent to retry",
@@ -433,6 +437,7 @@ describe("config row descriptions use the canonical menu tokens", () => {
 				history: "Browse past subagent runs",
 				monitor: "Watch running subagents in real-time",
 				dashboard: "Real-time metrics, SLA, errors, and cost trends",
+				policy: "None",
 				preset: "0 built-in, 0 custom",
 				templates: "0 built-in, 0 custom",
 				retry: "Select a failed subagent to retry",

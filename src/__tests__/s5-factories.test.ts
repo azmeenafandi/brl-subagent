@@ -60,6 +60,7 @@ const tui = vi.hoisted(() => ({
 	showSLAConfig: vi.fn(),
 	showSLAStats: vi.fn(),
 	showComplianceMenu: vi.fn(),
+	showEffectivePolicy: vi.fn(),
 	showConfigMenu: vi.fn(),
 	showApprovalDialog: vi.fn(),
 	renderDelegateCall: vi.fn(() => "call"),
@@ -159,14 +160,19 @@ describe("createCommands — the /brl-subagent definition (ADR 0027 S5)", () => 
 			["sla", "showSLAConfig"],
 			["sla-stats", "showSLAStats"],
 			["compliance", "showComplianceMenu"],
+			["policy", "showEffectivePolicy"],
 		];
 		for (const [key, target] of routing) {
 			for (const spy of Object.values(tui)) spy.mockClear();
 			await command.handler(key, ctx);
 			expect(tui[target], `/${key} must reach ${target}`).toHaveBeenCalledTimes(1);
-			// The first two arguments are the per-call ctx and the runtime's own
-			// store — a factory-time capture would hand over a stale ctx here.
-			expect(tui[target].mock.calls[0].slice(0, 2)).toEqual([ctx, rt.state]);
+			// The first argument is the per-call ctx; state-driven menus also take the
+			// runtime's own store (policy inspection reads policy fresh from ctx.cwd).
+			if (target === "showEffectivePolicy") {
+				expect(tui[target].mock.calls[0].slice(0, 1)).toEqual([ctx]);
+			} else {
+				expect(tui[target].mock.calls[0].slice(0, 2)).toEqual([ctx, rt.state]);
+			}
 		}
 	});
 
