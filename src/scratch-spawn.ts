@@ -57,6 +57,7 @@ import {
 	ensureSandboxManifestParent,
 	ensureWorktreeParent,
 	markRunDone,
+	pruneContracts,
 	pruneRuns,
 	resolveRoot,
 	sandboxManifestPath,
@@ -121,6 +122,8 @@ export interface PrepareScratchOptions {
 	 * claimed from `pruneRuns`'s own best-effort contract.
 	 */
 	prune?: typeof pruneRuns;
+	/** Stale output-contract cleanup sweep, injected by tests only (production uses `pruneContracts`). */
+	pruneContracts?: typeof pruneContracts;
 }
 
 // ---------------------------------------------------------------------------
@@ -316,6 +319,11 @@ export function prepareContractParent(
 		return { ok: false, code: parent.code, message: parent.message };
 	}
 
+	const sweepContracts = options.pruneContracts ?? pruneContracts;
+	bestEffortPrune(parent.root, log, () =>
+		sweepContracts(parent.root, { exclude: [manifest.path, result.path] }),
+	);
+
 	return {
 		ok: true,
 		root: parent.root,
@@ -327,17 +335,21 @@ export function prepareContractParent(
 
 /** The retention sweep: report what it removed, never throw, never fail the spawn. */
 function pruneSettled(root: string, runDir: string, log: Logger, sweep: typeof pruneRuns): void {
+	bestEffortPrune(root, log, () => sweep(root, { exclude: runDir }));
+}
+
+function bestEffortPrune(root: string, log: Logger, sweep: () => { removed: string[]; kept: string[] }): void {
 	try {
-		const pruned = sweep(root, { exclude: runDir });
+		const pruned = sweep();
 		if (pruned.removed.length > 0) {
-			log.debug("scratch root: pruned settled run directories", {
+			log.debug("scratch root: pruned settled scratch artifacts", {
 				root,
 				removed: pruned.removed.length,
 				kept: pruned.kept.length,
 			});
 		}
 	} catch (error) {
-		// `pruneRuns` reports rather than throws by construction; this belt covers
+		// The sweeps report rather than throw by construction; this belt covers
 		// a future edit of that contract, because a sweep is never worth a run.
 		log.warn("scratch root: prune failed — the spawn continues", {
 			root,

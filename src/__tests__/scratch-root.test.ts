@@ -44,6 +44,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
 	BANK_FILENAME,
+	CONTRACTS_DIR,
 	DONE_MARKER,
 	KEEP_DAYS,
 	RUNS_DIR,
@@ -53,6 +54,7 @@ import {
 	ensureRunDir,
 	formatMode,
 	markRunDone,
+	pruneContracts,
 	pruneRuns,
 	resolveRoot,
 	type RootOptions,
@@ -710,6 +712,66 @@ describe("scratch root — the settle marker and retention", () => {
 	it("treats a missing runs directory as an empty sweep", () => {
 		const home = sandbox();
 		expect(pruneRuns(rootOf(home), { now: new Date("2026-01-31T00:00:00Z") })).toEqual({ removed: [], kept: [], failed: [] });
+	});
+
+	it("prunes stale contract sidecars, keeps fresh/excluded ones, and ignores symlinks and non-contract files", () => {
+		const home = sandbox();
+		const root = rootOf(home);
+		const contracts = join(root, CONTRACTS_DIR);
+		mkdirSync(contracts, { recursive: true, mode: 0o700 });
+		const now = new Date("2026-01-31T00:00:00Z");
+		const aged = new Date(now.getTime() - 15 * DAY_MS);
+		const fresh = new Date(now.getTime() - 5 * DAY_MS);
+		const write = (name: string, when: Date) => {
+			const path = join(contracts, name);
+			writeFileSync(path, "{}", { mode: 0o600 });
+			utimesSync(path, when, when);
+			return path;
+		};
+		const oldManifest = write("old.manifest.json", aged);
+		const oldResult = write("old.result.json", aged);
+		const freshManifest = write("fresh.manifest.json", fresh);
+		const current = write("current.manifest.json", aged);
+		const other = write("notes.txt", aged);
+		const target = join(WORK, `contract-link-target-${(counter += 1)}`);
+		writeFileSync(target, "{}", { mode: 0o600 });
+		utimesSync(target, aged, aged);
+		const link = join(contracts, "linked.manifest.json");
+		symlinkSync(target, link);
+
+		const result = pruneContracts(root, { now, exclude: [current] });
+		expect(result.removed.sort()).toEqual([oldManifest, oldResult].sort());
+		expect(result.kept).toEqual(expect.arrayContaining([freshManifest, current]));
+		expect(result.failed).toEqual([]);
+		expect(existsSync(oldManifest)).toBe(false);
+		expect(existsSync(oldResult)).toBe(false);
+		expect(existsSync(freshManifest)).toBe(true);
+		expect(existsSync(current)).toBe(true);
+		expect(existsSync(other)).toBe(true);
+		expect(lstatSync(link).isSymbolicLink()).toBe(true);
+		expect(existsSync(target)).toBe(true);
+	});
+
+	it("reports a contract removal failure instead of throwing and treats a missing contracts dir as empty", () => {
+		const home = sandbox();
+		const root = rootOf(home);
+		const contracts = join(root, CONTRACTS_DIR);
+		mkdirSync(contracts, { recursive: true, mode: 0o700 });
+		const now = new Date("2026-01-31T00:00:00Z");
+		const old = join(contracts, "blocked.manifest.json");
+		writeFileSync(old, "{}", { mode: 0o600 });
+		const when = new Date(now.getTime() - 30 * DAY_MS);
+		utimesSync(old, when, when);
+		const result = pruneContracts(root, {
+			now,
+			remove: () => {
+				throw Object.assign(new Error("device busy"), { code: "EBUSY" });
+			},
+		});
+		expect(result.removed).toEqual([]);
+		expect(result.failed).toEqual([{ path: old, message: "EBUSY" }]);
+		expect(existsSync(old)).toBe(true);
+		expect(pruneContracts(rootOf(sandbox()), { now })).toEqual({ removed: [], kept: [], failed: [] });
 	});
 });
 

@@ -1050,6 +1050,74 @@ export function pruneRuns(root: string, options: PruneOptions = {}): PruneResult
 	return result;
 }
 
+/** `pruneContracts`'s inputs: stale manifest/result sidecars older than `keepDays` are removed. */
+export interface PruneContractsOptions {
+	now?: Date;
+	keepDays?: number;
+	/** Current run's manifest/result paths — never pruned. */
+	exclude?: readonly string[];
+	/** Test seam for the one best-effort operation: the default is a forced unlink. */
+	remove?: (path: string) => void;
+}
+
+const CONTRACT_FILE_SUFFIXES = [".manifest.json", ".result.json"] as const;
+
+function isContractFileName(name: string): boolean {
+	return CONTRACT_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix));
+}
+
+/**
+ * Prune stale per-run output-contract manifests and result sidecars under `<root>/contracts`.
+ * Contracts are unlinked by the parent's `finally` on normal settle, so a file older than
+ * `keepDays` belongs to a run whose parent died (for example SIGKILL); run ids are random
+ * UUIDs, so a later run cannot overwrite it and the leak would otherwise be permanent.
+ *
+ * Best effort by construction: a missing directory, an unreadable entry and a failed removal
+ * are reported, never thrown — this sweep runs on the spawn path.
+ */
+export function pruneContracts(root: string, options: PruneContractsOptions = {}): PruneResult {
+	const now = options.now ?? new Date();
+	const keepDays = options.keepDays ?? KEEP_DAYS;
+	const cutoff = now.getTime() - keepDays * DAY_MS;
+	const excluded = new Set((options.exclude ?? []).map((path) => resolve(path)));
+	const remove = options.remove ?? ((path: string) => rmSync(path, { force: true }));
+	const contractsDir = join(resolve(root), CONTRACTS_DIR);
+	const result: PruneResult = { removed: [], kept: [], failed: [] };
+	let entries;
+	try {
+		entries = readdirSync(contractsDir, { withFileTypes: true });
+	} catch {
+		return result;
+	}
+	for (const entry of entries) {
+		if (!entry.isFile() || !isContractFileName(entry.name)) continue;
+		const filePath = join(contractsDir, entry.name);
+		if (excluded.has(resolve(filePath))) {
+			result.kept.push(filePath);
+			continue;
+		}
+		let stats: Stats;
+		try {
+			stats = lstatSync(filePath);
+		} catch (error) {
+			result.failed.push({ path: filePath, message: codeOf(error) || describe(error) });
+			continue;
+		}
+		if (!stats.isFile() || stats.isSymbolicLink()) continue;
+		if (stats.mtimeMs > cutoff) {
+			result.kept.push(filePath);
+			continue;
+		}
+		try {
+			remove(filePath);
+			result.removed.push(filePath);
+		} catch (error) {
+			result.failed.push({ path: filePath, message: codeOf(error) || describe(error) });
+		}
+	}
+	return result;
+}
+
 /** The bank's path inside a run directory — one definition, so the writer and the reader cannot drift. */
 export function bankPath(runDir: string): string {
 	return join(runDir, BANK_FILENAME);
