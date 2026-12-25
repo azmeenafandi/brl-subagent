@@ -27,6 +27,17 @@ type PresetSchemaResolution =
 	| { ok: true; schema?: Record<string, unknown> }
 	| { ok: false; error: string };
 
+/** True when `target` resolves strictly inside `baseDir` (not the directory itself or a sibling). */
+function isStrictlyInsideDir(baseDir: string, target: string): boolean {
+	const rel = path.relative(baseDir, target);
+	return (
+		rel !== "" &&
+		rel !== ".." &&
+		!rel.startsWith(`..${path.sep}`) &&
+		!path.isAbsolute(rel)
+	);
+}
+
 /**
  * Resolve one preset's `outputSchema` (single-line inline JSON) or
  * `outputSchemaFile` (sibling JSON file contained in the preset `.md`
@@ -69,16 +80,14 @@ function resolvePresetOutputSchema(
 	const sourceFile = path.resolve(filePath ?? fileName);
 	const baseDir = path.dirname(sourceFile);
 	const target = path.resolve(baseDir, raw);
-	const rel = path.relative(baseDir, target);
-	if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+	if (!isStrictlyInsideDir(baseDir, target)) {
 		return { ok: false, error: `outputSchemaFile "${raw}" escapes the preset directory` };
 	}
 	let content: string;
 	try {
 		const realBase = fs.realpathSync(baseDir);
 		const realTarget = fs.realpathSync(target);
-		const realRel = path.relative(realBase, realTarget);
-		if (realRel === "" || realRel.startsWith("..") || path.isAbsolute(realRel)) {
+		if (!isStrictlyInsideDir(realBase, realTarget)) {
 			return {
 				ok: false,
 				error: `outputSchemaFile "${raw}" resolves outside the preset directory`,

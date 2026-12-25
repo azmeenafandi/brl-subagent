@@ -404,6 +404,27 @@ describe("preset outputSchema / outputSchemaFile loading (#705 M1)", () => {
 		expect(loaded).toEqual([]);
 		expect(warnings.length).toBeGreaterThanOrEqual(4);
 	});
+
+	it("accepts a contained dot-dot-prefixed schema file and rejects symlink escapes", () => {
+		const cwd = makeDir();
+		const dir = path.join(cwd, ".pi", "brl-subagent", "presets");
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, "..foo.json"), JSON.stringify(SCHEMA));
+		writePreset(cwd, "dotfile-oc", ["name: dotfile-oc", "outputSchemaFile: ..foo.json"]);
+
+		const outside = path.join(cwd, "outside.json");
+		fs.writeFileSync(outside, JSON.stringify(ALT_SCHEMA));
+		fs.symlinkSync(outside, path.join(dir, "linked.json"));
+		writePreset(cwd, "symlink-oc", ["name: symlink-oc", "outputSchemaFile: linked.json"]);
+
+		const warnings: unknown[] = [];
+		const loaded = loadCustomPresets(cwd, {
+			debug() {}, info() {}, warn: (m: string, d?: unknown) => warnings.push([m, d]), error() {},
+		} as never);
+		expect(loaded.map((p) => p.name)).toEqual(["dotfile-oc"]);
+		expect(loaded[0]?.outputSchema).toEqual(SCHEMA);
+		expect(warnings.some((w) => JSON.stringify(w).includes("resolves outside"))).toBe(true);
+	});
 });
 
 describe("structuredOutput surfacing (#705 M1)", () => {
