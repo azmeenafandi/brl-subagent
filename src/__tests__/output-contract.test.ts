@@ -173,6 +173,158 @@ describe("validateOutputSchema (pre-spawn fail closed)", () => {
 		expect(validateOutputValue(validated.schema, { value: "ok" }).ok).toBe(true);
 		expect(validateOutputValue(validated.schema, { value: 1 }).ok).toBe(false);
 	});
+
+	it("returns ok:false instead of throwing on malformed percent-encoding and cyclic schemas", () => {
+		for (const ref of ["#/$defs/%ZZ", "#/$defs/%2"]) {
+			let result: ReturnType<typeof validateOutputSchema> | undefined;
+			expect(() => {
+				result = validateOutputSchema({
+					type: "object",
+					$defs: { "a/b": { type: "string" } },
+					properties: { value: { $ref: ref } },
+				});
+			}).not.toThrow();
+			expect(result?.ok, ref).toBe(false);
+			if (result && !result.ok) {
+				expect(result.error).toMatch(/dangling local \$ref/);
+				expect(result.error).toMatch(/percent-encoding|URI malformed/i);
+			}
+		}
+
+		const cyclic: Record<string, unknown> = {
+			type: "object",
+			$defs: { "a/b": { type: "string" } },
+			properties: { value: { $ref: "#/$defs/a%2Fb" } },
+		};
+		(cyclic.properties as Record<string, unknown>).self = cyclic;
+		let cyclicResult: ReturnType<typeof validateOutputSchema> | undefined;
+		expect(() => {
+			cyclicResult = validateOutputSchema(cyclic);
+		}).not.toThrow();
+		expect(cyclicResult?.ok).toBe(false);
+		if (cyclicResult && !cyclicResult.ok) {
+			expect(cyclicResult.error).toMatch(/JSON-serializable|cyclic/i);
+		}
+
+		// Acyclic control with the same encoded pointer stays accepted.
+		expect(
+			validateOutputSchema({
+				type: "object",
+				$defs: { "a/b": { type: "string" } },
+				properties: { value: { $ref: "#/$defs/a%2Fb" } },
+			}).ok,
+		).toBe(true);
+	});
+
+	it("gates remote and dangling $dynamicRef/$recursiveRef pre-spawn like live validation", () => {
+		const remoteDynamic = validateOutputSchema({
+			type: "object",
+			properties: { value: { $dynamicRef: "https://ex.com/s.json#dn" } },
+		});
+		expect(remoteDynamic.ok).toBe(false);
+		if (!remoteDynamic.ok) expect(remoteDynamic.error).toMatch(/remote \$dynamicRef/);
+
+		const danglingDynamic = validateOutputSchema({
+			type: "object",
+			properties: { value: { $dynamicRef: "#nope" } },
+		});
+		expect(danglingDynamic.ok).toBe(false);
+		if (!danglingDynamic.ok) expect(danglingDynamic.error).toMatch(/dangling local \$dynamicRef/);
+
+		const remoteRecursive = validateOutputSchema({
+			type: "object",
+			properties: { value: { $recursiveRef: "https://ex.com/s.json#nope" } },
+		});
+		expect(remoteRecursive.ok).toBe(false);
+		if (!remoteRecursive.ok) expect(remoteRecursive.error).toMatch(/remote \$recursiveRef/);
+
+		const danglingRecursive = validateOutputSchema({
+			type: "object",
+			properties: { value: { $recursiveRef: "#nope" } },
+		});
+		expect(danglingRecursive.ok).toBe(false);
+		if (!danglingRecursive.ok) expect(danglingRecursive.error).toMatch(/dangling local \$recursiveRef/);
+
+		const validDynamic = validateOutputSchema({
+			type: "object",
+			$defs: { named: { $dynamicAnchor: "dn", type: "string" } },
+			properties: { value: { $dynamicRef: "#dn" } },
+		});
+		expect(validDynamic.ok).toBe(true);
+		if (validDynamic.ok) {
+			expect(validateOutputValue(validDynamic.schema, { value: "ok" }).ok).toBe(true);
+			expect(validateOutputValue(validDynamic.schema, { value: 1 }).ok).toBe(false);
+		}
+
+		const validRecursive = validateOutputSchema({
+			type: "object",
+			properties: { value: { $recursiveRef: "#" } },
+		});
+		expect(validRecursive.ok).toBe(true);
+		if (validRecursive.ok) {
+			expect(validateOutputValue(validRecursive.schema, { value: {} }).ok).toBe(true);
+			expect(validateOutputValue(validRecursive.schema, { value: "ok" }).ok).toBe(false);
+		}
+	});
+
+	it("resolves pointer $refs into data positions like live TypeBox", () => {
+		const constTarget = validateOutputSchema({
+			type: "object",
+			properties: {
+				kind: { const: { type: "string" } },
+				value: { $ref: "#/properties/kind/const" },
+			},
+		});
+		expect(constTarget.ok).toBe(true);
+		if (constTarget.ok) {
+			expect(validateOutputValue(constTarget.schema, { value: "ok" }).ok).toBe(true);
+			expect(validateOutputValue(constTarget.schema, { value: 1 }).ok).toBe(false);
+		}
+
+		const enumTarget = validateOutputSchema({
+			type: "object",
+			properties: {
+				kind: { enum: [{ type: "string" }] },
+				value: { $ref: "#/properties/kind/enum/0" },
+			},
+		});
+		expect(enumTarget.ok).toBe(true);
+		if (enumTarget.ok) {
+			expect(validateOutputValue(enumTarget.schema, { value: "ok" }).ok).toBe(true);
+			expect(validateOutputValue(enumTarget.schema, { value: 1 }).ok).toBe(false);
+		}
+
+		const nonSchemaTarget = validateOutputSchema({
+			type: "object",
+			properties: {
+				kind: { const: "str" },
+				value: { $ref: "#/properties/kind/const" },
+			},
+		});
+		expect(nonSchemaTarget.ok).toBe(false);
+		if (!nonSchemaTarget.ok) {
+			expect(nonSchemaTarget.error).toMatch(/dangling local \$ref/);
+			expect(nonSchemaTarget.error).toMatch(/not a schema/i);
+		}
+	});
+
+	it("rewrites encoded pointers at every position of a shared DAG subschema", () => {
+		const sharedRef = { $ref: "#/$defs/a%2Fb" };
+		const validated = validateOutputSchema({
+			type: "object",
+			$defs: { "a/b": { type: "string" } },
+			properties: { x: sharedRef, y: sharedRef },
+		});
+		expect(validated.ok).toBe(true);
+		if (!validated.ok) return;
+		const properties = validated.schema.properties as Record<string, Record<string, unknown>>;
+		expect(properties.x.$ref).not.toContain("%2F");
+		expect(properties.y.$ref).toBe(properties.x.$ref);
+		expect(validateOutputValue(validated.schema, { x: "ok", y: "ok" }).ok).toBe(true);
+		expect(validateOutputValue(validated.schema, { x: "ok" }).ok).toBe(true);
+		expect(validateOutputValue(validated.schema, { y: "ok" }).ok).toBe(true);
+		expect(validateOutputValue(validated.schema, { x: "ok", y: 1 }).ok).toBe(false);
+	});
 });
 
 describe("validateOutputValue (live validation + 256 KB cap)", () => {

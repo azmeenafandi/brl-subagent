@@ -223,13 +223,23 @@ function projectSchemaNode(value: unknown, seen: WeakMap<object, unknown>): unkn
 	return projected;
 }
 
+type ReferenceKeyword = (typeof SCHEMA_REFERENCE_KEYWORDS)[number];
+
 interface LocalRefUse {
 	path: string;
+	keyword: ReferenceKeyword;
 	ref: string;
+	detail?: string;
+}
+
+interface RemoteRefUse {
+	path: string;
+	keyword: ReferenceKeyword;
+	value: unknown;
 }
 
 interface SchemaRefAnalysis {
-	remoteRef?: string;
+	remoteRef?: RemoteRefUse;
 	danglingRef?: LocalRefUse;
 	/** Local refs that need canonical pointer rewriting for TypeBox live parity. */
 	rewrites: Map<string, string>;
@@ -250,78 +260,157 @@ function canonicalizeEncodedPointerRef(ref: string): string | undefined {
 	return `#/${segments.join("/")}`;
 }
 
-function resolveProjectedRef(
-	root: Record<string, unknown>,
-	ancestry: readonly unknown[],
+type RefAttempt = { ok: true; target: unknown } | { ok: false; error: string };
+
+function describeRefResolutionError(error: unknown): string {
+	const message = error instanceof Error ? error.message : String(error);
+	if (error instanceof URIError) {
+		return `invalid percent-encoding or malformed local reference (${message})`;
+	}
+	if (error instanceof RangeError) {
+		return `reference resolution failed (${message}); the schema may be cyclic or excessively deep`;
+	}
+	return `reference resolution failed (${message})`;
+}
+
+function resolveLocalRef(
+	rawRoot: Record<string, unknown>,
+	rawAncestry: readonly unknown[],
+	projectedRoot: Record<string, unknown>,
+	projectedAncestry: readonly unknown[],
+	keyword: ReferenceKeyword,
 	ref: string,
-): { resolved: boolean; canonical?: string } {
-	const tryResolve = (candidate: string): unknown => {
-		const stack = new Stack({}, root as never);
-		for (const node of ancestry) stack.Push(node as never);
-		return stack.Ref({ $ref: candidate } as never);
+): { resolved: boolean; canonical?: string; error?: string } {
+	// Pointer refs resolve against the raw schema tree so data-position targets
+	// match live TypeBox; anchor refs resolve against the projection so data
+	// values cannot declare anchors/ids.
+	const useRawTree = ref.startsWith("#/");
+	const root = useRawTree ? rawRoot : projectedRoot;
+	const ancestry = useRawTree ? rawAncestry : projectedAncestry;
+	const tryResolve = (candidate: string): RefAttempt => {
+		try {
+			const stack = new Stack({}, root as never);
+			for (const node of ancestry) stack.Push(node as never);
+			const reference = { [keyword]: candidate } as never;
+			let target: unknown;
+			if (keyword === "$ref") target = stack.Ref(reference);
+			else if (keyword === "$dynamicRef") target = stack.DynamicRef(reference);
+			else target = stack.RecursiveRef(reference);
+			return { ok: true, target };
+		} catch (error) {
+			return { ok: false, error: describeRefResolutionError(error) };
+		}
 	};
-	let target = tryResolve(ref);
+	const first = tryResolve(ref);
+	if (!first.ok) return { resolved: false, error: first.error };
+	let target = first.target;
 	if (target === undefined) {
 		const canonical = canonicalizeEncodedPointerRef(ref);
 		if (canonical !== undefined && canonical !== ref) {
-			target = tryResolve(canonical);
-			if (target !== undefined) return { resolved: IsSchema(target), canonical };
+			const second = tryResolve(canonical);
+			if (!second.ok) return { resolved: false, error: second.error };
+			target = second.target;
+			if (target !== undefined) {
+				if (!IsSchema(target)) {
+					return {
+						resolved: false,
+						error: "resolved local reference target is not a schema; live validation would reject every payload",
+					};
+				}
+				return { resolved: true, canonical };
+			}
 		}
 	}
-	return { resolved: target !== undefined && IsSchema(target) };
+	if (target === undefined) return { resolved: false };
+	if (!IsSchema(target)) {
+		return {
+			resolved: false,
+			error: "resolved local reference target is not a schema; live validation would reject every payload",
+		};
+	}
+	return { resolved: true };
 }
 
 function analyzeSchemaRefs(root: Record<string, unknown>): SchemaRefAnalysis {
-	const projected = projectSchemaNode(root, new WeakMap()) as Record<string, unknown>;
-	let remoteRef: string | undefined;
+	const projectedByRaw = new WeakMap<object, unknown>();
+	const projected = projectSchemaNode(root, projectedByRaw) as Record<string, unknown>;
+	let remoteRef: RemoteRefUse | undefined;
 	let danglingRef: LocalRefUse | undefined;
 	const rewrites = new Map<string, string>();
-	const seen = new WeakSet<object>();
-	const visit = (node: unknown, path: string, ancestors: readonly unknown[]): void => {
+	const visit = (
+		node: unknown,
+		path: string,
+		rawAncestors: readonly object[],
+		projectedAncestors: readonly unknown[],
+	): void => {
 		if (!isRecord(node)) return;
-		if (seen.has(node)) return;
-		seen.add(node);
-		const ancestry = [...ancestors, node];
-		if (Object.prototype.hasOwnProperty.call(node, "$ref")) {
-			const value = node.$ref;
-			const refPath = `${path}/$ref`;
-			if (value !== undefined && !isLocalRef(value)) {
-				remoteRef ??= `${refPath} is ${JSON.stringify(value)}`;
-			} else if (typeof value === "string" && isLocalRef(value)) {
-				const resolution = resolveProjectedRef(projected, ancestry, value);
+		if (rawAncestors.includes(node)) return;
+		const projectedNode = projectedByRaw.get(node) ?? node;
+		const nextRawAncestors = [...rawAncestors, node];
+		const nextProjectedAncestors = [...projectedAncestors, projectedNode];
+		for (const keyword of SCHEMA_REFERENCE_KEYWORDS) {
+			if (!Object.prototype.hasOwnProperty.call(node, keyword)) continue;
+			const value = node[keyword];
+			if (value === undefined) continue;
+			const refPath = `${path}/${keyword}`;
+			if (typeof value === "string" && isLocalRef(value)) {
+				const resolution = resolveLocalRef(
+					root,
+					nextRawAncestors,
+					projected,
+					nextProjectedAncestors,
+					keyword,
+					value,
+				);
 				if (!resolution.resolved) {
-					danglingRef ??= { path: refPath, ref: value };
+					danglingRef ??= {
+						path: refPath,
+						keyword,
+						ref: value,
+						...(resolution.error !== undefined ? { detail: resolution.error } : {}),
+					};
 				} else if (resolution.canonical !== undefined) {
 					rewrites.set(refPath, resolution.canonical);
 				}
+			} else {
+				remoteRef ??= { path: refPath, keyword, value };
 			}
 		}
 		for (const child of schemaChildEntries(node)) {
-			visit(child.value, `${path}/${child.pathSuffix}`, ancestry);
+			visit(child.value, `${path}/${child.pathSuffix}`, nextRawAncestors, nextProjectedAncestors);
 		}
 	};
-	visit(projected, "$", []);
-	return { ...(remoteRef !== undefined ? { remoteRef } : {}), ...(danglingRef !== undefined ? { danglingRef } : {}), rewrites };
+	visit(root, "$", [], []);
+	return {
+		...(remoteRef !== undefined ? { remoteRef } : {}),
+		...(danglingRef !== undefined ? { danglingRef } : {}),
+		rewrites,
+	};
 }
 
 function rewriteSchemaRefs(
 	schema: unknown,
 	rewrites: ReadonlyMap<string, string>,
 	path = "$",
+	ancestors: readonly object[] = [],
 ): unknown {
 	if (!isRecord(schema)) return schema;
+	if (ancestors.includes(schema)) return schema;
+	const nextAncestors = [...ancestors, schema];
 	let changed = false;
 	const next: Record<string, unknown> = { ...schema };
-	const rewritten = rewrites.get(`${path}/$ref`);
-	if (rewritten !== undefined) {
-		next.$ref = rewritten;
-		changed = true;
+	for (const keyword of SCHEMA_REFERENCE_KEYWORDS) {
+		const rewritten = rewrites.get(`${path}/${keyword}`);
+		if (rewritten !== undefined) {
+			next[keyword] = rewritten;
+			changed = true;
+		}
 	}
 	for (const [keyword, kind] of SCHEMA_CHILD_KEYWORDS) {
 		if (!Object.prototype.hasOwnProperty.call(schema, keyword)) continue;
 		const value = schema[keyword];
 		const visitChild = (child: unknown, childPath: string): unknown =>
-			rewriteSchemaRefs(child, rewrites, childPath);
+			rewriteSchemaRefs(child, rewrites, childPath, nextAncestors);
 		let nextValue = value;
 		if (kind === "single") {
 			if (isSchemaNodeValue(value)) {
@@ -368,12 +457,27 @@ function rewriteSchemaRefs(
  * (`#/...` and anchor names) are allowed; any other URL or path would escape
  * the contract, so it fails closed pre-spawn.
  */
-function findRemoteRef(analysis: SchemaRefAnalysis): string | undefined {
+function findRemoteRef(analysis: SchemaRefAnalysis): RemoteRefUse | undefined {
 	return analysis.remoteRef;
 }
 
 function findDanglingLocalRef(analysis: SchemaRefAnalysis): LocalRefUse | undefined {
 	return analysis.danglingRef;
+}
+
+function serializeSchema(schema: Record<string, unknown>):
+	| { ok: true; serialized: string }
+	| { ok: false; error: string } {
+	try {
+		const text = JSON.stringify(schema);
+		if (typeof text !== "string") {
+			return { ok: false, error: "outputSchema must be JSON-serializable" };
+		}
+		return { ok: true, serialized: text };
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		return { ok: false, error: `outputSchema must be JSON-serializable (${reason})` };
+	}
 }
 
 /**
@@ -403,45 +507,47 @@ export function validateOutputSchema(raw: unknown): ValidateOutputSchemaResult {
 			issues: [{ path: "$/type", message: 'must be "object"' }],
 		};
 	}
+	// Reject non-serializable (including cyclic) schema objects before any
+	// TypeBox resolution walk can recurse over them.
+	const rawSerialization = serializeSchema(raw);
+	if (!rawSerialization.ok) {
+		return {
+			ok: false,
+			error: rawSerialization.error,
+			issues: [{ path: "$", message: "must be JSON-serializable" }],
+		};
+	}
 	const analysis = analyzeSchemaRefs(raw);
 	const remoteRef = findRemoteRef(analysis);
 	if (remoteRef) {
 		return {
 			ok: false,
-			error: `outputSchema contains a remote $ref URL at ${remoteRef}; only local #/... references are supported`,
-			issues: [{ path: `${remoteRef.split(" ")[0]}`, message: "remote $ref URLs are not supported" }],
+			error: `outputSchema contains a remote ${remoteRef.keyword} URL at ${remoteRef.path} is ${JSON.stringify(remoteRef.value)}; only local #/... references are supported`,
+			issues: [{ path: remoteRef.path, message: `remote ${remoteRef.keyword} URLs are not supported` }],
 		};
 	}
 	const danglingRef = findDanglingLocalRef(analysis);
 	if (danglingRef) {
+		const detail = danglingRef.detail !== undefined ? ` (${danglingRef.detail})` : "";
 		return {
 			ok: false,
-			error: `outputSchema contains a dangling local $ref ${JSON.stringify(danglingRef.ref)} at ${danglingRef.path}; local references must resolve within the schema`,
-			issues: [{ path: danglingRef.path, message: `unresolved local $ref ${JSON.stringify(danglingRef.ref)}` }],
+			error: `outputSchema contains a dangling local ${danglingRef.keyword} ${JSON.stringify(danglingRef.ref)} at ${danglingRef.path}${detail}; local references must resolve within the schema`,
+			issues: [{ path: danglingRef.path, message: `unresolved local ${danglingRef.keyword} ${JSON.stringify(danglingRef.ref)}${detail}` }],
 		};
 	}
 	const schema =
 		analysis.rewrites.size > 0
 			? (rewriteSchemaRefs(raw, analysis.rewrites) as Record<string, unknown>)
 			: raw;
-	let serialized: string;
-	try {
-		const text = JSON.stringify(schema);
-		if (typeof text !== "string") {
-			return {
-				ok: false,
-				error: "outputSchema must be JSON-serializable",
-				issues: [{ path: "$", message: "must be JSON-serializable" }],
-			};
-		}
-		serialized = text;
-	} catch (error) {
+	const serialization = serializeSchema(schema);
+	if (!serialization.ok) {
 		return {
 			ok: false,
-			error: `outputSchema must be JSON-serializable (${error instanceof Error ? error.message : String(error)})`,
+			error: serialization.error,
 			issues: [{ path: "$", message: "must be JSON-serializable" }],
 		};
 	}
+	const serialized = serialization.serialized;
 	try {
 		Check(schema as never, {});
 		Errors(schema as never, {});
