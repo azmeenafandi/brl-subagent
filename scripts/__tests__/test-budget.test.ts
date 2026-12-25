@@ -940,7 +940,9 @@ describe("main — the two streams and the exit codes", () => {
 		// by `sandbox-core.test.ts`, so the src floor follows the tree 68 → 71.
 		// Re-pointed by #684 (M3): `sandbox-docker.ts`, reached by `sandbox-docker.test.ts`,
 		// so the src floor follows the tree 71 → 73 (sandbox-extension landed earlier at 72).
-		expect(/\bsrc (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["73", "73"]);
+		// Re-pointed by #704 (Milestone 1 Unit 1): `policy.ts`, reached by `policy.test.ts`,
+		// so the src floor follows the tree 73 → 74.
+		expect(/\bsrc (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["74", "74"]);
 		// Re-pointed by #591: `scripts/require-executed.mjs` is a new source module, and the floor is
 		// "every module reachable" — its test imports it, so 14 becomes 15 rather than the floor relaxing.
 		// Re-pointed by #606 (Unit 1): `verify-dispatch-header.mjs` joins the scripts surface and its test
