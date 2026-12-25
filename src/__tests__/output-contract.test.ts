@@ -1,0 +1,218 @@
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+	OUTPUT_CONTRACT_MAX_BYTES,
+	captureFallbackStructuredOutput,
+	extractStructuredOutput,
+	formatStructuredOutputSummary,
+	readOutputContractManifest,
+	readOutputContractResult,
+	removeOutputContractArtifacts,
+	validateOutputSchema,
+	validateOutputValue,
+	writeOutputContractManifest,
+	writeOutputContractResult,
+} from "../output-contract";
+import { __setScratchRoot } from "../scratch-spawn";
+
+const dirs: string[] = [];
+function temp(prefix: string): string {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	dirs.push(dir);
+	return dir;
+}
+afterEach(() => {
+	__setScratchRoot(undefined);
+	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const SCHEMA = {
+	type: "object",
+	properties: {
+		name: { type: "string" },
+		age: { type: "integer" },
+		tags: { type: "array", items: { type: "string" } },
+	},
+	required: ["name", "age"],
+	additionalProperties: false,
+} as const;
+
+describe("validateOutputSchema (pre-spawn fail closed)", () => {
+	it("accepts a top-level object JSON Schema and rejects boolean/non-object/non-object-type schemas", () => {
+		expect(validateOutputSchema(SCHEMA).ok).toBe(true);
+		expect(validateOutputSchema(true).ok).toBe(false);
+		expect(validateOutputSchema(false).ok).toBe(false);
+		expect(validateOutputSchema(null).ok).toBe(false);
+		expect(validateOutputSchema([]).ok).toBe(false);
+		expect(validateOutputSchema("object").ok).toBe(false);
+		expect(validateOutputSchema({ type: "string" }).ok).toBe(false);
+		expect(validateOutputSchema({ properties: {} }).ok).toBe(false);
+	});
+
+	it("rejects remote $ref URLs and accepts local fragment refs", () => {
+		const remote = validateOutputSchema({
+			type: "object",
+			properties: { a: { $ref: "https://example.com/schema.json" } },
+		});
+		expect(remote.ok).toBe(false);
+		if (!remote.ok) expect(remote.error).toMatch(/remote \$ref/i);
+		const local = validateOutputSchema({
+			type: "object",
+			$defs: { n: { type: "number" } },
+			properties: { a: { $ref: "#/$defs/n" } },
+		});
+		expect(local.ok).toBe(true);
+	});
+});
+
+describe("validateOutputValue (live validation + 256 KB cap)", () => {
+	it("accepts valid payloads and reports exact JSON paths for invalid/missing fields", () => {
+		const ok = validateOutputValue(SCHEMA, { name: "Ada", age: 36, tags: ["x"] });
+		expect(ok.ok).toBe(true);
+		const missing = validateOutputValue(SCHEMA, { name: "Ada" });
+		expect(missing.ok).toBe(false);
+		if (!missing.ok) {
+			expect(missing.error).toContain("/age");
+			expect(missing.error).toMatch(/required/i);
+		}
+		const wrong = validateOutputValue(SCHEMA, { name: "Ada", age: "old", tags: [1] });
+		expect(wrong.ok).toBe(false);
+		if (!wrong.ok) {
+			expect(wrong.error).toContain("/age");
+			expect(wrong.error).toContain("/tags/0");
+		}
+	});
+
+	it("rejects payloads over 256 KB serialized with an actionable size error", () => {
+		const huge = { name: "x".repeat(OUTPUT_CONTRACT_MAX_BYTES), age: 1 };
+		const result = validateOutputValue(SCHEMA, huge);
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.sizeExceeded).toBe(true);
+			expect(result.error).toMatch(/256 KB/);
+		}
+	});
+});
+
+describe("extractStructuredOutput (strict D2 fallback)", () => {
+	it("accepts a single raw JSON value", () => {
+		expect(extractStructuredOutput('{"name":"Ada","age":36}')).toEqual({
+			ok: true,
+			value: { name: "Ada", age: 36 },
+			source: "raw",
+		});
+	});
+
+	it("accepts one fenced json block, with or without benign prose", () => {
+		expect(extractStructuredOutput('```json\n{"a":1}\n```')).toEqual({
+			ok: true,
+			value: { a: 1 },
+			source: "fence",
+		});
+		expect(extractStructuredOutput('Here is the result:\n```json\n{"a":1}\n```')).toEqual({
+			ok: true,
+			value: { a: 1 },
+			source: "fence",
+		});
+	});
+
+	it("fails closed on ambiguous prose, multiple blocks, non-json fences, and malformed JSON", () => {
+		expect(extractStructuredOutput("the result is roughly {\"a\": 1}").ok).toBe(false);
+		expect(extractStructuredOutput('{"a":1}\n{"a":2}').ok).toBe(false);
+		expect(extractStructuredOutput('```json\n{"a":1}\n```\n```json\n{"a":1}\n```').ok).toBe(false);
+		expect(extractStructuredOutput('```ts\nconst a = 1\n```').ok).toBe(false);
+		expect(extractStructuredOutput('```json\n{bad}\n```').ok).toBe(false);
+		expect(extractStructuredOutput('').ok).toBe(false);
+	});
+});
+
+describe("captureFallbackStructuredOutput (outputFile or final text)", () => {
+	it("prefers a readable outputFile, else falls back to final assistant text, and validates", () => {
+		const dir = temp("brl-oc-fallback-");
+		const file = join(dir, "out.json");
+		writeFileSync(file, JSON.stringify({ name: "File", age: 1 }));
+		const fromFile = captureFallbackStructuredOutput({
+			schema: SCHEMA,
+			outputFile: file,
+			finalText: JSON.stringify({ name: "Text", age: 2 }),
+		});
+		expect(fromFile.ok).toBe(true);
+		if (fromFile.ok) {
+			expect(fromFile.source).toBe("outputFile");
+			expect(fromFile.value).toEqual({ name: "File", age: 1 });
+		}
+		const fromText = captureFallbackStructuredOutput({
+			schema: SCHEMA,
+			outputFile: join(dir, "missing.json"),
+			finalText: '```json\n{"name":"Text","age":2}\n```',
+		});
+		expect(fromText.ok).toBe(true);
+		if (fromText.ok) expect(fromText.source).toBe("text");
+		const invalid = captureFallbackStructuredOutput({
+			schema: SCHEMA,
+			finalText: JSON.stringify({ name: "NoAge" }),
+		});
+		expect(invalid.ok).toBe(false);
+		if (!invalid.ok) expect(invalid.error).toContain("/age");
+	});
+});
+
+describe("0o600 manifest/result I/O under <scratch-root>/contracts", () => {
+	it("writes and reads manifest/result atomically, enforces owner-only mode and O_NOFOLLOW, and removes both", () => {
+		const scratch = temp("brl-oc-scratch-");
+		__setScratchRoot(scratch);
+		const runId = "11111111-1111-4111-8111-111111111111";
+		const written = writeOutputContractManifest({ runId, schema: SCHEMA });
+		expect(written.ok).toBe(true);
+		if (!written.ok) return;
+		expect(written.manifestPath).toContain(join("contracts", `${runId}.manifest.json`));
+		expect(written.resultPath).toContain(join("contracts", `${runId}.result.json`));
+		expect(statSync(written.manifestPath).mode & 0o777).toBe(0o600);
+		expect(statSync(join(scratch, "contracts")).mode & 0o777).toBe(0o700);
+
+		const read = readOutputContractManifest(written.manifestPath);
+		expect(read.ok).toBe(true);
+		if (read.ok) {
+			expect(read.manifest.schema).toEqual(SCHEMA);
+			expect(read.manifest.resultPath).toBe(written.resultPath);
+		}
+
+		expect(readOutputContractResult(written.resultPath)).toEqual({ ok: true, found: false });
+		const payload = { name: "Ada", age: 36 };
+		const wrote = writeOutputContractResult(written.resultPath, payload);
+		expect(wrote.ok).toBe(true);
+		expect(statSync(written.resultPath).mode & 0o777).toBe(0o600);
+		expect(JSON.parse(readFileSync(written.resultPath, "utf8"))).toEqual(payload);
+		const sidecar = readOutputContractResult(written.resultPath);
+		expect(sidecar.ok && sidecar.found && sidecar.value).toEqual(payload);
+
+		// Wrong mode fails closed.
+		chmodSync(written.resultPath, 0o644);
+		expect(readOutputContractResult(written.resultPath).ok).toBe(false);
+		chmodSync(written.resultPath, 0o600);
+
+		// Symlink fails closed via O_NOFOLLOW.
+		const outside = join(temp("brl-oc-outside-"), "secret.json");
+		writeFileSync(outside, JSON.stringify(payload));
+		const linkPath = join(scratch, "contracts", "22222222-2222-4222-8222-222222222222.result.json");
+		symlinkSync(outside, linkPath);
+		expect(readOutputContractResult(linkPath).ok).toBe(false);
+
+		removeOutputContractArtifacts(written.manifestPath, written.resultPath);
+		expect(existsSync(written.manifestPath)).toBe(false);
+		expect(existsSync(written.resultPath)).toBe(false);
+	});
+});
+
+describe("formatStructuredOutputSummary (8 KB text cap)", () => {
+	it("renders full small values and truncates large values at or under 8000 bytes", () => {
+		expect(formatStructuredOutputSummary({ ok: true })).toBe('Structured output:\n{\n  "ok": true\n}');
+		const huge = { data: "x".repeat(20_000) };
+		const rendered = formatStructuredOutputSummary(huge);
+		expect(Buffer.byteLength(rendered, "utf8")).toBeLessThanOrEqual(8000);
+		expect(rendered).toContain("structured output truncated");
+		expect(rendered).toContain("full value in result details");
+	});
+});

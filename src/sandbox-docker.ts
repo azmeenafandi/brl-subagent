@@ -40,6 +40,7 @@ import {
 	parseFdGlobOutput,
 } from "./sandbox-fs";
 import { buildSandboxedEnv, resolveExecutableOnPath, spawnSandboxedProcess, type BwrapPathInspector } from "./sandbox-os";
+import { OUTPUT_CONTRACT_ENV_KEY } from "./output-contract";
 import {
 	SANDBOX_POLICY_ENV_KEY,
 	validateDockerImage,
@@ -323,7 +324,7 @@ export function buildDockerRunArgs(
 	}
 
 	for (const key of Object.keys(env).sort()) {
-		if (key === SANDBOX_POLICY_ENV_KEY) continue;
+		if (key === SANDBOX_POLICY_ENV_KEY || key === OUTPUT_CONTRACT_ENV_KEY) continue;
 		const val = env[key];
 		if (typeof val === "string") {
 			args.push("--env", `${key}=${val}`);

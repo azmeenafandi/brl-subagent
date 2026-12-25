@@ -96,6 +96,9 @@ export const WORKTREES_DIR = "worktrees";
 /** The directory below the root that holds per-run 0o600 sandbox policy manifests. */
 export const SANDBOX_DIR = "sandbox";
 
+/** The directory below the root that holds per-run 0o600 output-contract manifests and result sidecars. */
+export const CONTRACTS_DIR = "contracts";
+
 /** The progress-bank filename inside a run directory. One name, so the producer and the reader agree. */
 export const BANK_FILENAME = "bank.md";
 
@@ -191,6 +194,17 @@ export type SandboxManifestPathResult = { ok: true; path: string } | ScratchRoot
 /** `ensureSandboxManifestParent`: `<root>/sandbox` created at `0700`. */
 export type EnsureSandboxParentResult =
 	| { ok: true; root: string; sandboxDir: string; created: string[] }
+	| ScratchRootError;
+
+/** `contractManifestPath`: the validated path for one run's `0600` output-contract manifest. */
+export type ContractManifestPathResult = { ok: true; path: string } | ScratchRootError;
+
+/** `contractResultPath`: the validated path for one run's `0600` output result sidecar. */
+export type ContractResultPathResult = { ok: true; path: string } | ScratchRootError;
+
+/** `ensureContractParent`: `<root>/contracts` created at `0700`. */
+export type EnsureContractParentResult =
+	| { ok: true; root: string; contractsDir: string; created: string[] }
 	| ScratchRootError;
 
 /** `markRunDone`: the marker that was written. */
@@ -918,6 +932,44 @@ export function ensureSandboxManifestParent(
 	);
 	if (!ensured.ok) return ensured;
 	return { ok: true, root: ensured.root, sandboxDir: join(ensured.root, SANDBOX_DIR), created: ensured.created };
+}
+
+/**
+ * Compute `<root>/contracts/<runId>.manifest.json` after validating `runId` as one safe path segment.
+ * Does not touch the filesystem.
+ */
+export function contractManifestPath(root: string, runId: string): ContractManifestPathResult {
+	const badId = checkRunId(runId);
+	if (badId !== undefined) return badId;
+	return { ok: true, path: join(resolve(root), CONTRACTS_DIR, `${runId}.manifest.json`) };
+}
+
+/**
+ * Compute `<root>/contracts/<runId>.result.json` after validating `runId` as one safe path segment.
+ * Does not touch the filesystem.
+ */
+export function contractResultPath(root: string, runId: string): ContractResultPathResult {
+	const badId = checkRunId(runId);
+	if (badId !== undefined) return badId;
+	return { ok: true, path: join(resolve(root), CONTRACTS_DIR, `${runId}.result.json`) };
+}
+
+/**
+ * Create `<root>` and `<root>/contracts` at `0700` (umask-independent), validating the chain before
+ * and after, so per-run `0600` output-contract manifests and result sidecars live outside
+ * `<runScratchDir>` and sandboxed tools cannot tamper with them.
+ */
+export function ensureContractParent(
+	root: string,
+	options: { platform?: NodeJS.Platform } = {},
+): EnsureContractParentResult {
+	const ensured = ensureChainAndBelow(
+		root,
+		(base) => [join(base, CONTRACTS_DIR)],
+		options.platform ?? process.platform,
+	);
+	if (!ensured.ok) return ensured;
+	return { ok: true, root: ensured.root, contractsDir: join(ensured.root, CONTRACTS_DIR), created: ensured.created };
 }
 
 /**
