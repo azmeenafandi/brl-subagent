@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: 8ee5ba1 (2026-12-25)
-In flight: nothing — PR #707 merged (8ee5ba1, #704 M2); #704 closed; release checkpoint open for merged src change
-Next action: none
+In flight: #708 showLinesModal Kitty-protocol + async-await fix — implementation dispatch in progress
+Next action: #708 (open) — fix showLinesModal Kitty input and unawaited ui.custom
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
