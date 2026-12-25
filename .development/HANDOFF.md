@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: 456c424 (2026-12-25)
-In flight: nothing — PR #709 merged (456c424, #708); #708 closed; release checkpoint open for merged src change
-Next action: none
+In flight: #705 Milestone 1 (typed output contracts) — implementation dispatch in progress
+Next action: #705 (open) — implement Milestone 1 typed output contracts
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
