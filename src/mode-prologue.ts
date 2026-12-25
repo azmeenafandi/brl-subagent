@@ -73,6 +73,8 @@ export interface ModePrologueInput {
 	shape?: "chain" | "parallel" | "graph";
 	/** Units this dispatch would spawn — the cost estimate's multiplier (IN2). */
 	units: number;
+	/** True when any unit declares its own outputSchema (per-unit contract sink). */
+	hasPerUnitOutputSchema?: boolean;
 	/**
 	 * Mode-specific validation that MUST run before the cost gate. Graph uses
 	 * it for `validateGraph`; chain/parallel pass nothing. Returns the
@@ -185,6 +187,8 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 		timeout: globalParams.timeout,
 		toolOptions: modeToolOptions,
 		outputSchema: globalParams.outputSchema,
+		outputContractActive:
+			globalParams.outputSchema !== undefined || input.hasPerUnitOutputSchema === true,
 		skipWriteQualifiers: true,
 	});
 	if (!modePolicy.ok) return { ok: false, error: modePolicy.error };

@@ -108,6 +108,13 @@ export function mergeSubTaskParams(
 	};
 }
 
+/** True when any unit declares its own outputSchema (a per-unit contract sink). */
+export function anyUnitHasOutputSchema(
+	units: readonly Pick<SubTaskParams, "outputSchema">[] | undefined,
+): boolean {
+	return units?.some((unit) => unit.outputSchema !== undefined) ?? false;
+}
+
 /**
  * Per-unit display name for validation prefixes: the label when present,
  * else the task truncated to 60 chars. Shared by the foreground parallel

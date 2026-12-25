@@ -103,7 +103,7 @@ import {
 	type ToolResult,
 	type WorktreePolicy,
 } from "./types";
-import { displayTaskName, mergeSubTaskParams, type MergedSubTaskParams } from "./unit-params";
+import { anyUnitHasOutputSchema, displayTaskName, mergeSubTaskParams, type MergedSubTaskParams } from "./unit-params";
 import { retireSupersededWorktree } from "./worktree-lifecycle";
 
 /**
@@ -337,6 +337,8 @@ export function createBackgroundPipeline(
 			timeout: globalParams.timeout,
 			toolOptions: modeExplicit.tools ? globalParams.toolOptions : { tools: [] },
 			outputSchema: globalParams.outputSchema,
+			outputContractActive:
+				globalParams.outputSchema !== undefined || anyUnitHasOutputSchema(taskList),
 			skipWriteQualifiers: true,
 		});
 		if (!modePolicy.ok) return modePolicy.error;

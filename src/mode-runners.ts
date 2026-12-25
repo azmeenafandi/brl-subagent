@@ -89,7 +89,7 @@ import {
 	type ToolResult,
 	type WorktreePolicy,
 } from "./types";
-import { displayTaskName, mergeSubTaskParams, type MergedSubTaskParams } from "./unit-params";
+import { anyUnitHasOutputSchema, displayTaskName, mergeSubTaskParams, type MergedSubTaskParams } from "./unit-params";
 import { formatStructuredDiffSummary, parseDiff } from "./diff";
 import { createUnitRun, finalizeUnitRun, finalizeUnitRunCrash, makeLiveOnUpdate, pruneHistoryIfNeeded, registerLiveRun } from "./unit-run";
 
@@ -449,6 +449,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			log,
 			label: "Chain",
 			units: chainSteps.length,
+			hasPerUnitOutputSchema: anyUnitHasOutputSchema(chainSteps),
 		});
 		if (!pro.ok) return pro.error;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
@@ -938,6 +939,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			log,
 			label: "Parallel",
 			units: taskList.length,
+			hasPerUnitOutputSchema: anyUnitHasOutputSchema(taskList),
 		});
 		if (!pro.ok) return pro.error;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
@@ -1501,6 +1503,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			log,
 			label: "Graph",
 			units: graphTasks.length,
+			hasPerUnitOutputSchema: anyUnitHasOutputSchema(graphTasks),
 			beforeCost: () => {
 				const errors = validateGraph(graphTasks);
 				return errors.length === 0

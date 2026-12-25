@@ -162,6 +162,8 @@ export interface EvaluatePolicyInput {
 	model?: string;
 	/** Resolved output contract schema; only when present is the internal `submit_output` sink exempt from allowedTools. */
 	outputSchema?: Record<string, unknown>;
+	/** True when any call-level or per-unit output contract activates the internal sink. */
+	outputContractActive?: boolean;
 	skipWriteQualifiers?: boolean;
 }
 
@@ -198,6 +200,9 @@ export function evaluatePolicyForDispatch(
 		toolOptions: input.toolOptions,
 		model: input.model,
 		outputSchema: input.outputSchema,
+		...(input.outputContractActive !== undefined
+			? { outputContractActive: input.outputContractActive }
+			: {}),
 		explicit,
 		skipWriteQualifiers: input.skipWriteQualifiers,
 	});
