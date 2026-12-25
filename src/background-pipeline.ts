@@ -42,7 +42,7 @@ import type { RuntimeContext } from "./runtime";
 import type { WorktreeRecord } from "./worktree-state";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolve as resolvePath } from "node:path";
-import { repaintStatus } from "./concurrency";
+import { drainPendingQueue, repaintStatus } from "./concurrency";
 import { resolveRetryParams } from "./history";
 import { buildMonitoringDegradedParagraph, claimTerminalNotice, sendMonitoringDegradedAdvisory } from "./notify-completion";
 import { resolveDispatchPreset, resolveSubagentParams, snapshotOriginalParams } from "./params";
@@ -386,8 +386,9 @@ export function createBackgroundPipeline(
 		if (callPolicyError) return callPolicyError;
 		const callSandboxError = invalidSandboxRejection(params.sandbox);
 		if (callSandboxError) return callSandboxError;
+		const modeCwd = resolvePath(ctx.cwd, params.cwd ?? ".");
 		const fanOutSandboxPreflight = validateSandboxPreflight(modeEffective.sandbox, log, {
-			projectRoot: resolvePath(ctx.cwd, params.cwd ?? "."),
+			projectRoot: modeCwd,
 		});
 		if (!fanOutSandboxPreflight.ok) return fanOutSandboxPreflight.error;
 
@@ -480,6 +481,7 @@ export function createBackgroundPipeline(
 				effectiveSandbox: unitEffective.sandbox,
 				log,
 				cwd: targets.cwd,
+				modeCwd,
 				prefix: taskPrefix,
 			});
 			if (unitSandboxError) return unitSandboxError;
@@ -872,6 +874,7 @@ export function createBackgroundPipeline(
 			if (!state.finalizeLiveSubagent(identity.id)) return;
 			state.activeSubagents--;
 			if (state.activeSubagents < 0) state.activeSubagents = 0;
+			drainPendingQueue(state);
 		};
 
 		// Issue #318 (from #316 review): the two poller crash sites share one

@@ -288,12 +288,18 @@ export function validatePolicySandboxPreflight(input: {
 	effectiveSandbox: SandboxMode;
 	log: Logger;
 	cwd: string;
+	/** Mode-level cwd the mode preflight probed (Docker image is per-project). */
+	modeCwd?: string;
 	prefix?: string;
 }): ToolResult<undefined> | undefined {
+	const dockerUnitCwdDiffers =
+		input.effectiveSandbox === "docker" &&
+		input.modeCwd !== undefined &&
+		input.cwd !== input.modeCwd;
 	if (
-		!input.policy.active ||
 		input.effectiveSandbox === "none" ||
-		input.effectiveSandbox === input.modeSandbox
+		(input.effectiveSandbox === input.modeSandbox && !dockerUnitCwdDiffers) ||
+		(!input.policy.active && !dockerUnitCwdDiffers)
 	) {
 		return undefined;
 	}

@@ -87,6 +87,62 @@ function mergeDenylist<T extends string>(
 	};
 }
 
+interface ParsedModelPattern {
+	provider: string;
+	model: string;
+	wildcard: boolean;
+}
+
+function parseModelPattern(pattern: string): ParsedModelPattern {
+	const normalized = pattern.trim().toLowerCase();
+	const slash = normalized.indexOf("/");
+	const provider = slash >= 0 ? normalized.slice(0, slash) : normalized;
+	const model = slash >= 0 ? normalized.slice(slash + 1) : "";
+	return { provider, model, wildcard: model === "*" };
+}
+
+/**
+ * Intersect two model patterns: same provider only; a wildcard absorbs an exact
+ * model of the same provider (preserving the exact pattern), while two exact
+ * patterns intersect only when equal. Returns the pattern spelling to keep.
+ */
+function intersectModelPattern(hostPattern: string, repoPattern: string): string | undefined {
+	const host = parseModelPattern(hostPattern);
+	const repo = parseModelPattern(repoPattern);
+	if (host.provider !== repo.provider) return undefined;
+	if (host.wildcard && repo.wildcard) return hostPattern;
+	if (host.wildcard) return repoPattern;
+	if (repo.wildcard) return hostPattern;
+	return host.model === repo.model ? hostPattern : undefined;
+}
+
+/**
+ * Model allowlists need pattern-aware intersection: `provider/*` and
+ * `provider/model` overlap even though their literal keys differ. Pairwise
+ * intersect every host/repo pattern, dedupe by the case-insensitive model key,
+ * and attribute the result to the repo only when it strictly narrowed host.
+ */
+function mergeModelAllowlist(
+	host: PolicyRule<string[]> | undefined,
+	repo: PolicyRule<string[]> | undefined,
+): PolicyRule<string[]> | undefined {
+	if (!host) return repo ? { value: dedupeBy(repo.value, modelKey), tier: "repo" } : undefined;
+	if (!repo) return { value: dedupeBy(host.value, modelKey), tier: "host" };
+	const hostUnique = dedupeBy(host.value, modelKey);
+	const repoUnique = dedupeBy(repo.value, modelKey);
+	const intersected: string[] = [];
+	for (const hostPattern of hostUnique) {
+		for (const repoPattern of repoUnique) {
+			const pattern = intersectModelPattern(hostPattern, repoPattern);
+			if (pattern !== undefined) intersected.push(pattern);
+		}
+	}
+	const value = dedupeBy(intersected, modelKey);
+	const resultKeys = new Set(value.map(modelKey));
+	const narrowed = hostUnique.some((pattern) => !resultKeys.has(modelKey(pattern)));
+	return { value, tier: narrowed ? "repo" : "host" };
+}
+
 function mergeGitModeListAllowlist(
 	host: PolicyRule<GitMode[]> | undefined,
 	repo: PolicyRule<GitMode[]> | undefined,
@@ -148,10 +204,9 @@ export function mergePolicies(
 		host && asRule(host.deniedGitModes, "host"),
 		repo && asRule(repo.deniedGitModes, "repo"),
 	);
-	const allowedModels = mergeAllowlist(
+	const allowedModels = mergeModelAllowlist(
 		host && asRule(host.allowedModels, "host"),
 		repo && asRule(repo.allowedModels, "repo"),
-		modelKey,
 	);
 	const deniedModels = mergeDenylist(
 		host && asRule(host.deniedModels, "host"),

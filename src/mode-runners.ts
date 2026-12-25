@@ -565,7 +565,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				applyUnitShapeGuard(ctx, guard, step, merged);
 				const timeoutDropped = declaredTimeout !== undefined && merged.timeout === undefined;
 				const unitTimeout = timeoutDropped
-					? undefined
+					? unit.policy?.maxTimeoutMs?.value
 					: (unit.effectiveTimeout ?? merged.timeout);
 				const unitToolOptions = unit.effectiveToolOptions ?? merged.toolOptions;
 				const unitSandbox = unit.sandbox ?? globalParams.resolvedSandbox;
@@ -1036,7 +1036,9 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			// records an absent deadline rather than restoring the cap.
 			applyUnitShapeGuard(ctx, guard, taskList[index], merged);
 			const timeoutDropped = declaredTimeout !== undefined && merged.timeout === undefined;
-			const unitTimeout = timeoutDropped ? undefined : (unit.effectiveTimeout ?? merged.timeout);
+			const unitTimeout = timeoutDropped
+				? unit.policy?.maxTimeoutMs?.value
+				: (unit.effectiveTimeout ?? merged.timeout);
 			const unitToolOptions = unit.effectiveToolOptions ?? merged.toolOptions;
 			const unitSandbox = unit.sandbox ?? globalParams.resolvedSandbox;
 			const unitSandboxNetwork = unit.sandboxNetwork ?? globalParams.resolvedSandboxNetwork;
@@ -1719,7 +1721,9 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					const declaredTimeout = merged.timeout;
 					applyUnitShapeGuard(ctx, guard, subTaskParams, merged);
 					const timeoutDropped = declaredTimeout !== undefined && merged.timeout === undefined;
-					const unitTimeout = timeoutDropped ? undefined : (unit?.effectiveTimeout ?? merged.timeout);
+					const unitTimeout = timeoutDropped
+						? unit?.policy?.maxTimeoutMs?.value
+						: (unit?.effectiveTimeout ?? merged.timeout);
 
 					// Issue #133: status-bar breakdown — the node's dispatch-wide
 					// position (globalNode, not the wave-local nodeIndex) so a later

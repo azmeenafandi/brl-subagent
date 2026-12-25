@@ -70,6 +70,7 @@ export async function acquireSlot(
 			signal,
 			ctx,
 			priority: priority ?? "normal",
+			maxParallel,
 		};
 		priorityInsert(state.pendingQueue, entry);
 		if (signal) {
@@ -109,10 +110,25 @@ export function releaseSlot(state: SessionState, success: boolean, ctx: Extensio
 
 	repaintStatus(state, ctx);
 
-	// Dequeue next waiting task
-	const next = state.pendingQueue.shift();
-	if (next && !next.signal?.aborted) {
-		next.run();
+	// Dequeue every eligible waiting task (each waiter keeps its own ceiling).
+	drainPendingQueue(state);
+}
+
+/**
+ * Wake queued waiters whose effective concurrency ceiling admits another slot.
+ * Entries stay in priority/FIFO order; a blocked head is skipped so a lower-cap
+ * waiter cannot starve a waiter with capacity (or launch past its own ceiling).
+ */
+export function drainPendingQueue(state: SessionState): void {
+	let index = 0;
+	while (index < state.pendingQueue.length) {
+		const entry = state.pendingQueue[index];
+		if (entry.maxParallel === 0 || state.activeSubagents < entry.maxParallel) {
+			state.pendingQueue.splice(index, 1);
+			if (!entry.signal?.aborted) entry.run();
+			continue;
+		}
+		index++;
 	}
 }
 

@@ -42,6 +42,7 @@ import {
 	type ModeContext,
 } from "./types";
 import { cleanupRuns } from "./history";
+import { drainPendingQueue } from "./concurrency";
 import { persistRunRecord, persistSettledRunRecord, type InflightRunKind } from "./run-registry";
 
 // ---------------------------------------------------------------------------
@@ -232,6 +233,7 @@ export class SessionState {
 		signal: AbortSignal | undefined;
 		ctx: ExtensionContext;
 		priority: Priority;
+		maxParallel: number;
 	}> = [];
 
 	/** Live subagent sessions for the monitor dashboard */
@@ -825,6 +827,7 @@ export function sweepStaleLiveSubagents(
 				// finalize, decrement, clamp at 0.
 				state.activeSubagents--;
 				if (state.activeSubagents < 0) state.activeSubagents = 0;
+				drainPendingQueue(state);
 				finalized++;
 			}
 		} else {

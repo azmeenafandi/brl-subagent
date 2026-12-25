@@ -252,6 +252,39 @@ describe("mergePolicies (monotonic host + repo merge)", () => {
 		expect(tie.maxTimeoutMs).toEqual({ value: 1000, tier: "host" });
 	});
 
+	it("intersects allowedModels patterns in both wildcard directions", () => {
+		const hostWildcardRepoExact = mergePolicies(
+			doc({ allowedModels: ["anthropic/*"] }),
+			doc({ allowedModels: ["anthropic/claude-sonnet-4-5"] }),
+		);
+		expect(hostWildcardRepoExact.allowedModels).toEqual({
+			value: ["anthropic/claude-sonnet-4-5"],
+			tier: "repo",
+		});
+		expect(checkPolicyModel(hostWildcardRepoExact, "anthropic/claude-sonnet-4-5")).toEqual({ ok: true });
+		expect(checkPolicyModel(hostWildcardRepoExact, "anthropic/claude-opus-4").ok).toBe(false);
+
+		const hostExactRepoWildcard = mergePolicies(
+			doc({ allowedModels: ["anthropic/claude-sonnet-4-5"] }),
+			doc({ allowedModels: ["anthropic/*"] }),
+		);
+		expect(hostExactRepoWildcard.allowedModels).toEqual({
+			value: ["anthropic/claude-sonnet-4-5"],
+			tier: "host",
+		});
+		expect(checkPolicyModel(hostExactRepoWildcard, "anthropic/claude-sonnet-4-5")).toEqual({ ok: true });
+		expect(checkPolicyModel(hostExactRepoWildcard, "anthropic/claude-opus-4").ok).toBe(false);
+
+		const wildcardNarrowedToExacts = mergePolicies(
+			doc({ allowedModels: ["anthropic/*"] }),
+			doc({ allowedModels: ["anthropic/claude-sonnet-4-5", "anthropic/claude-haiku-4-5"] }),
+		);
+		expect(wildcardNarrowedToExacts.allowedModels).toEqual({
+			value: ["anthropic/claude-sonnet-4-5", "anthropic/claude-haiku-4-5"],
+			tier: "repo",
+		});
+	});
+
 	it("intersects allowlists, unions denylists, and attributes the tightening tier", () => {
 		const host = doc({
 			allowedModels: ["anthropic/*", "openai/*"],
@@ -819,6 +852,37 @@ describe("evaluateDispatchPolicy (omitted adoption vs explicit conflict)", () =>
 		}
 	});
 
+	it("strips edit when omitted-tool narrowing leaves it without write", () => {
+		const deniedWrite = evaluateDispatchPolicy(
+			evalInput({
+				policy: mergePolicies(doc({ deniedTools: ["write"] }), undefined),
+				toolOptions: undefined,
+				explicit: { tools: false },
+			}),
+		);
+		expect(deniedWrite.ok).toBe(true);
+		if (deniedWrite.ok) {
+			expect(deniedWrite.effective.toolOptions?.tools).toEqual(["read", "bash", "grep", "find", "ls"]);
+			expect(deniedWrite.effective.toolOptions?.tools).not.toContain("edit");
+			expect(deniedWrite.effective.toolOptions?.tools).not.toContain("write");
+		}
+
+		const allowedWithoutWrite = evaluateDispatchPolicy(
+			evalInput({
+				policy: mergePolicies(doc({ allowedTools: ["read", "edit"] }), undefined),
+				toolOptions: undefined,
+				explicit: { tools: false },
+			}),
+		);
+		expect(allowedWithoutWrite.ok).toBe(true);
+		if (allowedWithoutWrite.ok) {
+			expect(allowedWithoutWrite.effective.toolOptions?.tools).toEqual(["read"]);
+			expect(allowedWithoutWrite.effective.applied).toEqual([
+				{ rule: "allowedTools", tier: "host", value: ["read", "edit"] },
+			]);
+		}
+	});
+
 	it("composes policy tool narrowing with excludeTools and noBuiltinTools", () => {
 		const excluded = evaluateDispatchPolicy(
 			evalInput({
@@ -1064,6 +1128,29 @@ describe("evaluateDispatchPolicy (omitted adoption vs explicit conflict)", () =>
 			expect(chainConflict.tier).toBe("repo");
 			expect(chainConflict.rule).toBe("requiredGitModeForWrites");
 			expect(chainConflict.error).toContain("chain");
+		}
+	});
+
+	it("background parallel fan-out adopts worktree when requiredGitModeForWrites is branch", () => {
+		const policy = mergePolicies(undefined, doc({ requiredGitModeForWrites: "branch" }));
+		const adopted = evaluateDispatchPolicy(
+			evalInput({
+				policy,
+				shape: "parallel",
+				isBackground: true,
+				toolOptions: { tools: ["write"] },
+				gitMode: "none",
+				explicit: { gitMode: false },
+			}),
+		);
+		expect(adopted.ok).toBe(true);
+		if (adopted.ok) {
+			expect(adopted.effective.gitMode).toBe("worktree");
+			expect(adopted.effective.gitModeExplicit).toBe(true);
+			expect(adopted.effective.gitModeRule).toEqual({
+				rule: "requiredGitModeForWrites",
+				tier: "repo",
+			});
 		}
 	});
 

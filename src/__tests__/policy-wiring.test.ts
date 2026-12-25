@@ -5,6 +5,7 @@
  * background spawn stubbed. Verifies the five epic falsifiers plus byte-identical
  * no-policy behavior.
  */
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -72,6 +73,7 @@ vi.mock("@earendil-works/pi-tui", () => {
 });
 
 import initExtension from "../index";
+import { probeDockerSandbox } from "../sandbox-docker";
 
 const GLOBAL_MODEL = { provider: "test", id: "test-model" };
 const MODEL_STR = `${GLOBAL_MODEL.provider}/${GLOBAL_MODEL.id}`;
@@ -221,6 +223,25 @@ function writeJson(path: string, value: unknown): void {
 
 function writePolicy(target: "host" | "repo", value: unknown): void {
 	writeJson(target === "host" ? hostPolicyPath() : repoPolicyPath(), value);
+}
+
+const GIT_ENV = {
+	...process.env,
+	GIT_CONFIG_GLOBAL: "/dev/null",
+	GIT_CONFIG_SYSTEM: "/dev/null",
+	GIT_AUTHOR_NAME: "policy-wiring",
+	GIT_AUTHOR_EMAIL: "policy-wiring@example.invalid",
+	GIT_COMMITTER_NAME: "policy-wiring",
+	GIT_COMMITTER_EMAIL: "policy-wiring@example.invalid",
+};
+
+function initGitRepo(dir: string): void {
+	execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir, stdio: "ignore", env: GIT_ENV });
+	execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "init"], {
+		cwd: dir,
+		stdio: "ignore",
+		env: GIT_ENV,
+	});
 }
 
 function runs(): SubagentRun[] {
@@ -611,6 +632,156 @@ describe("policy wiring falsifiers (#704 Unit 2)", () => {
 		expect(textOf(result)).not.toContain("[policy applied]");
 		expect(runs()[0].policy).toBeUndefined();
 		expect(h.runSubagent.mock.calls[0][8]).toBe(5000);
+	});
+
+	it("keeps enforcing policy.maxTimeoutMs when a high-thinking foreground batch unit drops its timeout", async () => {
+		writeFileSync(
+			join(env.testCwd, "package.json"),
+			JSON.stringify({ name: "process-checks-fixture", "brl-subagent": { processChecks: true } }),
+		);
+		writePolicy("repo", { version: 1, maxTimeoutMs: 60_000 });
+
+		const parallel = await execute({
+			background: false,
+			tasks: [
+				{
+					task: "dispatch: probe\nparallel unit",
+					label: "high-unit",
+					thinkingLevel: "high",
+					timeout: 5_000,
+				},
+			],
+		});
+		expect(parallel.isError).toBeFalsy();
+		expect(h.runSubagent.mock.calls[0][8]).toBe(60_000);
+
+		h.runSubagent.mockClear();
+		const chain = await execute({
+			background: false,
+			chain: [
+				{
+					task: "dispatch: probe\nchain unit",
+					thinkingLevel: "high",
+					timeout: 5_000,
+				},
+			],
+		});
+		expect(chain.isError).toBeFalsy();
+		expect(h.runSubagent.mock.calls[0][8]).toBe(60_000);
+
+		h.runSubagent.mockClear();
+		const graph = await execute({
+			background: false,
+			graph: [
+				{
+					id: "n1",
+					task: "dispatch: probe\ngraph unit",
+					thinkingLevel: "high",
+					timeout: 5_000,
+				},
+			],
+		});
+		expect(graph.isError).toBeFalsy();
+		expect(h.runSubagent.mock.calls[0][8]).toBe(60_000);
+	});
+
+	it("background fan-out adopts worktree under requiredGitModeForWrites branch", async () => {
+		initGitRepo(env.testCwd);
+		writePolicy("repo", { version: 1, requiredGitModeForWrites: "branch" });
+		const result = await executeBg({
+			background: true,
+			tasks: [{ task: "unit work", label: "one" }],
+		});
+		expect(result.isError).toBeFalsy();
+		expect(h.spawnBackgroundSession).toHaveBeenCalledTimes(1);
+		const spawn = h.spawnBackgroundSession.mock.calls[0][2] as { gitMode?: string };
+		expect(spawn.gitMode).toBe("worktree");
+	});
+
+	it("wakes a queued foreground dispatch when a background run releases its slot", async () => {
+		await startSession({ maxParallel: 4, approvalMode: "writes" });
+		const unitDir = join(env.testCwd, "unit-repo-wake");
+		mkdirSync(unitDir, { recursive: true });
+		writeJson(join(unitDir, ".pi", "brl-subagent", "policy.json"), {
+			version: 1,
+			maxConcurrency: 1,
+		});
+		let bgAgent: Record<string, unknown> | undefined;
+		h.spawnBackgroundSession.mockImplementation(async (_pi: unknown, _ctx: unknown, p: Parameters<typeof makeFakeAgent>[0]) => {
+			bgAgent = {
+				...makeFakeAgent(p),
+				finalOutput: "done",
+				_sessionRef: { messages: [], getSessionStats: () => ({ tokens: { input: 0, output: 0 } }) },
+			};
+			return bgAgent;
+		});
+		vi.useFakeTimers();
+		const controller = new AbortController();
+		try {
+			const active = await tool.execute(
+				"call-bg-wake",
+				{ task: "keep active", background: true },
+				undefined,
+				undefined,
+				makeCtx(),
+			);
+			expect(active.isError).toBeFalsy();
+			const pending = tool.execute(
+				"call-fg-wake",
+				{ chain: [{ task: "step", cwd: unitDir }], background: false },
+				controller.signal,
+				undefined,
+				makeCtx(),
+			);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(h.runSubagent).not.toHaveBeenCalled();
+
+			bgAgent!.completedAt = Date.now();
+			bgAgent!.status = "completed";
+			await vi.advanceTimersByTimeAsync(2_000);
+			const result = await pending;
+			expect(result.isError).toBeFalsy();
+			expect(h.runSubagent).toHaveBeenCalledTimes(1);
+		} finally {
+			controller.abort();
+			vi.clearAllTimers();
+			vi.useRealTimers();
+		}
+	});
+
+	it("runs per-unit Docker preflight when a background fan-out unit cwd differs from the mode cwd", async () => {
+		initGitRepo(env.testCwd);
+		writeFileSync(
+			join(env.testCwd, "package.json"),
+			JSON.stringify({ name: "mode-root", "brl-subagent": { sandboxDockerImage: "fake:mode" } }),
+		);
+		writePolicy("repo", { version: 1, minSandbox: "docker" });
+		const unitDir = join(env.testCwd, "unit-cwd");
+		mkdirSync(unitDir, { recursive: true });
+		const mockProbe = vi.mocked(probeDockerSandbox);
+		const previousProbe = mockProbe.getMockImplementation();
+		mockProbe.mockImplementation((deps?: { projectRoot?: string }) => {
+			if (deps?.projectRoot === env.testCwd) {
+				return { ok: true, tier: "docker", binaryPath: "/usr/bin/docker", detail: "stub" } as never;
+			}
+			return {
+				ok: false,
+				code: "image-config-missing",
+				error: `no sandboxDockerImage for ${deps?.projectRoot ?? "unknown"}`,
+			} as never;
+		});
+		try {
+			const result = await executeBg({
+				background: true,
+				tasks: [{ task: "unit work", label: "one", cwd: unitDir }],
+			});
+			expect(result.isError).toBe(true);
+			expect(textOf(result)).toContain("Sandbox pre-flight failed (image-config-missing)");
+			expect(h.spawnBackgroundSession).not.toHaveBeenCalled();
+		} finally {
+			if (previousProbe) mockProbe.mockImplementation(previousProbe);
+			else mockProbe.mockReset();
+		}
 	});
 
 	it("retry params do not restore a policy-tightened sandbox as explicit", () => {

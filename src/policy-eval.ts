@@ -262,11 +262,16 @@ function evaluateToolPolicy(
 	}
 
 	const beforePolicy = model.builtins;
-	const narrowed = beforePolicy.filter((tool) => {
+	let narrowed = beforePolicy.filter((tool) => {
 		if (policy.deniedTools?.value.includes(tool)) return false;
 		if (policy.allowedTools && !policy.allowedTools.value.includes(tool)) return false;
 		return true;
 	});
+	// Pi's `edit` tool depends on `write`: an allowlist that keeps `edit` without
+	// `write` makes every tool fail to resolve at runtime.
+	if (narrowed.includes("edit") && !narrowed.includes("write")) {
+		narrowed = narrowed.filter((tool) => tool !== "edit");
+	}
 	if (!sameStringSet(narrowed, beforePolicy)) {
 		toolOptions = { ...(toolOptions ?? {}), tools: narrowed };
 		const deniedRemoved = policy.deniedTools
@@ -361,6 +366,7 @@ interface GitModeOutcome {
 function evaluateGitModeRules(
 	policy: EffectivePolicy,
 	shape: EvaluateDispatchPolicyInput["shape"],
+	isBackground: boolean | undefined,
 	gitModeInput: GitMode,
 	explicitInput: boolean,
 	writeQualified: boolean,
@@ -378,7 +384,8 @@ function evaluateGitModeRules(
 		!policy.deniedGitModes?.value.includes(mode) &&
 		(!policy.allowedGitModes || policy.allowedGitModes.value.includes(mode));
 	const shapeAllows = (mode: GitMode): boolean =>
-		!(mode === "worktree" && (shape === "chain" || shape === "graph"));
+		!(mode === "worktree" && (shape === "chain" || shape === "graph")) &&
+		!(mode === "branch" && shape === "parallel" && isBackground === true);
 	const shapeLabel = shape ?? "this";
 
 	if (gitModeExplicit) {
@@ -574,6 +581,7 @@ export function evaluateDispatchPolicy(input: EvaluateDispatchPolicyInput): Poli
 	const gitOutcome = evaluateGitModeRules(
 		policy,
 		input.shape,
+		input.isBackground,
 		input.gitMode,
 		input.explicit.gitMode,
 		writeQualified,
