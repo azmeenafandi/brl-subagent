@@ -958,12 +958,16 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			// monitor drill-in shows per-unit priority and a post-hoc audit
 			// trail exists per subtask (mirrors single-mode run persistence).
 			const parallelSandboxMeta =
-				globalParams.resolvedSandbox !== "none"
+				globalParams.resolvedSandbox !== "none" || globalParams.resolvedDryRun
 					? {
-							sandbox: globalParams.resolvedSandbox,
-							sandboxNetwork: globalParams.resolvedSandboxNetwork,
-							sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
-							dryRun: globalParams.resolvedDryRun,
+							...(globalParams.resolvedSandbox !== "none"
+								? {
+										sandbox: globalParams.resolvedSandbox,
+										sandboxNetwork: globalParams.resolvedSandboxNetwork,
+										sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+									}
+								: {}),
+							...(globalParams.resolvedDryRun ? { dryRun: true } : {}),
 						}
 					: undefined;
 			const { runId, run } = createUnitRun(

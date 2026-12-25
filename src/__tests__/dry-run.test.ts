@@ -93,7 +93,7 @@ import { createLogger } from "../logging";
 import { listWorktrees } from "../git";
 import { __testResetWorktreeMergeLocks, defaultWorktreeCleanupDeps, prepareWorktreeRun } from "../worktree-lifecycle";
 import { cleanupRecordedWorktree, readWorktreeState } from "../worktree-state";
-import { CUSTOM_ENTRY_TYPES, EMPTY_USAGE, type ParallelDetails, type SubagentResult } from "../types";
+import { CUSTOM_ENTRY_TYPES, EMPTY_USAGE, type ParallelDetails, type SubagentResult, type SubagentRun } from "../types";
 
 type ToolFn = (
 	callId: string,
@@ -346,6 +346,45 @@ describe("dryRun worktree lifecycle: structured diff and unconditional discard",
 			expect(listWorktrees(repo)).toHaveLength(1);
 			expect(fs.existsSync(path.join(repo, "alpha.txt"))).toBe(false);
 			expect(fs.existsSync(path.join(repo, "beta.txt"))).toBe(false);
+		} finally {
+			await harness.shutdown();
+		}
+	});
+
+	it("foreground parallel dryRun with sandbox none persists dryRun, omits sandbox metadata, and restores dryRun on retry", async () => {
+		const repo = await makeRepo("brl-dry-par-none-");
+		const harness = makeHarness(repo);
+		await harness.start();
+		h.runSubagent.mockImplementation(async (cwd: string, _p: string, _m: unknown, _t: unknown, task: string) => {
+			fs.writeFileSync(path.join(cwd, `${task.split(" ")[0]}.txt`), `${task}\n`);
+			return makeResult(`ok ${task}`);
+		});
+		try {
+			const res = await harness.run({
+				dryRun: true,
+				background: false,
+				sandbox: "none",
+				tasks: [
+					{ label: "alpha", task: "alpha change" },
+					{ label: "beta", task: "beta change" },
+				],
+			});
+			expect(res.isError).toBeFalsy();
+			const runRecords = harness.entries
+				.filter((entry) => (entry as { customType?: string }).customType === CUSTOM_ENTRY_TYPES.run)
+				.map((entry) => (entry as { data: SubagentRun }).data);
+			for (const label of ["alpha", "beta"]) {
+				// The settled write is the last record persisted for the unit.
+				const unit = runRecords.filter((run) => run.label === label).at(-1)!;
+				expect(unit.dryRun).toBe(true);
+				expect(unit.originalParams?.dryRun).toBe(true);
+				expect(unit.sandbox).toBeUndefined();
+				expect(unit.originalParams?.sandbox).toBeUndefined();
+				expect(unit.originalParams?.sandboxNetwork).toBeUndefined();
+				expect(unit.originalParams?.sandboxReadOnlyPaths).toBeUndefined();
+				const retried = resolveRetryParams({}, unit);
+				expect(retried.dryRun).toBe(true);
+			}
 		} finally {
 			await harness.shutdown();
 		}
