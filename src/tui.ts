@@ -516,11 +516,12 @@ export async function showSLAConfig(
 
 /**
  * D9: the one report "lines modal" — accent border, title, blank row, dim body
- * lines, accent border. Closes on `q` or Escape. Presentation-only; every
- * report screen routes through this so the chrome cannot drift between them.
+ * lines, dim close hint, accent border. Closes on `q`, Escape or Ctrl+C under
+ * both legacy and Kitty keyboard encodings. Presentation-only; every report
+ * screen routes through this so the chrome cannot drift between them.
  */
-function showLinesModal(ctx: ExtensionContext, title: string, lines: string[]): void {
-	ctx.ui.custom((tui, theme, _kb, done) => {
+function showLinesModal(ctx: ExtensionContext, title: string, lines: string[]): Promise<void> {
+	return ctx.ui.custom<void>((tui, theme, kb, done) => {
 		const container = new Container();
 		container.addChild(new DynamicBorder((s: string) => theme.fg("accent", s)));
 		container.addChild(new Text(theme.fg("accent", theme.bold(title)), 1, 0));
@@ -528,12 +529,20 @@ function showLinesModal(ctx: ExtensionContext, title: string, lines: string[]): 
 		for (const line of lines) {
 			container.addChild(new Text(theme.fg("dim", line), 1, 0));
 		}
+		container.addChild(new Text(theme.fg("dim", "Esc / q to close"), 1, 0));
 		container.addChild(new DynamicBorder((s: string) => theme.fg("accent", s)));
 		return {
 			render: (w: number) => container.render(w),
 			invalidate: () => container.invalidate(),
 			handleInput: (data: string) => {
-				if (data === "q" || data === "\x1b") done(undefined);
+				if (
+					kb?.matches?.(data, "tui.select.cancel") ||
+					matchesKey(data, "escape") ||
+					matchesKey(data, "q") ||
+					matchesKey(data, "ctrl+c")
+				) {
+					done(undefined);
+				}
 			},
 		};
 	});
@@ -576,7 +585,7 @@ export async function showSLAStats(
 		}
 	}
 
-	showLinesModal(ctx, "SLA Statistics", lines);
+	return showLinesModal(ctx, "SLA Statistics", lines);
 }
 
 // Preset management UI
@@ -618,7 +627,7 @@ export async function showFileAccessReport(
 		lines.push(`    Runs: ${runIds.join(", ")}`);
 	}
 
-	showLinesModal(ctx, "File Access Report", lines);
+	return showLinesModal(ctx, "File Access Report", lines);
 }
 
 export async function showSecretsExposureReport(
@@ -675,7 +684,7 @@ export async function showSecretsExposureReport(
 		}
 	}
 
-	showLinesModal(ctx, "Secrets Exposure Report", lines);
+	return showLinesModal(ctx, "Secrets Exposure Report", lines);
 }
 
 export async function showFullComplianceSummary(
@@ -708,7 +717,7 @@ export async function showFullComplianceSummary(
 		`  High Severity:     ${summary.highSeverityFindings}`,
 	];
 
-	showLinesModal(ctx, "Compliance Summary", lines);
+	return showLinesModal(ctx, "Compliance Summary", lines);
 }
 
 /** Live config-menu token for the current cwd's effective policy (never cached). */
@@ -724,7 +733,7 @@ export async function showEffectivePolicy(ctx: ExtensionContext): Promise<void> 
 		hostPath: resolveHostPolicyPath(),
 		repoPath,
 	});
-	showLinesModal(ctx, "Effective Policy", lines);
+	return showLinesModal(ctx, "Effective Policy", lines);
 }
 
 export async function showComplianceMenu(
