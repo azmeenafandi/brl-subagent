@@ -160,6 +160,8 @@ export interface EvaluatePolicyInput {
 	timeout: number | undefined;
 	toolOptions?: SubagentToolOptions;
 	model?: string;
+	/** Resolved output contract schema; only when present is the internal `submit_output` sink exempt from allowedTools. */
+	outputSchema?: Record<string, unknown>;
 	skipWriteQualifiers?: boolean;
 }
 
@@ -195,6 +197,7 @@ export function evaluatePolicyForDispatch(
 		declaredTimeout: input.timeout ?? input.params.timeout ?? input.preset?.timeout,
 		toolOptions: input.toolOptions,
 		model: input.model,
+		outputSchema: input.outputSchema,
 		explicit,
 		skipWriteQualifiers: input.skipWriteQualifiers,
 	});
@@ -236,6 +239,8 @@ export interface UnitPolicyAtCwdInput {
 	timeout: number | undefined;
 	toolOptions?: SubagentToolOptions;
 	model?: string;
+	/** Resolved output contract schema for this unit (exempts only the real internal sink). */
+	outputSchema?: Record<string, unknown>;
 }
 
 export type UnitPolicyAtCwdOutcome =
@@ -272,6 +277,7 @@ export function evaluateUnitPolicyAtCwd(input: UnitPolicyAtCwdInput): UnitPolicy
 		timeout: input.timeout,
 		toolOptions: input.toolOptions,
 		model: input.model,
+		outputSchema: input.outputSchema,
 	});
 	if (!evaluated.ok) {
 		return { ok: false, error: prefixPolicyError(evaluated.error, input.prefix) };
@@ -1030,6 +1036,7 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 				timeout: merged.timeout,
 				toolOptions: merged.toolOptions,
 				model: undefined,
+				outputSchema: merged.outputSchema,
 			});
 			if (!evaluated.ok) return { ok: false, error: evaluated.error };
 			unitPolicy = evaluated.policy;

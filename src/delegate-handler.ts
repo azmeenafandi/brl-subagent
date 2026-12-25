@@ -1155,6 +1155,7 @@ function prepareForeground(
 		gitModeExplicit,
 		timeout,
 		toolOptions,
+		outputSchema: resolvedOutputSchema,
 	});
 	if (!evaluatedPolicy.ok) return { ok: false, result: evaluatedPolicy.error };
 	const policyEffective = evaluatedPolicy.effective;

@@ -336,6 +336,7 @@ export function createBackgroundPipeline(
 			gitModeExplicit: globalParams.gitModeExplicit,
 			timeout: globalParams.timeout,
 			toolOptions: modeExplicit.tools ? globalParams.toolOptions : { tools: [] },
+			outputSchema: globalParams.outputSchema,
 			skipWriteQualifiers: true,
 		});
 		if (!modePolicy.ok) return modePolicy.error;
@@ -467,6 +468,7 @@ export function createBackgroundPipeline(
 				timeout: merged.timeout,
 				toolOptions: merged.toolOptions,
 				model: `${stepModel.provider}/${stepModel.id}`,
+				outputSchema: merged.outputSchema,
 			});
 			if (!evaluatedUnitPolicy.ok) return evaluatedUnitPolicy.error;
 			const unitPolicy = evaluatedUnitPolicy.policy;
@@ -1227,6 +1229,7 @@ export function createBackgroundPipeline(
 				timeout: bgResolved.timeout,
 				toolOptions: bgResolved.toolOptions,
 				model: bgModel,
+				outputSchema: bgResolved.outputSchema,
 			});
 			if (!evaluatedPolicy.ok) return evaluatedPolicy.error;
 			const policyEffective = evaluatedPolicy.effective;

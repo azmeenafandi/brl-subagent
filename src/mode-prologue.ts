@@ -184,6 +184,7 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 		gitModeExplicit: globalParams.gitModeExplicit,
 		timeout: globalParams.timeout,
 		toolOptions: modeToolOptions,
+		outputSchema: globalParams.outputSchema,
 		skipWriteQualifiers: true,
 	});
 	if (!modePolicy.ok) return { ok: false, error: modePolicy.error };

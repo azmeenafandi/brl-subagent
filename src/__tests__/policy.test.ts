@@ -821,6 +821,43 @@ describe("evaluateDispatchPolicy (omitted adoption vs explicit conflict)", () =>
 		}
 	});
 
+	it("exempts submit_output from allowedTools only when an outputSchema activates the internal contract sink", () => {
+		const policy = mergePolicies(undefined, doc({ allowedTools: ["read"] }));
+		const withoutSchema = evaluateDispatchPolicy(
+			evalInput({
+				policy,
+				toolOptions: { tools: ["read", "submit_output"] },
+				explicit: { tools: true },
+			}),
+		);
+		expect(withoutSchema.ok).toBe(false);
+		if (!withoutSchema.ok) {
+			expect(withoutSchema.rule).toBe("allowedTools");
+			expect(withoutSchema.error).toContain("'submit_output'");
+		}
+
+		const withSchema = evaluateDispatchPolicy(
+			evalInput({
+				policy,
+				toolOptions: { tools: ["read", "submit_output"] },
+				outputSchema: { type: "object" },
+				explicit: { tools: true },
+			}),
+		);
+		expect(withSchema.ok).toBe(true);
+		if (withSchema.ok) expect(withSchema.effective.toolOptions?.tools).toEqual(["read", "submit_output"]);
+
+		const otherWithSchema = evaluateDispatchPolicy(
+			evalInput({
+				policy,
+				toolOptions: { tools: ["read", "submit_other"] },
+				outputSchema: { type: "object" },
+				explicit: { tools: true },
+			}),
+		);
+		expect(otherWithSchema.ok).toBe(false);
+	});
+
 	it("narrows omitted tools by allowedTools intersection and deniedTools, recording only the rule that removed tools", () => {
 		const allowedOnly = evaluateDispatchPolicy(
 			evalInput({

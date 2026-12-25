@@ -440,6 +440,44 @@ describe("policy wiring falsifiers (#704 Unit 2)", () => {
 		expect(h.runSubagent.mock.calls[0][16]).toBeUndefined();
 	});
 
+	it("allowedTools blocks a caller-supplied submit_output unless outputSchema registers the internal sink", async () => {
+		writePolicy("repo", { version: 1, allowedTools: ["read"] });
+		const schema = {
+			type: "object",
+			properties: { ok: { type: "boolean" } },
+			required: ["ok"],
+			additionalProperties: false,
+		};
+		const withoutSchema = await execute({
+			task: "inspect the tree",
+			background: false,
+			tools: ["read", "submit_output"],
+		});
+		expect(withoutSchema.isError).toBe(true);
+		expect(textOf(withoutSchema)).toContain("'allowedTools'");
+		expect(textOf(withoutSchema)).toContain("'submit_output'");
+		expect(h.runSubagent).not.toHaveBeenCalled();
+
+		const foreground = await execute({
+			task: "inspect the tree",
+			background: false,
+			tools: ["read", "submit_output"],
+			outputSchema: schema,
+		});
+		expect(foreground.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+
+		h.spawnBackgroundSession.mockClear();
+		const background = await executeBg({
+			task: "inspect the tree",
+			background: true,
+			tools: ["read", "submit_output"],
+			outputSchema: schema,
+		});
+		expect(background.isError).toBeFalsy();
+		expect(h.spawnBackgroundSession).toHaveBeenCalledTimes(1);
+	});
+
 	it("falsifier 5: policy-refused background/batch leaves zero artifacts and retry re-evaluates live policy", async () => {
 		writePolicy("repo", { version: 1, deniedModels: ["test/*"] });
 		const bgRefused = await executeBg({ task: "audit", background: true });
