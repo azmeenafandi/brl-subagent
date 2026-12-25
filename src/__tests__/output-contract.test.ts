@@ -103,6 +103,76 @@ describe("validateOutputSchema (pre-spawn fail closed)", () => {
 		});
 		expect(valid.ok).toBe(true);
 	});
+
+	it("ignores $ref/$anchor inside data keywords and does not let a data anchor legitimize a dangling ref", () => {
+		const dataOnly = validateOutputSchema({
+			type: "object",
+			properties: {
+				kind: { const: { $ref: "#/$defs/not-a-ref", $anchor: "data-anchor" } },
+				tags: { enum: [{ $ref: "https://example.com/not-a-ref", $anchor: "ghost" }] },
+				fallback: {
+					type: "object",
+					default: { $ref: "#/$defs/missing", $anchor: "ghost" },
+				},
+				sample: {
+					type: "object",
+					examples: [{ $ref: "https://example.com/not-a-ref", $anchor: "ghost" }],
+				},
+			},
+		});
+		expect(dataOnly.ok).toBe(true);
+		if (dataOnly.ok) {
+			const value = {
+				kind: { $ref: "#/$defs/not-a-ref", $anchor: "data-anchor" },
+				tags: { $ref: "https://example.com/not-a-ref", $anchor: "ghost" },
+				fallback: {},
+				sample: {},
+			};
+			expect(validateOutputValue(dataOnly.schema, value).ok).toBe(true);
+		}
+
+		const ghost = validateOutputSchema({
+			type: "object",
+			properties: {
+				a: { $ref: "#ghost" },
+				b: { type: "object", default: { $anchor: "ghost" } },
+			},
+		});
+		expect(ghost.ok).toBe(false);
+		if (!ghost.ok) {
+			expect(ghost.error).toMatch(/dangling local \$ref/);
+			expect(ghost.error).toContain("#ghost");
+		}
+	});
+
+	it("resolves plain-name anchors declared by $id fragments and $dynamicAnchor like TypeBox live validation", () => {
+		for (const variant of [
+			{ name: "$id", def: { $id: "#idAnchor", type: "string" }, ref: "#idAnchor" },
+			{ name: "$dynamicAnchor", def: { $dynamicAnchor: "dynAnchor", type: "string" }, ref: "#dynAnchor" },
+		]) {
+			const validated = validateOutputSchema({
+				type: "object",
+				$defs: { named: variant.def },
+				properties: { value: { $ref: variant.ref } },
+			});
+			expect(validated.ok, variant.name).toBe(true);
+			if (!validated.ok) continue;
+			expect(validateOutputValue(validated.schema, { value: "ok" }).ok, variant.name).toBe(true);
+			expect(validateOutputValue(validated.schema, { value: 1 }).ok, variant.name).toBe(false);
+		}
+	});
+
+	it("accepts encoded pointer segments pre-spawn and validates them live identically", () => {
+		const validated = validateOutputSchema({
+			type: "object",
+			$defs: { "a/b": { type: "string" } },
+			properties: { value: { $ref: "#/$defs/a%2Fb" } },
+		});
+		expect(validated.ok).toBe(true);
+		if (!validated.ok) return;
+		expect(validateOutputValue(validated.schema, { value: "ok" }).ok).toBe(true);
+		expect(validateOutputValue(validated.schema, { value: 1 }).ok).toBe(false);
+	});
 });
 
 describe("validateOutputValue (live validation + 256 KB cap)", () => {

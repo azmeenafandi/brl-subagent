@@ -1,5 +1,6 @@
 // Purpose: Typed output contract core — schema/payload validation, strict JSON fallback extraction, 0o600 manifest/result I/O, and bounded text rendering.
 
+import { IsSchema, Stack } from "typebox/schema";
 import { Check, Errors } from "typebox/value";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
@@ -86,102 +87,293 @@ function isLocalRef(value: unknown): boolean {
 	return typeof value === "string" && value.startsWith("#");
 }
 
+type SchemaChildKind = "single" | "array" | "map" | "mapOrSchema" | "items";
+
+/** Keywords whose values are schema positions, never data values. */
+const SCHEMA_CHILD_KEYWORDS: ReadonlyArray<readonly [string, SchemaChildKind]> = [
+	["$defs", "map"],
+	["definitions", "map"],
+	["properties", "map"],
+	["patternProperties", "map"],
+	["dependentSchemas", "map"],
+	["dependencies", "mapOrSchema"],
+	["additionalProperties", "single"],
+	["additionalItems", "single"],
+	["unevaluatedProperties", "single"],
+	["unevaluatedItems", "single"],
+	["propertyNames", "single"],
+	["contains", "single"],
+	["contentSchema", "single"],
+	["allOf", "array"],
+	["anyOf", "array"],
+	["oneOf", "array"],
+	["not", "single"],
+	["if", "single"],
+	["then", "single"],
+	["else", "single"],
+	["items", "items"],
+	["prefixItems", "array"],
+];
+
+const SCHEMA_SCOPE_KEYWORDS = [
+	"$id",
+	"$anchor",
+	"$dynamicAnchor",
+	"$recursiveAnchor",
+	"$schema",
+] as const;
+
+const SCHEMA_REFERENCE_KEYWORDS = ["$ref", "$dynamicRef", "$recursiveRef"] as const;
+
+interface SchemaChildEntry {
+	pathSuffix: string;
+	value: unknown;
+}
+
+function isSchemaNodeValue(value: unknown): boolean {
+	return typeof value === "boolean" || isRecord(value);
+}
+
+function schemaChildEntries(schema: Record<string, unknown>): SchemaChildEntry[] {
+	const entries: SchemaChildEntry[] = [];
+	for (const [keyword, kind] of SCHEMA_CHILD_KEYWORDS) {
+		if (!Object.prototype.hasOwnProperty.call(schema, keyword)) continue;
+		const value = schema[keyword];
+		if (kind === "single") {
+			if (isSchemaNodeValue(value)) entries.push({ pathSuffix: keyword, value });
+		} else if (kind === "array") {
+			if (!Array.isArray(value)) continue;
+			for (let index = 0; index < value.length; index += 1) {
+				if (isSchemaNodeValue(value[index])) {
+					entries.push({ pathSuffix: `${keyword}/${index}`, value: value[index] });
+				}
+			}
+		} else if (kind === "map" || kind === "mapOrSchema") {
+			if (!isRecord(value)) continue;
+			for (const [key, child] of Object.entries(value)) {
+				if (isSchemaNodeValue(child)) {
+					entries.push({ pathSuffix: `${keyword}/${key}`, value: child });
+				}
+			}
+		} else if (kind === "items") {
+			if (Array.isArray(value)) {
+				for (let index = 0; index < value.length; index += 1) {
+					if (isSchemaNodeValue(value[index])) {
+						entries.push({ pathSuffix: `${keyword}/${index}`, value: value[index] });
+					}
+				}
+			} else if (isSchemaNodeValue(value)) {
+				entries.push({ pathSuffix: keyword, value });
+			}
+		}
+	}
+	return entries;
+}
+
+/**
+ * Project a schema onto its actual schema positions, dropping data values
+ * (`const`, `default`, `enum`, `examples`, ...). TypeBox resolution searches
+ * object keys for identifiers/anchors, so resolving against this projection
+ * keeps data payloads from acting as schema refs/anchors.
+ */
+function projectSchemaNode(value: unknown, seen: WeakMap<object, unknown>): unknown {
+	if (typeof value === "boolean") return value;
+	if (!isRecord(value)) return value;
+	if (seen.has(value)) return seen.get(value);
+	const projected: Record<string, unknown> = {};
+	seen.set(value, projected);
+	for (const keyword of SCHEMA_SCOPE_KEYWORDS) {
+		if (Object.prototype.hasOwnProperty.call(value, keyword)) {
+			projected[keyword] = value[keyword];
+		}
+	}
+	for (const keyword of SCHEMA_REFERENCE_KEYWORDS) {
+		if (Object.prototype.hasOwnProperty.call(value, keyword)) {
+			projected[keyword] = value[keyword];
+		}
+	}
+	for (const [keyword, kind] of SCHEMA_CHILD_KEYWORDS) {
+		if (!Object.prototype.hasOwnProperty.call(value, keyword)) continue;
+		const child = value[keyword];
+		if (kind === "single") {
+			if (isSchemaNodeValue(child)) projected[keyword] = projectSchemaNode(child, seen);
+		} else if (kind === "array") {
+			if (Array.isArray(child)) {
+				projected[keyword] = child.map((item) =>
+					isSchemaNodeValue(item) ? projectSchemaNode(item, seen) : null,
+				);
+			}
+		} else if (kind === "map" || kind === "mapOrSchema") {
+			if (!isRecord(child)) continue;
+			const map: Record<string, unknown> = {};
+			for (const [key, item] of Object.entries(child)) {
+				if (isSchemaNodeValue(item)) map[key] = projectSchemaNode(item, seen);
+			}
+			projected[keyword] = map;
+		} else if (kind === "items") {
+			if (Array.isArray(child)) {
+				projected[keyword] = child.map((item) =>
+					isSchemaNodeValue(item) ? projectSchemaNode(item, seen) : null,
+				);
+			} else if (isSchemaNodeValue(child)) {
+				projected[keyword] = projectSchemaNode(child, seen);
+			}
+		}
+	}
+	return projected;
+}
+
 interface LocalRefUse {
 	path: string;
 	ref: string;
 }
 
-function collectLocalRefs(
-	schema: unknown,
-	path: string,
-	seen: WeakSet<object>,
-	refs: LocalRefUse[],
-	anchors: Set<string>,
-): void {
-	if (!schema || typeof schema !== "object") return;
-	if (seen.has(schema as object)) return;
-	seen.add(schema as object);
-	if (Array.isArray(schema)) {
-		for (let index = 0; index < schema.length; index += 1) {
-			collectLocalRefs(schema[index], `${path}/${index}`, seen, refs, anchors);
-		}
-		return;
-	}
-	for (const [key, value] of Object.entries(schema as Record<string, unknown>)) {
-		if (key === "$ref" && typeof value === "string" && isLocalRef(value)) {
-			refs.push({ path: `${path}/$ref`, ref: value });
-		}
-		if (key === "$anchor" && typeof value === "string") {
-			anchors.add(value);
-		}
-		collectLocalRefs(value, `${path}/${key}`, seen, refs, anchors);
-	}
+interface SchemaRefAnalysis {
+	remoteRef?: string;
+	danglingRef?: LocalRefUse;
+	/** Local refs that need canonical pointer rewriting for TypeBox live parity. */
+	rewrites: Map<string, string>;
 }
 
-function decodePointerSegment(segment: string): string | undefined {
-	try {
-		return decodeURIComponent(segment).replace(/~1/g, "/").replace(/~0/g, "~");
-	} catch {
-		return undefined;
-	}
-}
-
-function resolveLocalRef(root: Record<string, unknown>, ref: string, anchors: ReadonlySet<string>): boolean {
-	if (ref === "#") return true;
-	if (!ref.startsWith("#/")) return anchors.has(ref.slice(1));
-	let current: unknown = root;
+function canonicalizeEncodedPointerRef(ref: string): string | undefined {
+	if (!ref.startsWith("#/")) return undefined;
+	const segments: string[] = [];
 	for (const rawSegment of ref.slice(2).split("/")) {
-		const segment = decodePointerSegment(rawSegment);
-		if (segment === undefined) return false;
-		if (Array.isArray(current)) {
-			if (!/^(0|[1-9]\d*)$/.test(segment)) return false;
-			const index = Number(segment);
-			if (index >= current.length) return false;
-			current = current[index];
-		} else if (isRecord(current)) {
-			if (!Object.prototype.hasOwnProperty.call(current, segment)) return false;
-			current = current[segment];
-		} else {
-			return false;
+		let decoded: string;
+		try {
+			decoded = decodeURIComponent(rawSegment).replace(/~1/g, "/").replace(/~0/g, "~");
+		} catch {
+			return undefined;
 		}
+		segments.push(encodeURIComponent(decoded.replace(/~/g, "~0").replace(/\//g, "~1")));
 	}
-	return true;
+	return `#/${segments.join("/")}`;
 }
 
-function findDanglingLocalRef(root: Record<string, unknown>): LocalRefUse | undefined {
-	const refs: LocalRefUse[] = [];
-	const anchors = new Set<string>();
-	collectLocalRefs(root, "$", new WeakSet<object>(), refs, anchors);
-	for (const use of refs) {
-		if (!resolveLocalRef(root, use.ref, anchors)) return use;
+function resolveProjectedRef(
+	root: Record<string, unknown>,
+	ancestry: readonly unknown[],
+	ref: string,
+): { resolved: boolean; canonical?: string } {
+	const tryResolve = (candidate: string): unknown => {
+		const stack = new Stack({}, root as never);
+		for (const node of ancestry) stack.Push(node as never);
+		return stack.Ref({ $ref: candidate } as never);
+	};
+	let target = tryResolve(ref);
+	if (target === undefined) {
+		const canonical = canonicalizeEncodedPointerRef(ref);
+		if (canonical !== undefined && canonical !== ref) {
+			target = tryResolve(canonical);
+			if (target !== undefined) return { resolved: IsSchema(target), canonical };
+		}
 	}
-	return undefined;
+	return { resolved: target !== undefined && IsSchema(target) };
+}
+
+function analyzeSchemaRefs(root: Record<string, unknown>): SchemaRefAnalysis {
+	const projected = projectSchemaNode(root, new WeakMap()) as Record<string, unknown>;
+	let remoteRef: string | undefined;
+	let danglingRef: LocalRefUse | undefined;
+	const rewrites = new Map<string, string>();
+	const seen = new WeakSet<object>();
+	const visit = (node: unknown, path: string, ancestors: readonly unknown[]): void => {
+		if (!isRecord(node)) return;
+		if (seen.has(node)) return;
+		seen.add(node);
+		const ancestry = [...ancestors, node];
+		if (Object.prototype.hasOwnProperty.call(node, "$ref")) {
+			const value = node.$ref;
+			const refPath = `${path}/$ref`;
+			if (value !== undefined && !isLocalRef(value)) {
+				remoteRef ??= `${refPath} is ${JSON.stringify(value)}`;
+			} else if (typeof value === "string" && isLocalRef(value)) {
+				const resolution = resolveProjectedRef(projected, ancestry, value);
+				if (!resolution.resolved) {
+					danglingRef ??= { path: refPath, ref: value };
+				} else if (resolution.canonical !== undefined) {
+					rewrites.set(refPath, resolution.canonical);
+				}
+			}
+		}
+		for (const child of schemaChildEntries(node)) {
+			visit(child.value, `${path}/${child.pathSuffix}`, ancestry);
+		}
+	};
+	visit(projected, "$", []);
+	return { ...(remoteRef !== undefined ? { remoteRef } : {}), ...(danglingRef !== undefined ? { danglingRef } : {}), rewrites };
+}
+
+function rewriteSchemaRefs(
+	schema: unknown,
+	rewrites: ReadonlyMap<string, string>,
+	path = "$",
+): unknown {
+	if (!isRecord(schema)) return schema;
+	let changed = false;
+	const next: Record<string, unknown> = { ...schema };
+	const rewritten = rewrites.get(`${path}/$ref`);
+	if (rewritten !== undefined) {
+		next.$ref = rewritten;
+		changed = true;
+	}
+	for (const [keyword, kind] of SCHEMA_CHILD_KEYWORDS) {
+		if (!Object.prototype.hasOwnProperty.call(schema, keyword)) continue;
+		const value = schema[keyword];
+		const visitChild = (child: unknown, childPath: string): unknown =>
+			rewriteSchemaRefs(child, rewrites, childPath);
+		let nextValue = value;
+		if (kind === "single") {
+			if (isSchemaNodeValue(value)) {
+				nextValue = visitChild(value, `${path}/${keyword}`);
+			}
+		} else if (kind === "array" || (kind === "items" && Array.isArray(value))) {
+			if (Array.isArray(value)) {
+				let arrayChanged = false;
+				const items = value.map((item, index) => {
+					if (!isSchemaNodeValue(item)) return item;
+					const child = visitChild(item, `${path}/${keyword}/${index}`);
+					if (child !== item) arrayChanged = true;
+					return child;
+				});
+				if (arrayChanged) nextValue = items;
+			}
+		} else if (kind === "map" || kind === "mapOrSchema") {
+			if (isRecord(value)) {
+				let mapChanged = false;
+				const map: Record<string, unknown> = { ...value };
+				for (const [key, item] of Object.entries(value)) {
+					if (!isSchemaNodeValue(item)) continue;
+					const child = visitChild(item, `${path}/${keyword}/${key}`);
+					if (child !== item) {
+						map[key] = child;
+						mapChanged = true;
+					}
+				}
+				if (mapChanged) nextValue = map;
+			}
+		} else if (kind === "items" && isSchemaNodeValue(value)) {
+			nextValue = visitChild(value, `${path}/${keyword}`);
+		}
+		if (nextValue !== value) {
+			next[keyword] = nextValue;
+			changed = true;
+		}
+	}
+	return changed ? next : schema;
 }
 
 /**
  * Scan a JSON Schema tree for remote `$ref` values. Local fragment references
- * (`#/...`) are allowed; any other URL or path would escape the contract, so it
- * fails closed pre-spawn.
+ * (`#/...` and anchor names) are allowed; any other URL or path would escape
+ * the contract, so it fails closed pre-spawn.
  */
-function findRemoteRef(schema: unknown, path: string, seen: WeakSet<object>): string | undefined {
-	if (!schema || typeof schema !== "object") return undefined;
-	if (seen.has(schema as object)) return undefined;
-	seen.add(schema as object);
-	if (Array.isArray(schema)) {
-		for (let index = 0; index < schema.length; index += 1) {
-			const found = findRemoteRef(schema[index], `${path}/${index}`, seen);
-			if (found) return found;
-		}
-		return undefined;
-	}
-	for (const [key, value] of Object.entries(schema as Record<string, unknown>)) {
-		if (key === "$ref" && value !== undefined && !isLocalRef(value)) {
-			return `${path}/$ref is ${JSON.stringify(value)}`;
-		}
-		const found = findRemoteRef(value, `${path}/${key}`, seen);
-		if (found) return found;
-	}
-	return undefined;
+function findRemoteRef(analysis: SchemaRefAnalysis): string | undefined {
+	return analysis.remoteRef;
+}
+
+function findDanglingLocalRef(analysis: SchemaRefAnalysis): LocalRefUse | undefined {
+	return analysis.danglingRef;
 }
 
 /**
@@ -211,8 +403,8 @@ export function validateOutputSchema(raw: unknown): ValidateOutputSchemaResult {
 			issues: [{ path: "$/type", message: 'must be "object"' }],
 		};
 	}
-	const seen = new WeakSet<object>();
-	const remoteRef = findRemoteRef(raw, "$", seen);
+	const analysis = analyzeSchemaRefs(raw);
+	const remoteRef = findRemoteRef(analysis);
 	if (remoteRef) {
 		return {
 			ok: false,
@@ -220,7 +412,7 @@ export function validateOutputSchema(raw: unknown): ValidateOutputSchemaResult {
 			issues: [{ path: `${remoteRef.split(" ")[0]}`, message: "remote $ref URLs are not supported" }],
 		};
 	}
-	const danglingRef = findDanglingLocalRef(raw);
+	const danglingRef = findDanglingLocalRef(analysis);
 	if (danglingRef) {
 		return {
 			ok: false,
@@ -228,9 +420,13 @@ export function validateOutputSchema(raw: unknown): ValidateOutputSchemaResult {
 			issues: [{ path: danglingRef.path, message: `unresolved local $ref ${JSON.stringify(danglingRef.ref)}` }],
 		};
 	}
+	const schema =
+		analysis.rewrites.size > 0
+			? (rewriteSchemaRefs(raw, analysis.rewrites) as Record<string, unknown>)
+			: raw;
 	let serialized: string;
 	try {
-		const text = JSON.stringify(raw);
+		const text = JSON.stringify(schema);
 		if (typeof text !== "string") {
 			return {
 				ok: false,
@@ -247,8 +443,8 @@ export function validateOutputSchema(raw: unknown): ValidateOutputSchemaResult {
 		};
 	}
 	try {
-		Check(raw as never, {});
-		Errors(raw as never, {});
+		Check(schema as never, {});
+		Errors(schema as never, {});
 	} catch (error) {
 		return {
 			ok: false,
@@ -256,7 +452,7 @@ export function validateOutputSchema(raw: unknown): ValidateOutputSchemaResult {
 			issues: [{ path: "$", message: "is not a usable JSON Schema" }],
 		};
 	}
-	return { ok: true, schema: raw, serialized };
+	return { ok: true, schema, serialized };
 }
 
 function escapePointerSegment(segment: string): string {
