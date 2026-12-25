@@ -6,7 +6,8 @@
  * no-policy behavior.
  */
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -235,13 +236,24 @@ const GIT_ENV = {
 	GIT_COMMITTER_EMAIL: "policy-wiring@example.invalid",
 };
 
+/** One real git init+commit per file; each test gets a cheap copy of `.git`. */
+let gitTemplateDir: string | undefined;
+
 function initGitRepo(dir: string): void {
-	execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir, stdio: "ignore", env: GIT_ENV });
-	execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "init"], {
-		cwd: dir,
-		stdio: "ignore",
-		env: GIT_ENV,
-	});
+	if (gitTemplateDir === undefined) {
+		gitTemplateDir = mkdtempSync(join(tmpdir(), "brl-policy-wiring-git-"));
+		execFileSync("git", ["init", "-q", "-b", "main"], {
+			cwd: gitTemplateDir,
+			stdio: "ignore",
+			env: GIT_ENV,
+		});
+		execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "init"], {
+			cwd: gitTemplateDir,
+			stdio: "ignore",
+			env: GIT_ENV,
+		});
+	}
+	cpSync(join(gitTemplateDir, ".git"), join(dir, ".git"), { recursive: true });
 }
 
 function runs(): SubagentRun[] {
@@ -295,6 +307,10 @@ afterEach(() => {
 afterAll(async () => {
 	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+	if (gitTemplateDir !== undefined) {
+		rmSync(gitTemplateDir, { recursive: true, force: true });
+		gitTemplateDir = undefined;
+	}
 	await env.tearDown();
 });
 

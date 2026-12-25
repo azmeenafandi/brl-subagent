@@ -15,7 +15,8 @@ import {
 	stopProgressTicker,
 } from "../concurrency";
 import { mergePolicies } from "../policy";
-import { createSessionState } from "../state";
+import { STALE_FINALIZE_GRACE_MS, createSessionState, sweepStaleLiveSubagents } from "../state";
+import type { LiveSubagent } from "../types";
 
 const ctx = {
 	ui: {
@@ -65,6 +66,40 @@ describe("pending queue drain respects per-entry ceilings", () => {
 		expect(state.pendingQueue).toHaveLength(0);
 
 		releaseSlot(state, true, ctx);
+		stopProgressTicker(state);
+		clearProgressLinger(state);
+	});
+
+	it("wakes a queued foreground dispatch when the stale sweep finalizes a background run", async () => {
+		const state = createSessionState();
+		state.config.maxParallel = 4;
+		state.activeSubagents = 1;
+		const live: Omit<LiveSubagent, "liveOutput" | "usage"> = {
+			id: "bg-stale",
+			label: "stale background",
+			task: "stale task",
+			model: "test/test-model",
+			thinkingLevel: "medium",
+			startedAt: Date.now(),
+			ctx,
+		};
+		state.registerLiveSubagent("bg-stale", live);
+
+		const waiter = acquireSlot(state, ctx, undefined, "normal", policyWithConcurrency(1));
+		expect(state.pendingQueue.map((entry) => entry.maxParallel)).toEqual([1]);
+
+		const completedAt = Date.now() - STALE_FINALIZE_GRACE_MS - 10_000;
+		const finalized = sweepStaleLiveSubagents(state, (id) =>
+			id === "bg-stale" ? { completedAt } : null,
+		);
+
+		expect(finalized).toBe(1);
+		expect(state.subagentSessions.has("bg-stale")).toBe(false);
+		expect(state.pendingQueue).toHaveLength(0);
+		expect(state.activeSubagents).toBe(1);
+		expect(await waiter).toBe(true);
+
+		state.resetLiveFinalizeClaims();
 		stopProgressTicker(state);
 		clearProgressLinger(state);
 	});
