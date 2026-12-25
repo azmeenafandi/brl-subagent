@@ -879,6 +879,13 @@ export interface EvaluateDispatchPolicyInput {
 	toolOptions?: SubagentToolOptions;
 	model?: string;
 	explicit: PolicyExplicitFlags;
+	/**
+	 * Batch dispatches evaluate write-qualified rules per unit against the unit's
+	 * own effective toolset, never against the dispatch-level default toolset.
+	 * The mode-level pass sets this so its global rules apply without inventing a
+	 * write floor for read-only units.
+	 */
+	skipWriteQualifiers?: boolean;
 }
 
 function recordApplication(
@@ -963,6 +970,7 @@ export function evaluateDispatchPolicy(input: EvaluateDispatchPolicyInput): Poli
 		}
 	}
 	const writeCapability = hasWriteCapability(toolOptions);
+	const writeQualified = writeCapability && input.skipWriteQualifiers !== true;
 
 	// 2. Sandbox floors (global floor always; write-qualified only for write-capable tasks).
 	let sandbox = input.sandbox;
@@ -982,7 +990,7 @@ export function evaluateDispatchPolicy(input: EvaluateDispatchPolicyInput): Poli
 	};
 	const globalFloorError = applySandboxFloor("minSandbox", policy.minSandbox);
 	if (globalFloorError) return globalFloorError;
-	if (writeCapability) {
+	if (writeQualified) {
 		const writeFloorError = applySandboxFloor("minSandboxForWrites", policy.minSandboxForWrites);
 		if (writeFloorError) return writeFloorError;
 	}
@@ -1005,7 +1013,7 @@ export function evaluateDispatchPolicy(input: EvaluateDispatchPolicyInput): Poli
 	let gitMode = input.gitMode;
 	let gitModeExplicit = explicit.gitMode;
 	let gitModeRule: { rule: PolicyRuleKey; tier: PolicyTier } | undefined;
-	const requiredRule = writeCapability ? policy.requiredGitModeForWrites : undefined;
+	const requiredRule = writeQualified ? policy.requiredGitModeForWrites : undefined;
 	const hasGitRules = Boolean(requiredRule || policy.allowedGitModes || policy.deniedGitModes);
 	const satisfiesRequired = (mode: GitMode): boolean =>
 		requiredRule ? GIT_MODE_RANK[mode] >= GIT_MODE_RANK[requiredRule.value] : true;

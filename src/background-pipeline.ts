@@ -47,12 +47,19 @@ import { resolveRetryParams } from "./history";
 import { buildMonitoringDegradedParagraph, claimTerminalNotice, sendMonitoringDegradedAdvisory } from "./notify-completion";
 import { resolveDispatchPreset, resolveSubagentParams, snapshotOriginalParams } from "./params";
 import {
+	depthLimitRejection,
+	evaluatePolicyForDispatch,
+	formatPolicyNotesFor,
 	formatValidationWarnings,
 	gateSessionCost,
 	invalidDryRunRejection,
 	invalidSandboxRejection,
 	invalidThinkingLevelRejection,
 	invalidWorktreePolicyRejection,
+	loadDispatchPolicy,
+	policyCwdForDispatch,
+	prefixPolicyError,
+	rejection,
 	rejectApprovalAlwaysInBackground,
 	resolveSubagentModelPrecedence,
 	resolveUnitWorktreePreflight,
@@ -61,11 +68,18 @@ import {
 	validateSandboxPreflight,
 	validateWorktreePreflight,
 } from "./prelude";
+import {
+	backgroundConcurrencyViolation,
+	buildRunPolicySnapshot,
+	derivePolicyExplicitFlags,
+	type EffectivePolicy,
+	type EvaluatedDispatch,
+} from "./policy";
 import { formatPresetRestriction, formatToolRestriction } from "./presets";
 import { buildSubagentPrompt } from "./prompt";
 import { newDispatchIdentity } from "./recovery";
 import { clearInflightRun } from "./run-registry";
-import { sanitizeErrorMessage } from "./sanitize";
+import { getCurrentDepth, sanitizeErrorMessage } from "./sanitize";
 import {
 	declaredThinkingLevel,
 	type BackgroundAgent,
@@ -168,6 +182,8 @@ interface BackgroundAgentSpawnRequest {
 	sandboxReadOnlyPaths?: string[];
 	// #684 M3: preview mode — disposable worktree + unconditional diff-and-discard.
 	dryRun?: boolean;
+	// #704: policy-tightened effective values + rule provenance on the run record.
+	policy?: SubagentRun["policy"];
 }
 
 /**
@@ -252,6 +268,15 @@ export function createBackgroundPipeline(
 		});
 		if (dryRunError) return dryRunError;
 
+		// #704: load policy fresh for this dispatch before cost/subsequent gates.
+		const loadedPolicy = loadDispatchPolicy(policyCwdForDispatch(params.cwd, ctx.cwd));
+		if (!loadedPolicy.ok) return loadedPolicy.error;
+		if (loadedPolicy.policy.maxDepth) {
+			const currentDepth = getCurrentDepth();
+			const maxDepth = loadedPolicy.policy.maxDepth.value;
+			if (currentDepth >= maxDepth) return depthLimitRejection(currentDepth, maxDepth);
+		}
+
 		// Session cost limit gates the WHOLE batch before any spawn — same
 		// estimate/limit logic as runParallelMode, scaled by task count.
 		const costError = gateSessionCost({
@@ -260,6 +285,7 @@ export function createBackgroundPipeline(
 			log,
 			units: taskList.length,
 			label: "Background fan-out",
+			policy: loadedPolicy.policy,
 		});
 		if (costError) return costError;
 
@@ -279,6 +305,53 @@ export function createBackgroundPipeline(
 		});
 		if (!globalModelResult.ok) return globalModelResult.error;
 		const globalModel = globalModelResult.model;
+
+		// #704: mode-level policy evaluation (global rules + explicit conflicts);
+		// write-qualified rules and models are evaluated per unit against its own
+		// cwd/toolset/model in the pre-pass below.
+		const modeExplicit = derivePolicyExplicitFlags(
+			params,
+			globalParams.resolvedPreset,
+			globalParams.resolvedDryRun,
+		);
+		const modePolicy = evaluatePolicyForDispatch(loadedPolicy.policy, {
+			params,
+			preset: globalParams.resolvedPreset,
+			resolvedDryRun: globalParams.resolvedDryRun,
+			shape: "parallel",
+			isBackground: true,
+			sandbox: globalParams.resolvedSandbox,
+			sandboxNetwork: globalParams.resolvedSandboxNetwork,
+			gitMode: globalParams.resolvedGitMode,
+			gitModeExplicit: globalParams.gitModeExplicit,
+			timeout: globalParams.timeout,
+			toolOptions: modeExplicit.tools ? globalParams.toolOptions : { tools: [] },
+			skipWriteQualifiers: true,
+		});
+		if (!modePolicy.ok) return modePolicy.error;
+		const modeEffective = modePolicy.effective;
+		const bgConcurrency = backgroundConcurrencyViolation(
+			state.activeSubagents,
+			taskList.length,
+			loadedPolicy.policy,
+		);
+		if (bgConcurrency) {
+			return rejection(
+				`Cannot delegate: policy rule 'maxConcurrency' (${bgConcurrency.tier}) allows at most ${bgConcurrency.value} concurrent background runs (active: ${state.activeSubagents}, requested: ${taskList.length}).`,
+			);
+		}
+
+		const branchRejection = (): ToolResult<undefined> => ({
+			content: [{ type: "text" as const, text:
+				`Cannot start ${taskList.length} background agents with gitMode 'branch': the per-repository git lock ` +
+				`is awaited by the first spawn and held until that agent settles, so same-repository branch-mode ` +
+				`spawns would serialize and block this call for the whole chain. Background fan-out therefore ` +
+				`rejects gitMode 'branch' for all tasks in this version. Use gitMode 'worktree' for isolated ` +
+				`concurrent writes, gitMode 'none' for the batch, or dispatch each unit as a separate single-task background call.`
+			}],
+			details: undefined,
+			isError: true,
+		});
 
 		// Same rejection as the single-background path: approvalMode 'always'
 		// cannot work in background — there is no interactive dialog to approve
@@ -301,24 +374,14 @@ export function createBackgroundPipeline(
 		// per-repository-checked) because the lock is keyed by the resolved
 		// repository root: units in different directories of one repo share the
 		// working tree and contend for the same lock.
-		if (globalParams.resolvedGitMode === 'branch') {
-			return {
-				content: [{ type: "text" as const, text:
-					`Cannot start ${taskList.length} background agents with gitMode 'branch': the per-repository git lock ` +
-					`is awaited by the first spawn and held until that agent settles, so same-repository branch-mode ` +
-					`spawns would serialize and block this call for the whole chain. Background fan-out therefore ` +
-					`rejects gitMode 'branch' for all tasks in this version. Use gitMode 'worktree' for isolated ` +
-					`concurrent writes, gitMode 'none' for the batch, or dispatch each unit as a separate single-task background call.`
-				}],
-				details: undefined,
-				isError: true,
-			};
+		if (modeEffective.gitMode === 'branch') {
+			return branchRejection();
 		}
 		const callPolicyError = invalidWorktreePolicyRejection(params.worktreePolicy);
 		if (callPolicyError) return callPolicyError;
 		const callSandboxError = invalidSandboxRejection(params.sandbox);
 		if (callSandboxError) return callSandboxError;
-		const fanOutSandboxPreflight = validateSandboxPreflight(globalParams.resolvedSandbox, log, {
+		const fanOutSandboxPreflight = validateSandboxPreflight(modeEffective.sandbox, log, {
 			projectRoot: resolvePath(ctx.cwd, params.cwd ?? "."),
 		});
 		if (!fanOutSandboxPreflight.ok) return fanOutSandboxPreflight.error;
@@ -333,6 +396,13 @@ export function createBackgroundPipeline(
 			gitMode: GitMode;
 			worktreeRepoRoot: string | undefined;
 			worktreePolicy: WorktreePolicy;
+			effectiveTimeout: number | undefined;
+			effectiveToolOptions: SubagentToolOptions | undefined;
+			sandbox: SandboxMode;
+			sandboxNetwork: boolean;
+			policy: EffectivePolicy;
+			policyEffective: EvaluatedDispatch;
+			policySnapshot?: SubagentRun["policy"];
 		};
 
 		const fanOutTasks: FanOutTask[] = [];
@@ -364,10 +434,67 @@ export function createBackgroundPipeline(
 			});
 			if (!targets.ok) return targets.error;
 
-			const wtPreflight = resolveUnitWorktreePreflight({
-				declaredWorktreePolicy: taskList[i].worktreePolicy,
+			// #704: evaluate policy against this unit's own cwd, toolset and model.
+			const loadedUnitPolicy = loadDispatchPolicy(targets.cwd);
+			if (!loadedUnitPolicy.ok) return prefixPolicyError(loadedUnitPolicy.error, taskPrefix);
+			const baseFlags = derivePolicyExplicitFlags(
+				params,
+				globalParams.resolvedPreset,
+				globalParams.resolvedDryRun,
+			);
+			const evaluatedUnitPolicy = evaluatePolicyForDispatch(loadedUnitPolicy.policy, {
+				params,
+				preset: globalParams.resolvedPreset,
+				resolvedDryRun: globalParams.resolvedDryRun,
+				explicit: {
+					timeout: baseFlags.timeout || merged.timeout !== undefined,
+					tools: baseFlags.tools || merged.toolOptions?.tools !== undefined,
+				},
+				shape: "parallel",
+				isBackground: true,
+				sandbox: globalParams.resolvedSandbox,
+				sandboxNetwork: globalParams.resolvedSandboxNetwork,
 				gitMode: globalParams.resolvedGitMode,
 				gitModeExplicit: globalParams.gitModeExplicit,
+				timeout: merged.timeout,
+				toolOptions: merged.toolOptions,
+				model: `${stepModel.provider}/${stepModel.id}`,
+			});
+			if (!evaluatedUnitPolicy.ok) {
+				return prefixPolicyError(evaluatedUnitPolicy.error, taskPrefix);
+			}
+			const unitEffective = evaluatedUnitPolicy.effective;
+			if (unitEffective.gitMode === "branch") return branchRejection();
+			const unitConcurrency = backgroundConcurrencyViolation(
+				state.activeSubagents,
+				taskList.length,
+				loadedUnitPolicy.policy,
+			);
+			if (unitConcurrency) {
+				return prefixPolicyError(
+					rejection(
+						`Cannot delegate: policy rule 'maxConcurrency' (${unitConcurrency.tier}) allows at most ${unitConcurrency.value} concurrent background runs (active: ${state.activeSubagents}, requested: ${taskList.length}).`,
+					),
+					taskPrefix,
+				);
+			}
+			if (
+				loadedUnitPolicy.policy.active &&
+				unitEffective.sandbox !== "none" &&
+				unitEffective.sandbox !== modeEffective.sandbox
+			) {
+				const unitSandboxPreflight = validateSandboxPreflight(unitEffective.sandbox, log, {
+					projectRoot: targets.cwd,
+				});
+				if (!unitSandboxPreflight.ok) {
+					return prefixPolicyError(unitSandboxPreflight.error, taskPrefix);
+				}
+			}
+
+			const wtPreflight = resolveUnitWorktreePreflight({
+				declaredWorktreePolicy: taskList[i].worktreePolicy,
+				gitMode: unitEffective.gitMode,
+				gitModeExplicit: unitEffective.gitModeExplicit,
 				cwd: targets.cwd,
 				log,
 				prefix: taskPrefix,
@@ -381,7 +508,7 @@ export function createBackgroundPipeline(
 				logContext: { task: i + 1 },
 				preTask: {
 					task: merged.task,
-					toolOptions: merged.toolOptions,
+					toolOptions: unitEffective.toolOptions,
 					thinkingLevel: merged.thinkingLevel,
 					gitMode: wtPreflight.effectiveGitMode,
 					outputFile: merged.outputFile,
@@ -392,6 +519,12 @@ export function createBackgroundPipeline(
 			if (preTask.error) return preTask.error;
 			for (const w of preTask.warnings) taskWarnings.push(`${taskPrefix}: ${w}`);
 
+			const policySnapshot = loadedUnitPolicy.policy.active
+				? buildRunPolicySnapshot({
+						model: `${stepModel.provider}/${stepModel.id}`,
+						effective: unitEffective,
+					})
+				: undefined;
 			fanOutTasks.push({
 				merged,
 				model: stepModel,
@@ -400,6 +533,13 @@ export function createBackgroundPipeline(
 				gitMode: wtPreflight.effectiveGitMode,
 				worktreeRepoRoot: wtPreflight.repoRoot,
 				worktreePolicy: globalParams.resolvedDryRun ? "diff-and-discard" : (merged.worktreePolicy ?? "keep-branch"),
+				effectiveTimeout: unitEffective.timeout,
+				effectiveToolOptions: unitEffective.toolOptions,
+				sandbox: unitEffective.sandbox,
+				sandboxNetwork: unitEffective.sandboxNetwork,
+				policy: loadedUnitPolicy.policy,
+				policyEffective: unitEffective,
+				...(policySnapshot ? { policySnapshot } : {}),
 			});
 		}
 
@@ -444,6 +584,11 @@ export function createBackgroundPipeline(
 				gitMode: taskGitMode,
 				worktreeRepoRoot: taskWorktreeRepoRoot,
 				worktreePolicy: taskWorktreePolicy,
+				effectiveTimeout: taskTimeout,
+				effectiveToolOptions: taskToolOptions,
+				sandbox: taskSandbox,
+				sandboxNetwork: taskSandboxNetwork,
+				policySnapshot: taskPolicySnapshot,
 			} = fanOutTasks[i];
 			// Issue #434: called with the dispatch's `unitShape`, which is
 			// "background" here — a detached unit's deadline is the legitimate
@@ -458,7 +603,7 @@ export function createBackgroundPipeline(
 					merged.inheritSP,
 					merged.customSP,
 					unitOutputFile,
-					merged.toolOptions?.tools,
+					taskToolOptions?.tools,
 					globalParams.resolvedPreset?.promptGuideline,
 				);
 			const subagentPrompt = buildUnitPrompt(outputFile);
@@ -475,8 +620,8 @@ export function createBackgroundPipeline(
 					priority: unitPriority,
 					systemPrompt: subagentPrompt,
 					cwd,
-					toolOptions: merged.toolOptions,
-					timeout: merged.timeout,
+					toolOptions: taskToolOptions,
+					timeout: taskTimeout,
 					gitMode: taskGitMode,
 					...(taskGitMode === "worktree"
 						? {
@@ -486,10 +631,11 @@ export function createBackgroundPipeline(
 								buildSystemPrompt: buildUnitPrompt,
 							}
 						: {}),
-					sandbox: globalParams.resolvedSandbox,
-					sandboxNetwork: globalParams.resolvedSandboxNetwork,
+					sandbox: taskSandbox,
+					sandboxNetwork: taskSandboxNetwork,
 					sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
 					...(globalParams.resolvedDryRun ? { dryRun: true } : {}),
+					...(taskPolicySnapshot ? { policy: taskPolicySnapshot } : {}),
 					// Retry parity with createUnitRun: snapshot this unit's resolved
 					// values so a retry restores them. The execution-shape fields
 					// (background/gitMode/approvalMode/force) are deliberately NOT
@@ -554,6 +700,7 @@ export function createBackgroundPipeline(
 				`${lines}\n\n` +
 				`You'll be woken with a completion message as each finishes; use get_subagent_result({ agent_id }) for retrieval and stall checks.` +
 				formatValidationWarnings(taskWarnings) +
+				formatPolicyNotesFor(fanOutTasks.map((t) => t.policyEffective.applied)) +
 				degradedReport()
 			}],
 			details: undefined,
@@ -628,6 +775,7 @@ export function createBackgroundPipeline(
 			sandboxNetwork: spawn.sandboxNetwork,
 			sandboxReadOnlyPaths: spawn.sandboxReadOnlyPaths,
 			dryRun: spawn.dryRun,
+			...(spawn.policy ? { policy: spawn.policy } : {}),
 		});
 		
 		// -----------------------------------------------------------------
@@ -985,6 +1133,16 @@ export function createBackgroundPipeline(
 			autoRoutedPreset: bgAutoRoutedPreset,
 			autoRouteKeyword: bgAutoRouteKeyword,
 		} = bgResolved;
+		// #704: load policy fresh before the model/cost/target gates.
+		const loadedPolicy = loadDispatchPolicy(policyCwdForDispatch(params.cwd, ctx.cwd));
+		if (!loadedPolicy.ok) return loadedPolicy.error;
+		if (loadedPolicy.policy.maxDepth) {
+			const currentDepth = getCurrentDepth();
+			const maxDepth = loadedPolicy.policy.maxDepth.value;
+			if (currentDepth >= maxDepth) {
+				return depthLimitRejection(currentDepth, maxDepth);
+			}
+		}
 		// ADR 0027 (S3): explicit argument mapping — the same three inputs the
 		// retired wrapper forwarded, plus the context bindings it captured.
 		const bgModelResult = resolveSubagentModelPrecedence({
@@ -1021,6 +1179,7 @@ export function createBackgroundPipeline(
 				log,
 				units: 1,
 				label: "Background delegation",
+				policy: loadedPolicy.policy,
 			});
 			if (costError) return costError;
 
@@ -1034,6 +1193,44 @@ export function createBackgroundPipeline(
 			});
 			if (!targets.ok) return targets.error;
 			const bgResolvedOutputFile = targets.outputFile;
+
+			// #704: evaluate policy before worktree/sandbox preflight so adopted
+			// values flow through fail-closed preflight.
+			const evaluatedPolicy = evaluatePolicyForDispatch(loadedPolicy.policy, {
+				params,
+				preset: bgResolvedPreset,
+				resolvedDryRun: bgResolved.resolvedDryRun,
+				shape: "single",
+				isBackground: true,
+				sandbox: bgResolved.resolvedSandbox,
+				sandboxNetwork: bgResolved.resolvedSandboxNetwork,
+				gitMode: bgResolved.resolvedGitMode,
+				gitModeExplicit: bgResolved.gitModeExplicit,
+				timeout: bgResolved.timeout,
+				toolOptions: bgResolved.toolOptions,
+				model: bgModel,
+			});
+			if (!evaluatedPolicy.ok) return evaluatedPolicy.error;
+			const policyEffective = evaluatedPolicy.effective;
+			bgResolved.resolvedSandbox = policyEffective.sandbox;
+			bgResolved.resolvedSandboxNetwork = policyEffective.sandboxNetwork;
+			bgResolved.resolvedGitMode = policyEffective.gitMode;
+			bgResolved.gitModeExplicit = policyEffective.gitModeExplicit;
+			bgResolved.timeout = policyEffective.timeout;
+			bgResolved.toolOptions = policyEffective.toolOptions;
+			const bgConcurrency = backgroundConcurrencyViolation(
+				state.activeSubagents,
+				1,
+				loadedPolicy.policy,
+			);
+			if (bgConcurrency) {
+				return rejection(
+					`Cannot delegate: policy rule 'maxConcurrency' (${bgConcurrency.tier}) allows at most ${bgConcurrency.value} concurrent background runs (active: ${state.activeSubagents}, requested: 1).`,
+				);
+			}
+			const policySnapshot = loadedPolicy.policy.active
+				? buildRunPolicySnapshot({ model: bgModel, effective: policyEffective })
+				: undefined;
 
 			// Managed worktree preflight — before any agent/run record is registered.
 			let effectiveBgGitMode: GitMode = bgResolved.resolvedGitMode;
@@ -1124,6 +1321,7 @@ export function createBackgroundPipeline(
 				sandboxNetwork: bgResolved.resolvedSandboxNetwork,
 				sandboxReadOnlyPaths: bgResolved.resolvedSandboxReadOnlyPaths,
 				...(bgResolved.resolvedDryRun ? { dryRun: true } : {}),
+				...(policySnapshot ? { policy: policySnapshot } : {}),
 				originalParams: attemptContext
 					? { ...snapshotOriginalParams(params), task: singleTask }
 					: snapshotOriginalParams(params),
@@ -1172,6 +1370,7 @@ export function createBackgroundPipeline(
 						// C: warnings ride the immediate SPAWN result so the conductor
 						// can stop/re-dispatch in the same turn.
 						formatValidationWarnings(bgPreTask.warnings) +
+						formatPolicyNotesFor([policyEffective.applied]) +
 						buildMonitoringDegradedParagraph(spawned.identity, spawned.tailFailures),
 				}],
 				details: undefined,

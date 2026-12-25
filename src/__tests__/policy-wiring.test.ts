@@ -1,0 +1,480 @@
+/**
+ * Issue #704 Milestone 1 Unit 2 — pre-spawn policy wiring and falsifier tests.
+ *
+ * Drives the REAL delegate_task handler through initExtension with the runner and
+ * background spawn stubbed. Verifies the five epic falsifiers plus byte-identical
+ * no-policy behavior.
+ */
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { resolveRetryParams } from "../history";
+import { CUSTOM_ENTRY_TYPES, type SubagentRun } from "../types";
+import { createTempEnv } from "./fixtures/temp-lifecycle";
+
+const h = vi.hoisted(() => ({
+	runSubagent: vi.fn(),
+	getPiInvocation: vi.fn(),
+	spawnBackgroundSession: vi.fn(),
+	spawnSeq: 0,
+}));
+
+vi.mock("../runner", () => ({
+	usageGroupsFrom: vi.fn(() => []),
+	usageGroupsFromSession: vi.fn(() => []),
+	sumUsageGroups: vi.fn(() => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 })),
+	runSubagent: h.runSubagent,
+	cleanupTempDirs: vi.fn(async () => 0),
+	getPiInvocation: h.getPiInvocation,
+	accumulateUsage: vi.fn(),
+	parseSubagentLine: vi.fn(),
+}));
+
+vi.mock("../session-manager", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../session-manager")>()),
+	spawnBackgroundSession: h.spawnBackgroundSession,
+}));
+
+vi.mock("../sandbox-os", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../sandbox-os")>()),
+	probeOsSandbox: vi.fn(() => ({
+		ok: true,
+		tier: "os",
+		binaryPath: "/usr/bin/bwrap",
+		detail: "stub",
+	})),
+}));
+
+vi.mock("@earendil-works/pi-coding-agent", () => {
+	class DynamicBorder {}
+	const getMarkdownTheme = () => ({});
+	return { DynamicBorder, getMarkdownTheme };
+});
+
+vi.mock("@earendil-works/pi-tui", () => {
+	class Container {}
+	class SelectList {}
+	class Spacer {}
+	class Text {}
+	class Markdown {}
+	return { Container, SelectList, Spacer, Text, Markdown };
+});
+
+import initExtension from "../index";
+
+const GLOBAL_MODEL = { provider: "test", id: "test-model" };
+const MODEL_STR = `${GLOBAL_MODEL.provider}/${GLOBAL_MODEL.id}`;
+const env = createTempEnv("brl-policy-wiring");
+const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+
+type Entry = { type: string; customType?: string; data?: unknown };
+let entries: Entry[] = [];
+let tool: ToolEntry;
+let sessionStartHandler:
+	| ((event: unknown, ctx: Record<string, unknown>) => Promise<void>)
+	| undefined;
+
+interface ToolEntry {
+	name: string;
+	execute: (
+		callId: string,
+		params: Record<string, unknown>,
+		signal: AbortSignal | undefined,
+		onUpdate: undefined,
+		ctx: unknown,
+	) => Promise<{
+		content: Array<{ type: string; text: string }>;
+		details?: unknown;
+		isError?: boolean;
+	}>;
+}
+
+function makeResult() {
+	return {
+		messages: [{ role: "assistant", content: [{ type: "text", text: "done" }], model: MODEL_STR }],
+		usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.001, contextTokens: 0, turns: 1 },
+		exitCode: 0,
+		stderr: "",
+		model: MODEL_STR,
+		stopReason: "end_turn",
+		errorCategory: "unknown",
+	};
+}
+
+function makeFakeAgent(p: { task?: string; description?: string; model?: string; thinkingLevel?: string }) {
+	h.spawnSeq += 1;
+	return {
+		id: `bg-policy-${h.spawnSeq}`,
+		sessionId: `sess-bg-policy-${h.spawnSeq}`,
+		type: "general-purpose",
+		description: p.description ?? "",
+		status: "running",
+		startedAt: 1_700_000_000_000 + h.spawnSeq,
+		task: p.task ?? "",
+		model: p.model ?? MODEL_STR,
+		thinkingLevel: p.thinkingLevel ?? "medium",
+	};
+}
+
+function setupExtension(): ToolEntry {
+	const registeredTools = new Map<string, ToolEntry>();
+	const mockPi = {
+		registerTool: (t: ToolEntry) => registeredTools.set(t.name, t),
+		registerCommand: () => {},
+		registerShortcut: () => {},
+		on: (event: string, handler: (_event: unknown, ctx: Record<string, unknown>) => Promise<void>) => {
+			if (event === "session_start") sessionStartHandler = handler;
+		},
+		appendEntry: (customType: string, data: unknown) => {
+			entries.push({ type: "custom", customType, data });
+		},
+		appendUsage: vi.fn(),
+		sendMessage: () => {},
+		ctx: { getState: () => undefined, setState: () => {} },
+	};
+	initExtension(mockPi as never);
+	const toolEntry = registeredTools.get("delegate_task");
+	if (!toolEntry) throw new Error("delegate_task tool not registered");
+	return toolEntry;
+}
+
+function makeCtx() {
+	return {
+		cwd: env.testCwd,
+		model: GLOBAL_MODEL,
+		modelRegistry: {
+			find: (provider: string, id: string) =>
+				`${provider}/${id}` === MODEL_STR ? { provider, id } : undefined,
+			hasConfiguredAuth: () => true,
+		},
+		getSystemPrompt: () => "You are a helpful assistant.",
+		ui: {
+			notify: () => {},
+			setStatus: () => {},
+			theme: { fg: (_c: string, t: string) => t, bold: (t: string) => t },
+		},
+		sessionManager: {
+			getEntries: () => entries as unknown[],
+			appendCustomEntry: (customType: string, data: unknown) => {
+				entries.push({ type: "custom", customType, data });
+			},
+		},
+		hasUI: false,
+	};
+}
+
+type Ctx = ReturnType<typeof makeCtx>;
+
+function textOf(result: { content: Array<{ type: string; text: string }> }): string {
+	return result.content.map((c) => c.text).join("\n");
+}
+
+function execute(params: Record<string, unknown>, ctx: Ctx = makeCtx()) {
+	return tool.execute("call-policy", params, undefined, undefined, ctx);
+}
+
+async function executeBg(params: Record<string, unknown>, ctx: Ctx = makeCtx()) {
+	vi.useFakeTimers();
+	try {
+		return await execute(params, ctx);
+	} finally {
+		vi.clearAllTimers();
+		vi.useRealTimers();
+	}
+}
+
+function hostPolicyPath(): string {
+	return join(env.baseDir, "agent", "brl-subagent", "policy.json");
+}
+
+function repoPolicyPath(): string {
+	return join(env.testCwd, ".pi", "brl-subagent", "policy.json");
+}
+
+function writeJson(path: string, value: unknown): void {
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, JSON.stringify(value));
+	chmodSync(path, 0o644);
+}
+
+function writePolicy(target: "host" | "repo", value: unknown): void {
+	writeJson(target === "host" ? hostPolicyPath() : repoPolicyPath(), value);
+}
+
+function runs(): SubagentRun[] {
+	return entries
+		.filter((e) => e.type === "custom" && e.customType === CUSTOM_ENTRY_TYPES.run)
+		.map((e) => e.data as SubagentRun);
+}
+
+function scratchRunCount(): number {
+	const dir = join(env.scratchRoot, "runs");
+	return existsSync(dir) ? readdirSync(dir).length : 0;
+}
+
+function seedFailedRun(overrides: Partial<SubagentRun> = {}): SubagentRun {
+	return {
+		id: "retry-policy-source",
+		task: "retry me",
+		label: "retry",
+		status: "failed",
+		model: MODEL_STR,
+		thinkingLevel: "medium",
+		startedAt: "2026-12-25T00:00:00.000Z",
+		finishedAt: "2026-12-25T00:00:01.000Z",
+		originalParams: { background: false, model: MODEL_STR, timeout: 5000 },
+		...overrides,
+	};
+}
+
+beforeEach(() => {
+	env.setUp();
+	process.env.PI_CODING_AGENT_DIR = join(env.baseDir, "agent");
+	entries = [];
+	sessionStartHandler = undefined;
+	h.spawnSeq = 0;
+	h.runSubagent.mockReset();
+	h.runSubagent.mockResolvedValue(makeResult());
+	h.getPiInvocation.mockReset();
+	h.getPiInvocation.mockReturnValue({ command: process.execPath, args: [] });
+	h.spawnBackgroundSession.mockReset();
+	h.spawnBackgroundSession.mockImplementation(async (_pi: unknown, _ctx: unknown, p: Parameters<typeof makeFakeAgent>[0]) =>
+		makeFakeAgent(p),
+	);
+	tool = setupExtension();
+});
+
+afterEach(() => {
+	vi.clearAllTimers();
+	vi.useRealTimers();
+});
+
+afterAll(async () => {
+	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+	await env.tearDown();
+});
+
+describe("policy wiring falsifiers (#704 Unit 2)", () => {
+	it("falsifier 1: repo policy cannot weaken any host ceiling", async () => {
+		writePolicy("host", {
+			version: 1,
+			deniedTools: ["bash"],
+			allowSandboxNetwork: false,
+		});
+		writePolicy("repo", {
+			version: 1,
+			allowedTools: ["read", "bash"],
+			allowSandboxNetwork: true,
+		});
+
+		const toolDenied = await execute({
+			task: "inspect the tree",
+			background: false,
+			tools: ["read", "bash"],
+		});
+		expect(toolDenied.isError).toBe(true);
+		expect(textOf(toolDenied)).toContain("'deniedTools' (host)");
+		expect(runs()).toHaveLength(0);
+		expect(h.runSubagent).not.toHaveBeenCalled();
+
+		const networkDenied = await execute({
+			task: "inspect the tree",
+			background: false,
+			tools: ["read"],
+			sandboxNetwork: true,
+		});
+		expect(networkDenied.isError).toBe(true);
+		expect(textOf(networkDenied)).toContain("'allowSandboxNetwork' (host)");
+		expect(runs()).toHaveLength(0);
+		expect(scratchRunCount()).toBe(0);
+	});
+
+	it("falsifier 2: malformed or untrusted policy fails closed pre-spawn", async () => {
+		mkdirSync(dirname(repoPolicyPath()), { recursive: true });
+		writeFileSync(repoPolicyPath(), "{ not json");
+		const malformed = await execute({ task: "do work", background: false });
+		expect(malformed.isError).toBe(true);
+		expect(textOf(malformed)).toContain("repo policy");
+		expect(textOf(malformed)).toContain(repoPolicyPath());
+		expect(runs()).toHaveLength(0);
+		expect(scratchRunCount()).toBe(0);
+
+		writePolicy("repo", { version: 1, minSandox: "os" });
+		const unknownKey = await execute({ task: "do work", background: false });
+		expect(unknownKey.isError).toBe(true);
+		expect(textOf(unknownKey)).toContain("unknown top-level key");
+		expect(textOf(unknownKey)).toContain("repo policy");
+
+		rmSync(repoPolicyPath(), { force: true });
+		writePolicy("host", { version: 2 });
+		const badVersion = await execute({ task: "do work", background: false });
+		expect(badVersion.isError).toBe(true);
+		expect(textOf(badVersion)).toContain("host policy");
+		expect(h.runSubagent).not.toHaveBeenCalled();
+	});
+
+	it("falsifier 3: explicit conflict refuses loudly with tier + rule and zero artifacts", async () => {
+		writePolicy("repo", { version: 1, minSandboxForWrites: "os" });
+		const refused = await execute({
+			task: "write a file",
+			background: false,
+			tools: ["write"],
+			sandbox: "none",
+		});
+		expect(refused.isError).toBe(true);
+		expect(textOf(refused)).toContain("'minSandboxForWrites' (repo)");
+		expect(textOf(refused)).toContain("explicitly requested 'none'");
+		expect(runs()).toHaveLength(0);
+		expect(scratchRunCount()).toBe(0);
+		expect(h.runSubagent).not.toHaveBeenCalled();
+
+		writePolicy("host", { version: 1, allowSandboxNetwork: false });
+		const netRefused = await execute({
+			task: "read only",
+			background: false,
+			tools: ["read"],
+			sandboxNetwork: true,
+		});
+		expect(netRefused.isError).toBe(true);
+		expect(textOf(netRefused)).toContain("'allowSandboxNetwork' (host)");
+		expect(h.runSubagent).not.toHaveBeenCalled();
+	});
+
+	it("falsifier 4: minSandboxForWrites confines write-capable tasks and leaves read-only/stripped tasks unsandboxed", async () => {
+		writePolicy("repo", { version: 1, minSandboxForWrites: "os" });
+
+		const readOnly = await execute({
+			task: "read the docs",
+			background: false,
+			tools: ["read", "grep", "find", "ls"],
+		});
+		expect(readOnly.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+		expect(h.runSubagent.mock.calls[0][16]).toBeUndefined();
+		expect(runs()[0].sandbox).toBeUndefined();
+		expect(runs()[0].policy?.effective.sandbox).toBe("none");
+
+		h.runSubagent.mockClear();
+		const writeCapable = await execute({
+			task: "run the tests",
+			background: false,
+			tools: ["read", "bash"],
+		});
+		expect(writeCapable.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+		expect(h.runSubagent.mock.calls[0][16]).toMatchObject({ sandbox: "os" });
+		const writeRun = runs().at(-1)!;
+		expect(writeRun.sandbox).toBe("os");
+		expect(writeRun.policy?.effective.sandbox).toBe("os");
+		expect(textOf(writeCapable)).toContain("minSandboxForWrites (repo)");
+
+		h.runSubagent.mockClear();
+		writePolicy("repo", {
+			version: 1,
+			minSandboxForWrites: "os",
+			deniedTools: ["write", "edit", "bash"],
+		});
+		const stripped = await execute({ task: "plain work", background: false });
+		expect(stripped.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+		expect(h.runSubagent.mock.calls[0][16]).toBeUndefined();
+	});
+
+	it("falsifier 5: policy-refused background/batch leaves zero artifacts and retry re-evaluates live policy", async () => {
+		writePolicy("repo", { version: 1, deniedModels: ["test/*"] });
+		const bgRefused = await executeBg({ task: "audit", background: true });
+		expect(bgRefused.isError).toBe(true);
+		expect(textOf(bgRefused)).toContain("'deniedModels' (repo)");
+		expect(h.spawnBackgroundSession).not.toHaveBeenCalled();
+		expect(runs()).toHaveLength(0);
+		expect(scratchRunCount()).toBe(0);
+
+		h.spawnBackgroundSession.mockClear();
+		writePolicy("repo", { version: 1, deniedTools: ["bash"] });
+		const fanOutRefused = await executeBg({
+			background: true,
+			tasks: [{ task: "run tests", tools: ["bash"] }],
+		});
+		expect(fanOutRefused.isError).toBe(true);
+		expect(textOf(fanOutRefused)).toContain("'deniedTools'");
+		expect(h.spawnBackgroundSession).not.toHaveBeenCalled();
+		expect(runs()).toHaveLength(0);
+
+		// Retry re-evaluates live policy: strict ceiling refuses, then relaxing it
+		// lets the retry run from the recorded declared params.
+		entries = [{ type: "custom", customType: CUSTOM_ENTRY_TYPES.run, data: seedFailedRun() }];
+		writePolicy("repo", { version: 1, maxTimeoutMs: 1000 });
+		const retryRefused = await execute({ retryRunId: "retry-policy-source", background: false });
+		expect(retryRefused.isError).toBe(true);
+		expect(textOf(retryRefused)).toContain("'maxTimeoutMs' (repo)");
+		expect(textOf(retryRefused)).toContain("5000ms");
+		expect(runs()).toHaveLength(1);
+		expect(h.runSubagent).not.toHaveBeenCalled();
+
+		writePolicy("repo", { version: 1, maxTimeoutMs: 10000 });
+		const retryAllowed = await execute({ retryRunId: "retry-policy-source", background: false });
+		expect(retryAllowed.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+		expect(h.runSubagent.mock.calls[0][8]).toBe(5000);
+		const retryRuns = runs().filter((r) => r.id !== "retry-policy-source");
+		expect(retryRuns).toHaveLength(2);
+		expect(retryRuns[0].policy?.effective.timeout).toBe(5000);
+	});
+
+	it("enforces maxCostUsd and maxDepth ceilings and routes requiredGitModeForWrites through worktree preflight", async () => {
+		writePolicy("repo", { version: 1, maxDepth: 0 });
+		const depthRefused = await execute({ task: "do work", background: false });
+		expect(depthRefused.isError).toBe(true);
+		expect(textOf(depthRefused)).toContain("Cannot delegate further");
+		expect(h.runSubagent).not.toHaveBeenCalled();
+
+		writePolicy("repo", { version: 1, maxCostUsd: 0.01 });
+		const costRefused = await execute({ task: "do work", background: false });
+		expect(costRefused.isError).toBe(true);
+		expect(textOf(costRefused)).toContain("session cost limit reached");
+		expect(textOf(costRefused)).toContain("$0.01 limit");
+		expect(h.runSubagent).not.toHaveBeenCalled();
+
+		writePolicy("repo", { version: 1, requiredGitModeForWrites: "worktree" });
+		const worktreeRefused = await execute({
+			task: "write a file",
+			background: false,
+			tools: ["write"],
+		});
+		expect(worktreeRefused.isError).toBe(true);
+		expect(textOf(worktreeRefused)).toContain("requires a git repository");
+		expect(h.runSubagent).not.toHaveBeenCalled();
+		expect(runs()).toHaveLength(0);
+	});
+
+	it("keeps no-policy behavior byte-identical (no policy record or note)", async () => {
+		const result = await execute({
+			task: "read the docs",
+			background: false,
+			tools: ["read"],
+			timeout: 5000,
+		});
+		expect(result.isError).toBeFalsy();
+		expect(textOf(result)).not.toContain("[policy applied]");
+		expect(runs()[0].policy).toBeUndefined();
+		expect(h.runSubagent.mock.calls[0][8]).toBe(5000);
+	});
+
+	it("retry params do not restore a policy-tightened sandbox as explicit", () => {
+		const policyRun = {
+			...seedFailedRun({ status: "done" }),
+			sandbox: "os",
+			originalParams: {},
+			policy: {
+				applied: [{ rule: "minSandboxForWrites", tier: "repo", value: "os" }],
+				effective: { sandbox: "os" },
+			},
+		} as SubagentRun;
+		expect(resolveRetryParams({}, policyRun).sandbox).toBeUndefined();
+
+		const plainRun = { ...policyRun, policy: undefined } as SubagentRun;
+		expect(resolveRetryParams({}, plainRun).sandbox).toBe("os");
+	});
+});

@@ -1805,6 +1805,8 @@ export async function spawnBackgroundSession(
      *  the original model/thinkingLevel/preset for background runs (mirrors the
      *  foreground run-record creation in index.ts). */
     originalParams?: SubagentRun["originalParams"];
+    /** #704 Milestone 1: policy-tightened effective values + rule provenance. */
+    policy?: SubagentRun["policy"];
     /** Issue #114: per-unit priority — recorded on the run entry + agent record
      *  so the drill-in header and history carry it (absent → no segment). */
     priority?: string;
@@ -2283,6 +2285,7 @@ export async function spawnBackgroundSession(
       scratchDir: scratch.runDir,
       ...(sandboxTier ? { sandbox: sandboxTier } : {}),
       ...(params.dryRun ? { dryRun: true } : {}),
+      ...(params.policy ? { policy: params.policy } : {}),
       // Issue #447: the acceptance marker starts `null` — the dispatch is
       // TRACKED from here on (agent record + registry entry) but the prompt has
       // not been issued. Only the write immediately above `session.prompt()`

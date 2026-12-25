@@ -118,6 +118,10 @@ export function createUnitRun(
 		sandboxNetwork?: boolean;
 		sandboxReadOnlyPaths?: string[];
 		dryRun?: boolean;
+		/** Policy-tightened effective values recorded on the run audit snapshot. */
+		policy?: SubagentRun["policy"];
+		/** Pre-policy resolved sandbox kept in originalParams for retry fidelity. */
+		originalParamsSandbox?: SandboxMode;
 	},
 ): { runId: string; run: SubagentRun } {
 	const runId = crypto.randomUUID();
@@ -129,6 +133,10 @@ export function createUnitRun(
 	const scratch = prepareRunScratch(runId);
 	const isSandboxed = sandboxMeta?.sandbox !== undefined && sandboxMeta.sandbox !== "none";
 	const sandboxMode = isSandboxed ? sandboxMeta.sandbox : undefined;
+	const originalSandbox =
+		sandboxMeta !== undefined && "originalParamsSandbox" in sandboxMeta
+			? sandboxMeta.originalParamsSandbox
+			: sandboxMode;
 	const run: SubagentRun = {
 		id: runId,
 		task: source.task,
@@ -164,6 +172,7 @@ export function createUnitRun(
 		scratchDir: scratch.ok ? scratch.runDir : undefined,
 		...(sandboxMode ? { sandbox: sandboxMode } : {}),
 		...(sandboxMeta?.dryRun ? { dryRun: true } : {}),
+		...(sandboxMeta?.policy ? { policy: sandboxMeta.policy } : {}),
 		// The execution-shape fields (background/gitMode/approvalMode/force) are
 		// deliberately omitted: a fan-out unit retries as a SINGLE run, so it must
 		// not inherit the fan-out's background-ness. A retry that wants background
@@ -181,7 +190,7 @@ export function createUnitRun(
 			excludeTools: source.toolOptions?.excludeTools,
 			noBuiltinTools: source.toolOptions?.noBuiltinTools,
 			preset: presetName,
-			...(sandboxMode ? { sandbox: sandboxMode } : {}),
+			...(originalSandbox && originalSandbox !== "none" ? { sandbox: originalSandbox } : {}),
 			...(sandboxMeta?.sandboxNetwork !== undefined ? { sandboxNetwork: sandboxMeta.sandboxNetwork } : {}),
 			...(sandboxMeta?.dryRun ? { dryRun: true } : {}),
 			...(sandboxMeta?.sandboxReadOnlyPaths !== undefined ? { sandboxReadOnlyPaths: sandboxMeta.sandboxReadOnlyPaths } : {}),

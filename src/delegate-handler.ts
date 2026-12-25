@@ -85,18 +85,24 @@ import {
 } from "./git";
 import { preflightCheck } from "./preflight";
 import {
+	checkPolicyModelForDispatch,
 	depthLimitRejection,
+	evaluatePolicyForDispatch,
+	formatPolicyNotesFor,
 	formatValidationWarnings,
 	gateSessionCost,
 	invalidDryRunRejection,
 	invalidSandboxRejection,
 	invalidThinkingLevelRejection,
 	invalidWorktreePolicyRejection,
+	loadDispatchPolicy,
 	modelNotConfiguredRejection,
+	policyCwdForDispatch,
 	resolveSubagentModelPrecedence,
 	validateSandboxPreflight,
 	validateWorktreePreflight,
 } from "./prelude";
+import { buildRunPolicySnapshot, effectiveMaxDepth, type EffectivePolicy, type EvaluatedDispatch, type RunPolicySnapshot } from "./policy";
 import { loadBuiltinPresets, formatPresetRestriction, formatToolRestriction } from "./presets";
 import { resolveTerminalRunEntry, type SessionState } from "./state";
 import { makeLiveOnUpdate, pruneHistoryIfNeeded, registerLiveRun } from "./unit-run";
@@ -987,6 +993,13 @@ interface ForegroundPrepared {
 	subagentModel: { provider: string; id: string };
 	/** The depth THIS dispatch sits at; the child runs at `currentDepth + 1`. */
 	currentDepth: number;
+	/** #704: loaded effective policy and its evaluated dispatch values. */
+	policy: EffectivePolicy;
+	policyEffective: EvaluatedDispatch;
+	/** Policy-tightened snapshot recorded on the run (absent when inactive). */
+	policySnapshot?: RunPolicySnapshot;
+	/** Adoption note appended to the result (empty when nothing applied). */
+	policyNote: string;
 }
 
 /**
@@ -1014,6 +1027,11 @@ function prepareForeground(
 ): Outcome<ForegroundPrepared> {
 	const { state, ctx, log } = deps;
 
+	// #704: load policy fresh for this dispatch before cost/depth gates.
+	const loadedPolicy = loadDispatchPolicy(policyCwdForDispatch(params.cwd, ctx.cwd));
+	if (!loadedPolicy.ok) return { ok: false, result: loadedPolicy.error };
+	const policy = loadedPolicy.policy;
+
 	// R5: Check session cost limit before spawning
 	// Use a default per-task estimate of $0.05 if no perTaskCostEstimate is set
 	const costError = gateSessionCost({
@@ -1022,6 +1040,7 @@ function prepareForeground(
 		log,
 		units: 1,
 		label: "Subagent delegation",
+		policy,
 	});
 	if (costError) return { ok: false, result: costError };
 
@@ -1029,12 +1048,13 @@ function prepareForeground(
 	// This prevents subagents from spawning infinite sub-subagents while
 	// still allowing other extensions to function normally in subprocesses.
 	const currentDepth = getCurrentDepth();
-	if (currentDepth >= state.config.maxSubagentDepth) {
+	const effectiveDepth = effectiveMaxDepth(state.config.maxSubagentDepth, policy).value;
+	if (currentDepth >= effectiveDepth) {
 		log.warn("Subagent delegation rejected: max depth reached", {
 			currentDepth,
-			maxDepth: state.config.maxSubagentDepth,
+			maxDepth: effectiveDepth,
 		});
-		return { ok: false, result: depthLimitRejection(currentDepth, state.config.maxSubagentDepth) };
+		return { ok: false, result: depthLimitRejection(currentDepth, effectiveDepth) };
 	}
 
 	const policyError = invalidWorktreePolicyRejection(params.worktreePolicy);
@@ -1043,7 +1063,7 @@ function prepareForeground(
 	const sandboxError = invalidSandboxRejection(params.sandbox);
 	if (sandboxError) return { ok: false, result: sandboxError };
 
-	const {
+	let {
 		task,
 		label,
 		inheritSP,
@@ -1113,6 +1133,30 @@ function prepareForeground(
 		};
 	}
 
+	// #704: policy evaluation runs before worktree/sandbox preflight so an
+	// upgraded sandbox/gitMode flows through fail-closed preflight.
+	const evaluatedPolicy = evaluatePolicyForDispatch(policy, {
+		params,
+		preset: resolvedPreset,
+		resolvedDryRun,
+		shape: "single",
+		isBackground: false,
+		sandbox: resolvedSandbox,
+		sandboxNetwork: resolvedSandboxNetwork,
+		gitMode: resolvedGitMode,
+		gitModeExplicit,
+		timeout,
+		toolOptions,
+	});
+	if (!evaluatedPolicy.ok) return { ok: false, result: evaluatedPolicy.error };
+	const policyEffective = evaluatedPolicy.effective;
+	timeout = policyEffective.timeout;
+	toolOptions = policyEffective.toolOptions;
+	resolvedSandbox = policyEffective.sandbox;
+	resolvedSandboxNetwork = policyEffective.sandboxNetwork;
+	resolvedGitMode = policyEffective.gitMode;
+	gitModeExplicit = policyEffective.gitModeExplicit;
+
 	// Managed worktree preflight (Seam E, before Seam F run registration so
 	// explicit non-git / unborn-HEAD rejections leave zero dangling run rows).
 	let effectiveGitMode: GitMode = resolvedGitMode;
@@ -1181,6 +1225,12 @@ function prepareForeground(
 		log.warn("Model string is empty after resolution", { model: subagentModel });
 		return { ok: false, result: modelNotConfiguredRejection() };
 	}
+	const modelPolicyError = checkPolicyModelForDispatch(policy, modelStr);
+	if (modelPolicyError) return { ok: false, result: modelPolicyError };
+	const policySnapshot = policy.active
+		? buildRunPolicySnapshot({ model: modelStr, effective: policyEffective })
+		: undefined;
+	const policyNote = formatPolicyNotesFor([policyEffective.applied]);
 
 	return {
 		ok: true,
@@ -1208,6 +1258,10 @@ function prepareForeground(
 			warningsNote,
 			subagentModel,
 			currentDepth,
+			policy,
+			policyEffective,
+			...(policySnapshot ? { policySnapshot } : {}),
+			policyNote,
 		},
 	};
 }
@@ -1282,7 +1336,7 @@ async function runForeground(
 	}
 
 	// Acquire concurrency slot
-	const acquired = await acquireSlot(state, ctx, signal, resolveSinglePriority(params));
+	const acquired = await acquireSlot(state, ctx, signal, resolveSinglePriority(params), prepared.policy);
 	if (!acquired) {
 		terminalizePreStartRejection(run, SLOT_CANCEL_MESSAGE, { state, pi });
 		branch.cleanup();
@@ -1628,6 +1682,7 @@ async function runForeground(
 				resolvedGitMode,
 				timeout,
 				warningsNote,
+				policyNote: prepared.policyNote,
 				resolvedCwd,
 				finalOutput,
 			});
@@ -1791,6 +1846,7 @@ function registerForegroundRun(
 		scratchDir: scratch.ok ? scratch.runDir : undefined,
 		...(prepared.resolvedSandbox !== "none" ? { sandbox: prepared.resolvedSandbox } : {}),
 		...(prepared.resolvedDryRun ? { dryRun: true } : {}),
+		...(prepared.policySnapshot ? { policy: prepared.policySnapshot } : {}),
 	};
 	state.persistRun(pi, run, "foreground");
 
@@ -2207,6 +2263,8 @@ interface FailureReportDeps {
 	resolvedCwd: string;
 	/** The sanitized child output — the last-resort failure message. */
 	finalOutput: string;
+	/** #704: policy adoption note appended to the failure result. */
+	policyNote: string;
 }
 
 /**
@@ -2219,7 +2277,7 @@ interface FailureReportDeps {
  * result stay at the call site so their order cannot drift.
  */
 function buildFailureReport(result: SubagentResult, deps: FailureReportDeps): string {
-	const { state, log, runId, task, toolOptions, thinkingLevel, resolvedGitMode, timeout, warningsNote, resolvedCwd, finalOutput } = deps;
+	const { state, log, runId, task, toolOptions, thinkingLevel, resolvedGitMode, timeout, warningsNote, policyNote, resolvedCwd, finalOutput } = deps;
 	const errorMsg =
 		result.errorMessage ||
 		result.stderr ||
@@ -2253,6 +2311,7 @@ function buildFailureReport(result: SubagentResult, deps: FailureReportDeps): st
 	// C: warnings ride the returned result too — a failed run is
 	// exactly when the conductor most needs the mismatch signal.
 	finalMsg += warningsNote;
+	finalMsg += policyNote;
 	// Issue #474: the failure path reports the tree it may have left
 	// behind. For worktree runs, replace the live-cwd probe (which would
 	// inspect either a deleted worktree or an unrelated host tree) with the
@@ -2272,7 +2331,7 @@ function successResult(
 	finalOutput: string,
 	prepared: Pick<
 		ForegroundPrepared,
-		"autoRoutedPreset" | "autoRouteKeyword" | "toolOptions" | "warningsNote"
+		"autoRoutedPreset" | "autoRouteKeyword" | "toolOptions" | "warningsNote" | "policyNote"
 	>,
 ): ToolResult {
 	// B2: Surface auto-route decisions in the tool result so the conductor
@@ -2280,7 +2339,7 @@ function successResult(
 	// and what it restricts. Derive the restriction from the RESOLVED
 	// toolOptions (reflects per-call overrides) rather than the preset's
 	// declared values.
-	const { autoRoutedPreset, autoRouteKeyword, toolOptions, warningsNote } = prepared;
+	const { autoRoutedPreset, autoRouteKeyword, toolOptions, warningsNote, policyNote } = prepared;
 	const autoRouteNote = autoRoutedPreset
 		? `\n\n[auto-routed to preset '${autoRoutedPreset.name}'${autoRouteKeyword ? ` (matched keyword '${autoRouteKeyword}')` : ""} — ${toolOptions ? formatToolRestriction(toolOptions) : formatPresetRestriction(autoRoutedPreset)}]`
 		: "";
@@ -2295,7 +2354,7 @@ function successResult(
 		content: [
 			{
 				type: "text" as const,
-				text: (finalOutput || "(no output)") + worktreeNote + dryRunDiffNote + autoRouteNote + warningsNote,
+				text: (finalOutput || "(no output)") + worktreeNote + dryRunDiffNote + autoRouteNote + warningsNote + policyNote,
 			},
 		],
 		details: result,

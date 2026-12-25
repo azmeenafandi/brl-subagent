@@ -12,6 +12,7 @@
 import type { SessionState } from "./state";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { PRIORITY_ORDER, type Priority } from "./types";
+import { effectiveForegroundConcurrency, type EffectivePolicy } from "./policy";
 import { LIVE_SPINNER_FRAME_MS, computeProgressTimes, formatProgressStatus, type LiveBudgetInput } from "./tui-format";
 
 // ---------------------------------------------------------------------------
@@ -47,8 +48,11 @@ export async function acquireSlot(
 	ctx: ExtensionContext,
 	signal?: AbortSignal,
 	priority?: Priority,
+	policy?: EffectivePolicy,
 ): Promise<boolean> {
-	const maxParallel = state.config.maxParallel;
+	const maxParallel = policy
+		? effectiveForegroundConcurrency(state.config.maxParallel, policy).value
+		: state.config.maxParallel;
 
 	if (maxParallel === 0 || state.activeSubagents < maxParallel) {
 		state.activeSubagents++;
