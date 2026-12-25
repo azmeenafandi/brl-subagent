@@ -34,6 +34,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
 import { formatBudgetLine, normalizeCompletionStatus } from "./notify-completion";
 import { formatStructuredDiffSummary } from "./diff";
+import { formatPolicySummaryLine } from "./policy";
 import { sanitizeErrorMessage } from "./sanitize";
 import { transcriptDisplayPath } from "./transcript-path";
 
@@ -153,6 +154,10 @@ export function createAgentTools(): ToolDefinition<any, any, any>[] {
 			}
 			if (agent.dryRun || agent.result?.dryRun) {
 				resultText += `Dry-run: true\n`;
+			}
+			const policyLine = formatPolicySummaryLine(agent.policy?.applied ?? []);
+			if (policyLine) {
+				resultText += `${policyLine}\n`;
 			}
 			if (agent.result?.diffFiles && agent.result.diffFiles.length > 0) {
 				const diffSummary = formatStructuredDiffSummary(agent.result.diffFiles);

@@ -2235,6 +2235,7 @@ export async function spawnBackgroundSession(
       ...(worktreeHandle ? { workBranch: worktreeHandle.workBranch } : {}),
       ...(sandboxTier ? { sandbox: sandboxTier } : {}),
       ...(params.dryRun ? { dryRun: true } : {}),
+      ...(params.policy ? { policy: params.policy } : {}),
       dispatchId,
       resumeOf: params.resumeOf,
       attempt,

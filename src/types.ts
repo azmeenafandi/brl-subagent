@@ -947,7 +947,7 @@ export const RESERVED_COMMAND_NAMES = new Set([
 	"model", "thinking", "concurrency", "depth", "history", "monitor",
 	"preset", "retry", "reset", "priority", "templates", "dashboard", "approval",
 	"sandbox", "costlimit", "historyentries", "sla", "completionnotify", "recovery",
-	"graph", "sla-stats", "compliance",
+	"graph", "sla-stats", "compliance", "policy",
 ]);
 
 // ---------------------------------------------------------------------------
@@ -1001,6 +1001,8 @@ export interface BackgroundAgent {
 	sandbox?: SandboxMode;
 	/** #684 M3: preview-run marker (worktree + unconditional discard). */
 	dryRun?: boolean;
+	/** #704: policy-tightened effective values + applied rules, mirrored from the run record. */
+	policy?: RunPolicySnapshot;
 	/** @internal — session reference for live monitor polling */
 	_sessionRef?: import('@earendil-works/pi-coding-agent').AgentSession;
 	/**

@@ -34,6 +34,7 @@ import {
 import { formatStructuredDiffSummary } from "./diff";
 import { resolveTerminalRunEntry } from "./state";
 import { isTransportFailure } from "./transport-retry";
+import { formatPolicySummaryLine, type PolicyApplication } from "./policy";
 
 /** Terminal statuses the completion message can carry. */
 export type CompletionStatus = "completed" | "failed" | "stopped";
@@ -56,6 +57,7 @@ export interface CompletionMessageDetails {
 	sandbox?: SandboxMode;
 	dryRun?: boolean;
 	diffFiles?: FileDiff[];
+	policyApplied?: PolicyApplication[];
 }
 
 export interface CompletionMessagePayload {
@@ -240,6 +242,9 @@ export function buildCompletionMessage(
 	if (sandbox && sandbox !== "none") {
 		parts.push(`Sandbox: ${sandbox}`);
 	}
+	const appliedPolicy = run?.policy?.applied ?? [];
+	const policyLine = formatPolicySummaryLine(appliedPolicy);
+	if (policyLine) parts.push(policyLine);
 	const dryRun = agent.dryRun ?? run?.dryRun;
 	const diffFiles = agent.result?.diffFiles;
 	if (dryRun) parts.push("Dry-run: true");
@@ -276,6 +281,9 @@ export function buildCompletionMessage(
 		...(sandbox && sandbox !== "none" ? { sandbox } : {}),
 		...(dryRun ? { dryRun: true } : {}),
 		...(dryRun && diffFiles && diffFiles.length > 0 ? { diffFiles } : {}),
+		...(appliedPolicy.length > 0
+			? { policyApplied: appliedPolicy.map((entry) => ({ ...entry })) }
+			: {}),
 	};
 
 	return { customType: "subagent-completion", content, display: true, details };

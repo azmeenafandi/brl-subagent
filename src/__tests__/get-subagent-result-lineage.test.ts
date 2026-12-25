@@ -528,3 +528,44 @@ describe("get_subagent_result — the budget line (issue #423)", () => {
 		expect(result.content[0].text).not.toContain("Budget:");
 	});
 });
+
+// ---------------------------------------------------------------------------
+// Issue #704 M2 — applied policy rules surfacing
+// ---------------------------------------------------------------------------
+
+describe("get_subagent_result — applied policy rules (#704 M2)", () => {
+	const POLICY_ID = "c0d1e2f3-1111-4111-8111-111111111111";
+
+	it("surfaces applied policy rules when present", async () => {
+		writeAgent(POLICY_ID, {
+			status: "completed",
+			policy: {
+				applied: [
+					{ rule: "minSandboxForWrites", tier: "repo", value: "os" },
+					{ rule: "deniedTools", tier: "host", value: ["bash", "write"] },
+				],
+				effective: { sandbox: "os" },
+			},
+		});
+
+		const result = await invoke(POLICY_ID);
+
+		expect(result.content[0].text).toContain(
+			"Policy applied: minSandboxForWrites (repo): os; deniedTools (host): bash, write",
+		);
+	});
+
+	it("keeps no-policy and un-tightened payloads byte-identical", async () => {
+		writeAgent(POLICY_ID, { status: "completed" });
+		const plain = await invoke(POLICY_ID);
+
+		writeAgent(POLICY_ID, {
+			status: "completed",
+			policy: { applied: [], effective: { sandbox: "os" } },
+		});
+		const unTightened = await invoke(POLICY_ID);
+
+		expect(plain.content[0].text).not.toContain("Policy applied");
+		expect(unTightened.content[0].text).toBe(plain.content[0].text);
+	});
+});

@@ -1,6 +1,37 @@
-// Purpose: Policy application audit snapshots and result-note formatting.
+// Purpose: Policy application audit snapshots, inspection formatting, and result-note formatting.
 
-import type { EvaluatedDispatch, PolicyApplication, RunPolicySnapshot } from "./policy-schema";
+import type { LoadPolicyResult } from "./policy-loader";
+import type { EffectivePolicy, EvaluatedDispatch, PolicyApplication, PolicyRule, PolicyRuleKey, RunPolicySnapshot } from "./policy-schema";
+
+function formatRuleValue(value: unknown): string {
+	if (Array.isArray(value)) return value.join(", ");
+	return String(value);
+}
+
+function activeRuleLines(policy: EffectivePolicy): string[] {
+	const entries: Array<[PolicyRuleKey, PolicyRule<unknown> | undefined]> = [
+		["minSandbox", policy.minSandbox],
+		["minSandboxForWrites", policy.minSandboxForWrites],
+		["allowSandboxNetwork", policy.allowSandboxNetwork],
+		["requiredGitModeForWrites", policy.requiredGitModeForWrites],
+		["allowedGitModes", policy.allowedGitModes],
+		["deniedGitModes", policy.deniedGitModes],
+		["allowedModels", policy.allowedModels],
+		["deniedModels", policy.deniedModels],
+		["allowedTools", policy.allowedTools],
+		["deniedTools", policy.deniedTools],
+		["maxTimeoutMs", policy.maxTimeoutMs],
+		["maxCostUsd", policy.maxCostUsd],
+		["maxConcurrency", policy.maxConcurrency],
+		["maxDepth", policy.maxDepth],
+	];
+	const lines: string[] = [];
+	for (const [key, rule] of entries) {
+		if (!rule) continue;
+		lines.push(`  ${key}: ${formatRuleValue(rule.value)} [${rule.tier}]`);
+	}
+	return lines;
+}
 
 /** Build the additive audit snapshot recorded on a SubagentRun. */
 export function buildRunPolicySnapshot(input: {
@@ -29,16 +60,64 @@ export function buildRunPolicySnapshot(input: {
 	};
 }
 
+function formatAppliedEntry(entry: PolicyApplication): string {
+	return `${entry.rule} (${entry.tier}): ${formatRuleValue(entry.value)}`;
+}
+
 /** Format adopted policy entries for result surfacing (empty when nothing was adopted). */
 export function formatPolicyApplicationNote(applied: readonly PolicyApplication[]): string {
 	if (applied.length === 0) return "";
-	const lines = applied.map((entry) => {
-		const value = Array.isArray(entry.value)
-			? entry.value.join(", ")
-			: typeof entry.value === "string"
-				? entry.value
-				: String(entry.value);
-		return `- ${entry.rule} (${entry.tier}): ${value}`;
-	});
+	const lines = applied.map((entry) => `- ${formatAppliedEntry(entry)}`);
 	return `\n\n[policy applied]\n${lines.join("\n")}`;
+}
+
+/** One-line summary of applied policy rules, or "" when none were applied. */
+export function formatPolicySummaryLine(applied: readonly PolicyApplication[]): string {
+	if (applied.length === 0) return "";
+	return `Policy applied: ${applied.map(formatAppliedEntry).join("; ")}`;
+}
+
+/** Compact live token for the config-menu row: None | Active (N rules) | Invalid. */
+export function formatPolicyMenuSummary(result: LoadPolicyResult): string {
+	if (!result.ok) return "Invalid";
+	const count = activeRuleLines(result.policy).length;
+	if (count === 0) return "None";
+	return `Active (${count} ${count === 1 ? "rule" : "rules"})`;
+}
+
+export interface PolicyInspectionPaths {
+	hostPath: string;
+	repoPath: string;
+}
+
+/** Render the /brl-subagent policy modal lines for one fresh load result. */
+export function formatPolicyInspection(
+	result: LoadPolicyResult,
+	paths: PolicyInspectionPaths,
+): string[] {
+	if (!result.ok) {
+		return [
+			`Host policy: ${paths.hostPath}`,
+			`Repo policy: ${paths.repoPath}`,
+			"",
+			`Policy invalid — failed closed at the ${result.tier} tier`,
+			`Tier: ${result.tier}`,
+			`Path: ${result.path}`,
+			`Error: ${result.error}`,
+		];
+	}
+	const policy = result.policy;
+	const lines = [
+		`Host policy: ${paths.hostPath} (${policy.present.host ? "present" : "absent"})`,
+		`Repo policy: ${paths.repoPath} (${policy.present.repo ? "present" : "absent"})`,
+		"",
+	];
+	const rules = activeRuleLines(policy);
+	if (rules.length === 0) {
+		lines.push("Effective policy: unconstrained (no active rules)");
+	} else {
+		const label = rules.length === 1 ? "rule" : "rules";
+		lines.push(`Effective policy (${rules.length} active ${label}):`, ...rules);
+	}
+	return lines;
 }

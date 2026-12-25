@@ -828,3 +828,39 @@ describe("buildRepeatTransportAdvisory — the repeat transport death advisory (
 		).toContain("attempts 1 and 3");
 	});
 });
+
+// ---------------------------------------------------------------------------
+// Issue #704 M2 — applied policy rules surfacing
+// ---------------------------------------------------------------------------
+
+describe("buildCompletionMessage — applied policy rules (#704 M2)", () => {
+	const applied = [
+		{ rule: "minSandboxForWrites" as const, tier: "repo" as const, value: "os" },
+		{ rule: "deniedTools" as const, tier: "host" as const, value: ["bash"] },
+	];
+
+	it("surfaces applied rules in content and additive details when present", () => {
+		const msg = buildCompletionMessage(
+			makeAgent(),
+			makeRun({ policy: { applied, effective: { sandbox: "os" } } }),
+		);
+
+		expect(msg.content).toContain(
+			"Policy applied: minSandboxForWrites (repo): os; deniedTools (host): bash",
+		);
+		expect(msg.details.policyApplied).toEqual(applied);
+	});
+
+	it("keeps no-policy and un-tightened payloads byte-identical", () => {
+		const plain = buildCompletionMessage(makeAgent(), makeRun());
+		const unTightened = buildCompletionMessage(
+			makeAgent(),
+			makeRun({ policy: { applied: [], effective: { sandbox: "os" } } }),
+		);
+
+		expect(plain.content).not.toContain("Policy applied");
+		expect(plain.details).not.toHaveProperty("policyApplied");
+		expect(unTightened.content).toBe(plain.content);
+		expect(unTightened.details).toEqual(plain.details);
+	});
+});

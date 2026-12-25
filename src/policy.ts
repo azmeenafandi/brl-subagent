@@ -38,7 +38,13 @@ import {
 	resolveEffectiveToolset,
 	tightestConcurrencyPolicy,
 } from "./policy-eval";
-import { buildRunPolicySnapshot, formatPolicyApplicationNote } from "./policy-snapshot";
+import {
+	buildRunPolicySnapshot,
+	formatPolicyApplicationNote,
+	formatPolicyInspection,
+	formatPolicyMenuSummary,
+	formatPolicySummaryLine,
+} from "./policy-snapshot";
 
 export {
 	DEFAULT_BUILTIN_TOOLS,
@@ -64,6 +70,9 @@ export {
 	tightestConcurrencyPolicy,
 	buildRunPolicySnapshot,
 	formatPolicyApplicationNote,
+	formatPolicyInspection,
+	formatPolicyMenuSummary,
+	formatPolicySummaryLine,
 };
 
 export type {
@@ -80,4 +89,5 @@ export type {
 	ValidatePolicyResult,
 } from "./policy-schema";
 export type { LoadPolicyOptions, LoadPolicyResult } from "./policy-loader";
+export type { PolicyInspectionPaths } from "./policy-snapshot";
 export type { EvaluateDispatchPolicyInput, ToolsetModel } from "./policy-eval";

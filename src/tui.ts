@@ -85,6 +85,13 @@ import {
 	menuSection,
 } from "./tui-format";
 import { renderTranscriptMessages, type TranscriptLineStyle, type TranscriptMessage } from "./transcript-tail";
+import {
+	formatPolicyInspection,
+	formatPolicyMenuSummary,
+	loadEffectivePolicy,
+	resolveHostPolicyPath,
+	resolveRepoPolicyPath,
+} from "./policy";
 
 // ---------------------------------------------------------------------------
 // SelectList helper
@@ -704,6 +711,22 @@ export async function showFullComplianceSummary(
 	showLinesModal(ctx, "Compliance Summary", lines);
 }
 
+/** Live config-menu token for the current cwd's effective policy (never cached). */
+export function getPolicyMenuSummary(cwd: string): string {
+	return formatPolicyMenuSummary(loadEffectivePolicy({ cwd }));
+}
+
+/** Read-only modal: loaded host/repo policy paths, effective rules and tier attribution. */
+export async function showEffectivePolicy(ctx: ExtensionContext): Promise<void> {
+	const result = loadEffectivePolicy({ cwd: ctx.cwd });
+	const { path: repoPath } = resolveRepoPolicyPath(ctx.cwd);
+	const lines = formatPolicyInspection(result, {
+		hostPath: resolveHostPolicyPath(),
+		repoPath,
+	});
+	showLinesModal(ctx, "Effective Policy", lines);
+}
+
 export async function showComplianceMenu(
 	ctx: ExtensionContext,
 	state: SessionState,
@@ -1149,7 +1172,7 @@ export async function showTemplateManager(
 /** Maximum config rows visible before the list scrolls (U3: 10 → 15). */
 export const CONFIG_MENU_VIEWPORT = 15;
 
-export function getConfigMenuItems(state: SessionState): SelectItem[] {
+export function getConfigMenuItems(state: SessionState, policySummary = "None"): SelectItem[] {
 	// Menu polish U2: every value row renders the canonical token from
 	// `formatMenuValue` (tui-format.ts) instead of hand-rolled prose. Templates
 	// have no `customTemplates` field on state; the merged stack keeps the
@@ -1244,6 +1267,11 @@ export function getConfigMenuItems(state: SessionState): SelectItem[] {
 			description: "Real-time metrics, SLA, errors, and cost trends",
 		},
 		{
+			value: "policy",
+			label: "View Effective Policy",
+			description: policySummary,
+		},
+		{
 			value: "retry",
 			label: "Retry Failed Run",
 			description: "Select a failed subagent to retry",
@@ -1280,7 +1308,7 @@ export async function showConfigMenu(
 ): Promise<void> {
 	while (true) {
 		const items = [
-			...getConfigMenuItems(state),
+			...getConfigMenuItems(state, getPolicyMenuSummary(ctx.cwd)),
 			{
 				value: "__done__",
 				label: "Done",
