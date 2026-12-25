@@ -105,6 +105,29 @@ export type PolicyExplicitParams = Pick<
 	"sandbox" | "sandboxNetwork" | "gitMode" | "timeout" | "tools" | "dryRun"
 >;
 
+/**
+ * Pre-policy sandbox for a unit's retry snapshot: only a caller/preset-declared
+ * sandbox is preserved. A config-derived default is re-adopted on retry, so it
+ * must not re-enter as an explicit param and trip a stricter policy floor.
+ */
+export function explicitOriginalParamsSandbox(
+	params: PolicyExplicitParams,
+	globalParams: {
+		resolvedPreset?: SubagentPreset;
+		resolvedDryRun: boolean;
+		resolvedSandbox: SandboxMode;
+	},
+): SandboxMode | undefined {
+	const explicit = derivePolicyExplicitFlags(
+		params,
+		globalParams.resolvedPreset,
+		globalParams.resolvedDryRun,
+	);
+	return explicit.sandbox && globalParams.resolvedSandbox !== "none"
+		? globalParams.resolvedSandbox
+		: undefined;
+}
+
 export type LoadedDispatchPolicy =
 	| { ok: true; policy: EffectivePolicy }
 	| { ok: false; error: ToolResult<undefined> };

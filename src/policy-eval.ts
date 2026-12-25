@@ -235,11 +235,13 @@ function evaluateToolPolicy(
 					);
 				}
 			}
-			if (resolveEffectiveToolset(toolOptions).extensionTools) {
-				// Explicit tools plus noBuiltinTools still keeps extension/custom tools
-				// downstream; a policy tool ceiling cannot be verified for them.
-				return opaqueToolPolicyViolation(policy);
-			}
+		}
+		if (resolveEffectiveToolset(toolOptions).extensionTools) {
+			// Explicit tools plus noBuiltinTools still keeps extension/custom tools
+			// downstream; a policy tool ceiling cannot be verified for them. Keyed
+			// on extensionTools regardless of whether tools is present so an
+			// explicit flag with toolOptions.tools undefined cannot pass vacuously.
+			return opaqueToolPolicyViolation(policy);
 		}
 		return { ok: true, value: toolOptions };
 	}

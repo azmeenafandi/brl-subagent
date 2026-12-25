@@ -50,6 +50,7 @@ import {
 	depthLimitRejection,
 	evaluatePolicyForDispatch,
 	evaluateUnitPolicyAtCwd,
+	explicitOriginalParamsSandbox,
 	formatPolicyNotesFor,
 	formatValidationWarnings,
 	gateSessionCost,
@@ -317,6 +318,7 @@ export function createBackgroundPipeline(
 			globalParams.resolvedPreset,
 			globalParams.resolvedDryRun,
 		);
+		const originalSandboxForRetry = explicitOriginalParamsSandbox(params, globalParams);
 		const modePolicy = evaluatePolicyForDispatch(loadedPolicy.policy, {
 			params,
 			preset: globalParams.resolvedPreset,
@@ -646,8 +648,8 @@ export function createBackgroundPipeline(
 						excludeTools: merged.toolOptions?.excludeTools,
 						noBuiltinTools: merged.toolOptions?.noBuiltinTools,
 						preset: globalParams.resolvedPreset?.name,
-						...(modeExplicit.sandbox && globalParams.resolvedSandbox !== "none"
-							? { sandbox: globalParams.resolvedSandbox }
+						...(originalSandboxForRetry !== undefined
+							? { sandbox: originalSandboxForRetry }
 							: {}),
 						...(globalParams.resolvedSandboxNetwork !== undefined ? { sandboxNetwork: globalParams.resolvedSandboxNetwork } : {}),
 						...(globalParams.resolvedSandboxReadOnlyPaths !== undefined ? { sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths } : {}),

@@ -919,6 +919,37 @@ describe("evaluateDispatchPolicy (omitted adoption vs explicit conflict)", () =>
 			expect(explicitOpaque.rule).toBe("allowedTools");
 			expect(explicitOpaque.error).toContain("noBuiltinTools");
 		}
+
+		// An explicit tools declaration with toolOptions.tools undefined must not
+		// pass vacuously either: noBuiltinTools still retains extension/custom tools.
+		for (const [rule, policy] of [
+			["allowedTools", doc({ allowedTools: ["read"] })],
+			["deniedTools", doc({ deniedTools: ["bash"] })],
+		] as const) {
+			const explicitUndefined = evaluateDispatchPolicy(
+				evalInput({
+					policy: mergePolicies(undefined, policy),
+					toolOptions: { noBuiltinTools: true },
+					explicit: { tools: true },
+				}),
+			);
+			expect(explicitUndefined.ok, `${rule} must refuse explicit extension tools`).toBe(false);
+			if (!explicitUndefined.ok) {
+				expect(explicitUndefined.tier).toBe("repo");
+				expect(explicitUndefined.rule).toBe(rule);
+				expect(explicitUndefined.error).toContain("noBuiltinTools");
+			}
+		}
+
+		// An explicit empty allowlist still disables extension tools, so it passes.
+		const explicitDisabled = evaluateDispatchPolicy(
+			evalInput({
+				policy: mergePolicies(undefined, doc({ allowedTools: ["read"] })),
+				toolOptions: { noBuiltinTools: true, tools: [] },
+				explicit: { tools: true },
+			}),
+		);
+		expect(explicitDisabled.ok).toBe(true);
 	});
 
 	it("refuses an explicit timeout that normalization dropped as over-ceiling", () => {

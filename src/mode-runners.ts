@@ -36,6 +36,7 @@ import { modelIsAvailable, parseModelString } from "./model-availability";
 import { resolveGitMode, shouldDropUnitTimeout, THINKING_UNIT_TIMEOUT_DROP_NOTICE, type UnitShape } from "./params";
 import {
 	checkPolicyModelForDispatch,
+	explicitOriginalParamsSandbox,
 	formatPolicyNotesFor,
 	formatValidationWarnings,
 	invalidWorktreePolicyRejection,
@@ -45,7 +46,7 @@ import {
 	resolveModeModel,
 	validateUnitPrePass,
 } from "./prelude";
-import { buildRunPolicySnapshot, derivePolicyExplicitFlags, tightestConcurrencyPolicy, type EffectivePolicy } from "./policy";
+import { buildRunPolicySnapshot, tightestConcurrencyPolicy, type EffectivePolicy } from "./policy";
 import { buildSubagentPrompt, describePromptMode } from "./prompt";
 import { currentProcessOwner } from "./recovery";
 import { runSubagent } from "./runner";
@@ -164,25 +165,6 @@ interface ModeRunners {
 		step: SubTaskParams,
 		merged: MergedSubTaskParams,
 	) => void;
-}
-
-/**
- * Pre-policy sandbox for a unit's retry snapshot: only a caller/preset-declared
- * sandbox is preserved. A config-derived default is re-adopted on retry, so it
- * must not re-enter as an explicit param and trip a stricter policy floor.
- */
-function explicitOriginalParamsSandbox(
-	params: DelegateTaskParams,
-	globalParams: Pick<ModeGlobalParams, "resolvedPreset" | "resolvedDryRun" | "resolvedSandbox">,
-): SandboxMode | undefined {
-	const explicit = derivePolicyExplicitFlags(
-		params,
-		globalParams.resolvedPreset,
-		globalParams.resolvedDryRun,
-	);
-	return explicit.sandbox && globalParams.resolvedSandbox !== "none"
-		? globalParams.resolvedSandbox
-		: undefined;
 }
 
 /**

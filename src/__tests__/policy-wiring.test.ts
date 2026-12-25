@@ -573,6 +573,33 @@ describe("policy wiring falsifiers (#704 Unit 2)", () => {
 		expect(runs().at(-1)?.sandbox).toBe("docker");
 	});
 
+	it("background fan-out retry snapshot preserves only an explicitly declared sandbox", async () => {
+		await startSession({ sandbox: "os", approvalMode: "writes" });
+		const derived = await executeBg({
+			background: true,
+			tasks: [{ task: "unit work", label: "unit" }],
+		});
+		expect(derived.isError).toBeFalsy();
+		expect(h.spawnBackgroundSession).toHaveBeenCalledTimes(1);
+		const derivedSpawn = h.spawnBackgroundSession.mock.calls[0][2] as {
+			originalParams?: Record<string, unknown>;
+		};
+		expect(derivedSpawn.originalParams?.sandbox).toBeUndefined();
+
+		h.spawnBackgroundSession.mockClear();
+		const explicit = await executeBg({
+			background: true,
+			sandbox: "os",
+			tasks: [{ task: "unit work", label: "unit" }],
+		});
+		expect(explicit.isError).toBeFalsy();
+		expect(h.spawnBackgroundSession).toHaveBeenCalledTimes(1);
+		const explicitSpawn = h.spawnBackgroundSession.mock.calls[0][2] as {
+			originalParams?: Record<string, unknown>;
+		};
+		expect(explicitSpawn.originalParams?.sandbox).toBe("os");
+	});
+
 	it("keeps no-policy behavior byte-identical (no policy record or note)", async () => {
 		const result = await execute({
 			task: "read the docs",
