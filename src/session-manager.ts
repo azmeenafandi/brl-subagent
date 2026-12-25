@@ -76,7 +76,7 @@ import {
 	createOutputContractExtensionFactory,
 	verifyOutputContractExtensionLoaded,
 } from './output-contract-extension';
-import { captureFallbackStructuredOutput, validateOutputSchema, validateOutputValue, type OutputSchema } from './output-contract';
+import { resolveContractOutput, validateOutputSchema, type OutputSchema } from './output-contract';
 import { createOsSandboxBackend, probeOsSandbox } from './sandbox-os';
 import { createDockerSandboxBackend, probeDockerSandbox } from './sandbox-docker';
 import { parseDiff } from './diff';
@@ -3665,32 +3665,17 @@ export async function spawnBackgroundSession(
       let schemaFailureReason: string | undefined;
       let structuredOutput: Record<string, unknown> | undefined;
       if (outcome.status === 'completed' && outputSchema) {
-        const rejectSchema = (message: string): void => {
-          effectiveOutcome = { status: 'failed', errorCategory: 'schema_violation' };
-          schemaFailureReason = message;
-        };
-        if (capturedOutput !== undefined) {
-          const revalidated = validateOutputValue(outputSchema, capturedOutput.value);
-          if (revalidated.ok && typeof revalidated.value === 'object' && revalidated.value !== null && !Array.isArray(revalidated.value)) {
-            structuredOutput = revalidated.value as Record<string, unknown>;
-          } else if (!revalidated.ok) {
-            rejectSchema(revalidated.error);
-          } else {
-            rejectSchema('Output schema violation: structured output must be a JSON object');
-          }
+        const resolved = resolveContractOutput({
+          schema: outputSchema,
+          ...(capturedOutput !== undefined ? { captured: capturedOutput } : {}),
+          ...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
+          finalText: () => extractFinalOutput(session),
+        });
+        if (resolved.ok) {
+          structuredOutput = resolved.value;
         } else {
-          const fallback = captureFallbackStructuredOutput({
-            schema: outputSchema,
-            ...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
-            finalText: extractFinalOutput(session),
-          });
-          if (fallback.ok && typeof fallback.value === 'object' && fallback.value !== null && !Array.isArray(fallback.value)) {
-            structuredOutput = fallback.value as Record<string, unknown>;
-          } else if (!fallback.ok) {
-            rejectSchema(fallback.error);
-          } else {
-            rejectSchema('Output schema violation: structured output must be a JSON object');
-          }
+          effectiveOutcome = { status: 'failed', errorCategory: 'schema_violation' };
+          schemaFailureReason = resolved.error;
         }
       }
 

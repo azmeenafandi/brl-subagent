@@ -10,6 +10,7 @@ import {
 	readOutputContractManifest,
 	readOutputContractResult,
 	removeOutputContractArtifacts,
+	resolveContractOutput,
 	validateOutputSchema,
 	validateOutputValue,
 	writeOutputContractManifest,
@@ -196,6 +197,37 @@ describe("captureFallbackStructuredOutput (outputFile or final text)", () => {
 	});
 });
 
+describe("resolveContractOutput (shared capture revalidation)", () => {
+	it("accepts captured/fallback values and reports validation or extraction failures with the shared wording", () => {
+		const captured = resolveContractOutput({
+			schema: SCHEMA,
+			captured: { value: { name: "Ada", age: 36 } },
+			finalText: () => {
+				throw new Error("fallback should not be consulted");
+			},
+		});
+		expect(captured).toEqual({ ok: true, value: { name: "Ada", age: 36 } });
+
+		const invalid = resolveContractOutput({
+			schema: SCHEMA,
+			captured: { value: { name: "Ada" } },
+			finalText: "",
+		});
+		expect(invalid.ok).toBe(false);
+		if (!invalid.ok) expect(invalid.error).toContain("/age");
+
+		const fallback = resolveContractOutput({
+			schema: SCHEMA,
+			finalText: '```json\n{"name":"Text","age":2}\n```',
+		});
+		expect(fallback).toEqual({ ok: true, value: { name: "Text", age: 2 } });
+
+		const prose = resolveContractOutput({ schema: SCHEMA, finalText: "not json" });
+		expect(prose.ok).toBe(false);
+		if (!prose.ok) expect(prose.error).toMatch(/single raw JSON value|ambiguous/i);
+	});
+});
+
 describe("0o600 manifest/result I/O under <scratch-root>/contracts", () => {
 	it("writes and reads manifest/result atomically, enforces owner-only mode and O_NOFOLLOW, and removes both", () => {
 		const scratch = temp("brl-oc-scratch-");
@@ -240,6 +272,43 @@ describe("0o600 manifest/result I/O under <scratch-root>/contracts", () => {
 		removeOutputContractArtifacts(written.manifestPath, written.resultPath);
 		expect(existsSync(written.manifestPath)).toBe(false);
 		expect(existsSync(written.resultPath)).toBe(false);
+	});
+
+	it("rejects a tampered manifest resultPath outside the sibling contract sidecar (defense in depth)", () => {
+		const scratch = temp("brl-oc-tamper-");
+		__setScratchRoot(scratch);
+		const runId = "44444444-4444-4444-8444-444444444444";
+		const written = writeOutputContractManifest({ runId, schema: SCHEMA });
+		if (!written.ok) throw new Error(written.error);
+
+		const victimDir = temp("brl-oc-victim-");
+		const victim = join(victimDir, "victim.json");
+		writeFileSync(victim, "keep me", { mode: 0o600 });
+		const tamper = (resultPath: string | undefined) => {
+			writeFileSync(
+				written.manifestPath,
+				JSON.stringify({
+					version: 1,
+					runId,
+					schema: SCHEMA,
+					...(resultPath !== undefined ? { resultPath } : {}),
+				}),
+				{ mode: 0o600 },
+			);
+			chmodSync(written.manifestPath, 0o600);
+			return readOutputContractManifest(written.manifestPath);
+		};
+
+		const arbitrary = tamper(victim);
+		expect(arbitrary.ok).toBe(false);
+		if (!arbitrary.ok) expect(arbitrary.error).toMatch(/sibling contract result sidecar/);
+		const traversal = tamper(join(scratch, "contracts-evil", `${runId}.result.json`));
+		expect(traversal.ok).toBe(false);
+
+		const defaulted = tamper(undefined);
+		expect(defaulted.ok).toBe(true);
+		if (defaulted.ok) expect(defaulted.manifest.resultPath).toBe(written.resultPath);
+		expect(readFileSync(victim, "utf8")).toBe("keep me");
 	});
 });
 

@@ -54,11 +54,9 @@ import { sandboxExtensionEntryPath } from "./sandbox-extension";
 import { OUTPUT_CONTRACT_TOOL_NAME, outputContractExtensionEntryPath } from "./output-contract-extension";
 import {
 	OUTPUT_CONTRACT_ENV_KEY,
-	captureFallbackStructuredOutput,
-	readOutputContractResult,
 	removeOutputContractArtifacts,
+	resolveContractOutput,
 	validateOutputSchema,
-	validateOutputValue,
 	writeOutputContractManifest,
 	type OutputSchema,
 } from "./output-contract";
@@ -1775,40 +1773,18 @@ ${msgBlock}`;
 			enrichFailureDiagnostics(result, cwd);
 			result.errorCategory = classifyError(result);
 			if (contractSchema && contractResultPath && !isSubagentError(result)) {
-				let structuredValue: Record<string, unknown> | undefined;
-				let failureMessage: string | undefined;
-				const sidecar = readOutputContractResult(contractResultPath);
-				if (!sidecar.ok) {
-					failureMessage = `Output schema violation: ${sidecar.error}`;
-				} else if (sidecar.found) {
-					const revalidated = validateOutputValue(contractSchema, sidecar.value);
-					if (revalidated.ok && typeof revalidated.value === "object" && revalidated.value !== null && !Array.isArray(revalidated.value)) {
-						structuredValue = revalidated.value as Record<string, unknown>;
-					} else if (!revalidated.ok) {
-						failureMessage = revalidated.error;
-					} else {
-						failureMessage = "Output schema violation: structured output must be a JSON object";
-					}
-				} else {
-					const fallback = captureFallbackStructuredOutput({
-						schema: contractSchema,
-						...(outputContract?.outputFile ? { outputFile: outputContract.outputFile } : {}),
-						finalText: getFinalOutputFn(result.messages),
-					});
-					if (fallback.ok && typeof fallback.value === "object" && fallback.value !== null && !Array.isArray(fallback.value)) {
-						structuredValue = fallback.value as Record<string, unknown>;
-					} else if (!fallback.ok) {
-						failureMessage = fallback.error;
-					} else {
-						failureMessage = "Output schema violation: structured output must be a JSON object";
-					}
-				}
-				if (failureMessage !== undefined) {
+				const resolved = resolveContractOutput({
+					schema: contractSchema,
+					resultPath: contractResultPath,
+					...(outputContract?.outputFile ? { outputFile: outputContract.outputFile } : {}),
+					finalText: () => getFinalOutputFn(result.messages),
+				});
+				if (!resolved.ok) {
 					result.errorCategory = "schema_violation";
-					result.errorMessage = sanitizeErrorMessage(failureMessage, cwd);
+					result.errorMessage = sanitizeErrorMessage(resolved.error, cwd);
 					result.structuredOutput = undefined;
-				} else if (structuredValue !== undefined) {
-					result.structuredOutput = structuredValue;
+				} else {
+					result.structuredOutput = resolved.value;
 				}
 			}
 		} finally {

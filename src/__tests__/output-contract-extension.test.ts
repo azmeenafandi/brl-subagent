@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -108,6 +108,26 @@ describe("output-contract extension (submit_output)", () => {
 		expect(statSync(manifest.resultPath).mode & 0o777).toBe(0o600);
 		expect(JSON.parse(readFileSync(manifest.resultPath, "utf8"))).toEqual({ verdict: "ship", score: 9 });
 		removeOutputContractArtifacts(manifest.manifestPath, manifest.resultPath);
+	});
+
+	it("foreground default export refuses a tampered manifest pointing outside the sibling sidecar", async () => {
+		const scratch = temp("brl-oc-ext-tamper-");
+		__setScratchRoot(scratch);
+		const runId = "55555555-5555-4555-8555-555555555555";
+		const manifest = writeOutputContractManifest({ runId, schema: SCHEMA });
+		if (!manifest.ok) throw new Error(manifest.error);
+		const victim = join(temp("brl-oc-ext-victim-"), "victim.json");
+		writeFileSync(victim, "keep me", { mode: 0o600 });
+		writeFileSync(
+			manifest.manifestPath,
+			JSON.stringify({ version: 1, runId, schema: SCHEMA, resultPath: victim }),
+			{ mode: 0o600 },
+		);
+		chmodSync(manifest.manifestPath, 0o600);
+		process.env[OUTPUT_CONTRACT_ENV_KEY] = manifest.manifestPath;
+		const { pi } = fakePi();
+		await expect(outputContractExtension(pi)).rejects.toThrow(/sibling contract result sidecar/);
+		expect(readFileSync(victim, "utf8")).toBe("keep me");
 	});
 
 	it("verifyOutputContractExtensionLoaded fails closed on missing extension or missing tool", async () => {

@@ -2,7 +2,7 @@
 
 import { Check, Errors } from "typebox/value";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, unlinkSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { writeFileAtomicSync } from "./atomic-write";
 import { FILE_MODE } from "./scratch-root";
 import { prepareContractParent, type PrepareScratchOptions } from "./scratch-spawn";
@@ -503,6 +503,57 @@ export function captureFallbackStructuredOutput(input: {
 	};
 }
 
+export type ContractOutputResolution =
+	| { ok: true; value: Record<string, unknown> }
+	| { ok: false; error: string };
+
+export interface ResolveContractOutputInput {
+	schema: OutputSchema;
+	/** Foreground result sidecar path; read when set (background passes `captured` instead). */
+	resultPath?: string;
+	/** Background in-memory captured `submit_output` value; ignored when `resultPath` is set. */
+	captured?: { value: unknown };
+	/** Fallback outputFile path when no sidecar/capture exists. */
+	outputFile?: string;
+	/** Final assistant text for the fallback extractor (lazy so captured runs do not compute it). */
+	finalText: string | (() => string);
+}
+
+/**
+ * Resolve one run's structured output from whichever capture transport was active
+ * (foreground 0600 sidecar or background in-memory capture), re-validating against
+ * the schema and falling back to outputFile/final text when no carrier is present.
+ * Shared by the foreground runner and background settle path so both surfaces
+ * preserve identical validation and error wording.
+ */
+export function resolveContractOutput(input: ResolveContractOutputInput): ContractOutputResolution {
+	let candidate: { present: true; value: unknown } | { present: false };
+	if (input.resultPath !== undefined) {
+		const sidecar = readOutputContractResult(input.resultPath);
+		if (!sidecar.ok) return { ok: false, error: `Output schema violation: ${sidecar.error}` };
+		candidate = sidecar.found ? { present: true, value: sidecar.value } : { present: false };
+	} else {
+		candidate = input.captured !== undefined
+			? { present: true, value: input.captured.value }
+			: { present: false };
+	}
+	if (candidate.present) {
+		const revalidated = validateOutputValue(input.schema, candidate.value);
+		if (revalidated.ok && isRecord(revalidated.value)) return { ok: true, value: revalidated.value };
+		if (!revalidated.ok) return { ok: false, error: revalidated.error };
+		return { ok: false, error: "Output schema violation: structured output must be a JSON object" };
+	}
+	const finalText = typeof input.finalText === "function" ? input.finalText() : input.finalText;
+	const fallback = captureFallbackStructuredOutput({
+		schema: input.schema,
+		...(input.outputFile ? { outputFile: input.outputFile } : {}),
+		finalText,
+	});
+	if (fallback.ok && isRecord(fallback.value)) return { ok: true, value: fallback.value };
+	if (!fallback.ok) return { ok: false, error: fallback.error };
+	return { ok: false, error: "Output schema violation: structured output must be a JSON object" };
+}
+
 /** Render the required schema deterministically for prompt guidance. */
 export function formatOutputSchemaForPrompt(schema: OutputSchema): string {
 	return JSON.stringify(schema, null, 2);
@@ -633,12 +684,19 @@ export function readOutputContractManifest(manifestPath: string): ReadManifestRe
 				error: `output contract manifest schema is invalid (${validated.error}): ${manifestPath}`,
 			};
 		}
+		const expectedResultPath = defaultResultPathFor(manifestPath);
 		const resultPath =
-			parsed.resultPath === undefined ? defaultResultPathFor(manifestPath) : parsed.resultPath;
+			parsed.resultPath === undefined ? expectedResultPath : parsed.resultPath;
 		if (typeof resultPath !== "string" || !isAbsolute(resultPath)) {
 			return {
 				ok: false,
 				error: `output contract manifest resultPath must be an absolute path: ${manifestPath}`,
+			};
+		}
+		if (resolve(resultPath) !== resolve(expectedResultPath)) {
+			return {
+				ok: false,
+				error: `output contract manifest resultPath must be the sibling contract result sidecar (${expectedResultPath}): ${manifestPath}`,
 			};
 		}
 		return {
