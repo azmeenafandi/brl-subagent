@@ -479,6 +479,10 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 			const { getAgent, updateAgentWorktreeResult } = await import("./session-manager");
 			const agent = getAgent(id);
 			if (!agent) return; // pruned or foreign id — nothing to notify
+			// Issue #705 M2: background workflow nodes do not emit individual
+			// conductor wakes or trigger individual transport retries; the workflow
+			// runner owns node progression and emits one terminal workflow wake.
+			if (agent.workflowId) return;
 			const knob = state.config.completionNotify ?? "all";
 			const run = resolveRunEntry(state.getLogicalRunEntries(ctx), id);
 			// Issue #365: a transport-class background failure is re-dispatched once

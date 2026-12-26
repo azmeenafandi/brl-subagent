@@ -48,10 +48,12 @@ const SRC = join(ROOT, "src");
  * (issue #704, Milestone 1 Unit 1), 79 after PR #706 review round 1 split
  * `policy.ts` into `policy-schema.ts` + `policy-merge.ts` + `policy-loader.ts` +
  * `policy-eval.ts` + `policy-snapshot.ts` (+5 modules), 81 after
- * `output-contract.ts` + `output-contract-extension.ts` (issue #705 Milestone 1).
+ * `output-contract.ts` + `output-contract-extension.ts` (issue #705 Milestone 1),
+ * 84 after `workflow-store.ts` + `workflow-interpolate.ts` + `workflow-runner.ts`
+ * (issue #705 Milestone 2).
  * Re-point it with the commit that adds or removes a module — never to match a
  * scan that silently stopped matching. */
-const SRC_FILE_COUNT = 81;
+const SRC_FILE_COUNT = 84;
 
 const scratch = mkdtempSync(join(tmpdir(), "brl-476-imports-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));

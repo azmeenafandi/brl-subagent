@@ -518,6 +518,51 @@ export function mergeBranchIntoRepo(
 }
 
 /**
+ * Resolve `ref` (default `"HEAD"`) to a full commit SHA inside `cwd`, or
+ * `undefined` when the ref cannot be resolved.
+ */
+export function getCommitSha(cwd: string, ref: string = "HEAD"): string | undefined {
+	try {
+		const out = execGit(["rev-parse", ref], gitOpts(cwd)).trim();
+		return out.length > 0 ? out : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Merge `ref` (branch or commit SHA) into a linked worktree using hardened
+ * `git merge --no-edit <ref>`. On any failure or conflict, runs
+ * `git merge --abort` best-effort so the worktree is never left with conflict
+ * markers or an in-progress merge state.
+ */
+export function mergeRefIntoWorktree(
+	worktreePath: string,
+	ref: string,
+): { ok: true; sha?: string } | { ok: false; error: string; conflicted?: boolean } {
+	try {
+		execGit(["merge", "--no-edit", ref], gitOpts(worktreePath));
+		return { ok: true, sha: getCommitSha(worktreePath, "HEAD") };
+	} catch (err) {
+		let aborted = false;
+		try {
+			execGit(["merge", "--abort"], gitOpts(worktreePath));
+			aborted = true;
+		} catch {
+			// No merge in progress (e.g. bad ref or pre-merge refusal).
+		}
+		const e = err as { message?: string; stdout?: string | Buffer; stderr?: string | Buffer };
+		const combined = `${e.stdout ?? ""}\n${e.stderr ?? ""}\n${e.message ?? ""}`;
+		const conflicted = aborted || /\bCONFLICT\b/.test(combined);
+		return {
+			ok: false,
+			error: err instanceof Error ? err.message : String(err),
+			...(conflicted ? { conflicted: true } : {}),
+		};
+	}
+}
+
+/**
  * Stage and commit ALL user changes (tracked + non-runtime untracked) across
  * the whole repository on the current branch, omitting untracked runtime
  * artifacts under `RUNTIME_ARTIFACT_PREFIXES` (issue #691).

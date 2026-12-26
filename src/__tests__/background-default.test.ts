@@ -297,17 +297,14 @@ describe("background default matrix (issue #361)", () => {
 		expect(resolveEffectiveApprovalMode("banana", state)).toBe("writes");
 	});
 
-	it("rejects an explicit background: true on chain/graph only (strict === true)", () => {
-		// The guard's exact predicate, pinned independently of the default: only
-		// an explicit `true` on a batch shape trips it. `undefined` is not an
-		// explicit request (it falls through to the default), and `false` is
-		// always honoured.
+	it("no longer rejects explicit background: true on chain/graph (M2)", () => {
+		// M2 (#705) lifted the batch rejection so explicit background: true on
+		// chain/graph starts a durable background workflow.
 		for (const shape of ["chain", "graph"] as const) {
-			expect(shouldRejectBackgroundForBatch(shape, true)).toBe(true);
+			expect(shouldRejectBackgroundForBatch(shape, true)).toBe(false);
 			expect(shouldRejectBackgroundForBatch(shape, undefined)).toBe(false);
 			expect(shouldRejectBackgroundForBatch(shape, false)).toBe(false);
 		}
-		// Non-batch shapes never reject, even with an explicit true.
 		expect(shouldRejectBackgroundForBatch("single", true)).toBe(false);
 		expect(shouldRejectBackgroundForBatch("parallel", true)).toBe(false);
 	});
@@ -458,29 +455,26 @@ describe("omitted background under gated approval modes stays foreground", () =>
 // ---------------------------------------------------------------------------
 
 describe("explicit background keeps today's semantics", () => {
-	it("explicit true + chain is rejected with the existing message", async () => {
+	it("explicit true + chain starts a durable background workflow (M2)", async () => {
 		const result = await dispatch({
 			background: true,
 			chain: [{ task: "step one" }],
 		});
 
-		expect(result.isError).toBe(true);
-		expect(result.details).toBeUndefined();
-		expect(result.content[0].text).toContain("background: true is not supported with chain");
-		expect(h.spawnBackgroundSession).not.toHaveBeenCalled();
+		expect(result.isError).toBeFalsy();
+		expect(result.content[0].text).toContain("Started background chain workflow wf-");
 		expect(h.runSubagent).not.toHaveBeenCalled();
 	});
 
-	it("explicit true + graph is rejected with the existing message", async () => {
+	it("explicit true + graph starts a durable background workflow (M2)", async () => {
 		const result = await dispatch({
 			background: true,
 			graph: [{ id: "a", task: "graph unit" }],
 		});
 
-		expect(result.isError).toBe(true);
-		expect(result.details).toBeUndefined();
-		expect(result.content[0].text).toContain("background: true is not supported with graph");
-		expect(h.spawnBackgroundSession).not.toHaveBeenCalled();
+		expect(result.isError).toBeFalsy();
+		expect(result.content[0].text).toContain("Started background graph workflow wf-");
+		expect(h.runSubagent).not.toHaveBeenCalled();
 	});
 
 	it("explicit false + auto runs foreground", async () => {
@@ -565,7 +559,7 @@ describe("batch guard ordering (issue #361 review)", () => {
 
 			expect(result.isError).toBeFalsy();
 			expect(result.content[0].text).not.toContain("not supported with chain");
-			expect(h.runSubagent).toHaveBeenCalledTimes(1);
+			expect(result.content[0].text).toContain("Started background chain workflow wf-");
 		} finally {
 			vi.clearAllTimers();
 			vi.useRealTimers();

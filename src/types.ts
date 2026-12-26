@@ -504,6 +504,8 @@ export interface SubagentRun {
 	 * is never treated as the stop-scoped cause (`transport`).
 	 */
 	retryCause?: RetryCause;
+	/** Issue #705 M2: owning background workflow ID when this run is a workflow node. */
+	workflowId?: string;
 	interruptedAt?: string;
 	owner?: ProcessOwner;
 	childMarker?: string;
@@ -637,6 +639,8 @@ export interface SubagentResult {
 	liveTranscript?: TranscriptMessage[];
 	// P3: Git integration fields
 	gitBranch?: string;
+	/** Issue #705 M2: commit SHA of work branch HEAD at settlement (worktree chaining). */
+	commitSha?: string;
 	gitDiff?: string;
 	worktreeOutcome?: string;
 	// #684 M2: Execution sandbox mode active for this run
@@ -1050,6 +1054,8 @@ export interface BackgroundAgent {
 	// Persisted so the stop lineage can scope a dispatch-scoped stop to the
 	// automatic transport retries; absent means unknown, never "transport".
 	retryCause?: RetryCause;
+	/** Issue #705 M2: owning background workflow ID when this agent runs as a workflow node. */
+	workflowId?: string;
 	interruptedAt?: string;
 	owner?: ProcessOwner;
 	childMarker?: string;

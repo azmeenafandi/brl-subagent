@@ -400,7 +400,6 @@ function evaluateGitModeRules(
 		!policy.deniedGitModes?.value.includes(mode) &&
 		(!policy.allowedGitModes || policy.allowedGitModes.value.includes(mode));
 	const shapeAllows = (mode: GitMode): boolean =>
-		!(mode === "worktree" && (shape === "chain" || shape === "graph")) &&
 		!(mode === "branch" && shape === "parallel" && isBackground === true);
 	const shapeLabel = shape ?? "this";
 

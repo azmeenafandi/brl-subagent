@@ -1151,7 +1151,7 @@ describe("evaluateDispatchPolicy (omitted adoption vs explicit conflict)", () =>
 		);
 		expect(worktree.ok).toBe(true);
 		if (worktree.ok) expect(worktree.effective.gitMode).toBe("worktree");
-		const chainConflict = evaluateDispatchPolicy(
+		const chainAdopted = evaluateDispatchPolicy(
 			evalInput({
 				policy: worktreePolicy,
 				shape: "chain",
@@ -1160,11 +1160,9 @@ describe("evaluateDispatchPolicy (omitted adoption vs explicit conflict)", () =>
 				explicit: { gitMode: false },
 			}),
 		);
-		expect(chainConflict.ok).toBe(false);
-		if (!chainConflict.ok) {
-			expect(chainConflict.tier).toBe("repo");
-			expect(chainConflict.rule).toBe("requiredGitModeForWrites");
-			expect(chainConflict.error).toContain("chain");
+		expect(chainAdopted.ok).toBe(true);
+		if (chainAdopted.ok) {
+			expect(chainAdopted.effective.gitMode).toBe("worktree");
 		}
 	});
 
@@ -1211,12 +1209,12 @@ describe("evaluateDispatchPolicy (omitted adoption vs explicit conflict)", () =>
 			expect(tightened.effective.gitModeRule).toEqual({ rule: "deniedGitModes", tier: "repo" });
 		}
 		const allowedOnlyPolicy = mergePolicies(undefined, doc({ allowedGitModes: ["worktree"] }));
-		const chainNoFeasible = evaluateDispatchPolicy(
+		const graphAllowed = evaluateDispatchPolicy(
 			evalInput({ policy: allowedOnlyPolicy, shape: "graph", gitMode: "none", explicit: { gitMode: false } }),
 		);
-		expect(chainNoFeasible.ok).toBe(false);
-		if (!chainNoFeasible.ok) {
-			expect(chainNoFeasible.rule).toBe("allowedGitModes");
+		expect(graphAllowed.ok).toBe(true);
+		if (graphAllowed.ok) {
+			expect(graphAllowed.effective.gitMode).toBe("worktree");
 		}
 		const explicitNotAllowed = evaluateDispatchPolicy(
 			evalInput({ policy: allowedOnlyPolicy, gitMode: "branch", explicit: { gitMode: true } }),

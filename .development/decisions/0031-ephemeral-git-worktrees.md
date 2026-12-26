@@ -64,5 +64,5 @@ Signed brief: `briefs/ephemeral-git-worktrees.md`.
 
 - Single (foreground/background), foreground parallel `tasks`, and background `tasks` fan-out can run concurrent isolated writers against a dirty host checkout with zero `gitBranchLocks` contention and isolated `outputFile` writes.
 - Three new source modules land under `src/` (`worktree-state.ts`, `worktree-provision.ts`, `worktree-lifecycle.ts`; `SRC_FILE_COUNT` 65 → 68), all strictly free of `node:child_process` imports.
-- `chain` and `graph` remain explicitly unsupported for `gitMode: "worktree"` until a follow-up designs cross-node branch handoff.
+- `chain` and `graph` remain explicitly unsupported for `gitMode: "worktree"` until a follow-up designs cross-node branch handoff. *(Update 2026-12-26: lifted by ADR 0036 / issue #705 Milestone 2 via per-node `baseRef` chaining and deterministic multi-parent 3-way merges.)*
 - `gitMode: "branch"` and its `headState` boot-repair path remain untouched for callers who want in-place work branches.

@@ -83,11 +83,13 @@ import { parseDiff } from './diff';
 import { resolveSandboxPolicy, type SandboxBackend } from './sandbox-policy';
 import {
 	attachExistingWorktree,
+	mergeParentsIntoWorktree,
 	prepareWorktreeRun,
 	reanchorOutputFile,
 	settleWorktreeRun,
 	settleWorktreeRunSync,
 	type WorktreeHandle,
+	type WorktreeParentRef,
 } from './worktree-lifecycle';
 
 const log = createLogger('brl-subagent');
@@ -1799,6 +1801,12 @@ export async function spawnBackgroundSession(
     worktreePolicy?: WorktreePolicy;
     /** Pre-validated repository root for gitMode "worktree". */
     worktreeRepoRoot?: string;
+    /** Issue #705 M2: optional upstream commit SHA/branch for worktree chaining. */
+    worktreeBaseRef?: string;
+    /** Issue #705 M2: additional parent refs to merge into a DAG join worktree. */
+    worktreeAdditionalParents?: WorktreeParentRef[];
+    /** Issue #705 M2: owning durable workflow ID (silences individual child wakes). */
+    workflowId?: string;
     /** Validated host outputFile path — re-anchored inside the worktree when gitMode is "worktree". */
     outputFile?: string;
     /** Issue #705 M1: validated typed output schema (in-memory submit_output capture + fallback). */
@@ -1995,9 +2003,22 @@ export async function spawnBackgroundSession(
           kind: 'background',
           worktreePolicy: params.dryRun ? 'diff-and-discard' : params.worktreePolicy,
           ...(params.dryRun ? { dryRun: true } : {}),
+          ...(params.worktreeBaseRef ? { baseRef: params.worktreeBaseRef } : {}),
           owner,
           log,
         });
+        if (params.worktreeAdditionalParents && params.worktreeAdditionalParents.length > 0) {
+          const joinRes = mergeParentsIntoWorktree(
+            worktreeHandle,
+            params.worktreeAdditionalParents,
+            undefined,
+            log,
+          );
+          if (!joinRes.ok) {
+            worktreeHandle = undefined;
+            throw new Error(joinRes.error);
+          }
+        }
       }
       sessionCwd = worktreeHandle.effectiveCwd;
     }
@@ -2271,6 +2292,7 @@ export async function spawnBackgroundSession(
       ...(sandboxTier ? { sandbox: sandboxTier } : {}),
       ...(params.dryRun ? { dryRun: true } : {}),
       ...(params.policy ? { policy: params.policy } : {}),
+      ...(params.workflowId ? { workflowId: params.workflowId } : {}),
       dispatchId,
       resumeOf: params.resumeOf,
       attempt,
@@ -2313,6 +2335,7 @@ export async function spawnBackgroundSession(
       resumeOf: params.resumeOf,
       attempt,
       retryCause: params.retryCause,
+      ...(params.workflowId ? { workflowId: params.workflowId } : {}),
       owner,
       recoveryPosture: params.recoveryPosture,
       // Issue #511 (U2): the run's scratch directory (`<root>/runs/<id>`, 0700),
@@ -2702,7 +2725,7 @@ export async function spawnBackgroundSession(
     return info;
   };
 
-  type GitTeardownInfo = { gitBranch?: string; gitDiff?: string; worktreeOutcome?: string };
+  type GitTeardownInfo = { gitBranch?: string; commitSha?: string; gitDiff?: string; worktreeOutcome?: string };
 
   const effectiveWorktreePolicy = (): WorktreePolicy =>
     params.dryRun ? 'diff-and-discard' : worktreeHandle?.worktreePolicy ?? params.worktreePolicy ?? 'keep-branch';
@@ -2756,6 +2779,7 @@ export async function spawnBackgroundSession(
       usage: agent.result?.usage ?? EMPTY_USAGE,
       stopReason: agent.result?.stopReason ?? defaultStopReason,
       ...(wtInfo.gitBranch ? { gitBranch: wtInfo.gitBranch } : {}),
+      ...(wtInfo.commitSha ? { commitSha: wtInfo.commitSha } : {}),
       ...(wtInfo.gitDiff !== undefined ? { gitDiff: wtInfo.gitDiff } : {}),
       ...(wtInfo.worktreeOutcome ? { worktreeOutcome: wtInfo.worktreeOutcome } : {}),
       ...worktreeDryRunMeta(wtInfo),

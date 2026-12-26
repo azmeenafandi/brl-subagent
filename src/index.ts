@@ -44,6 +44,7 @@ import { clearProgressLinger, repaintStatus, stopProgressTicker } from "./concur
 import { setLogCwd } from "./logging";
 import { createGuardStartNotice } from "./background-guard";
 import { createTerminalNotifier } from "./terminal-notifier";
+import { createWorkflowRunner } from "./workflow-runner";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -111,6 +112,7 @@ type _NonResolutionDelegateKey =
 	| "graph"
 	| "params"
 	| "retryRunId"
+	| "resumeWorkflowId"
 	| "retryOnTimeout"
 	| "model"
 	| "priority"
@@ -138,12 +140,21 @@ export default function (pi: ExtensionAPI) {
 		resolveStepModel,
 		applyUnitShapeGuard,
 	});
-	const { runBackgroundFanOut, spawnBackgroundRun } = backgroundPipeline;
+	const { runBackgroundFanOut, spawnBackgroundRun, startBackgroundAgent } = backgroundPipeline;
 
 	// Issue #147: the completion-push subscriber needs the session context to
 	// resolve the run entry (state.getLogicalRunEntries(ctx)). The event-bus listener
 	// receives no ctx, so capture it in session_start where it is available.
 	let sessionCtx: ExtensionContext | undefined;
+
+	// Issue #705 M2: durable background chain/graph workflow orchestrator.
+	const workflowRunner = createWorkflowRunner(rt, {
+		loadSessionManager: () => import("./session-manager"),
+		startBackgroundAgent,
+		resolveStepModel,
+		applyUnitShapeGuard,
+		getSession: () => sessionCtx,
+	});
 
 	// ADR 0027 (S4): the boot recovery cluster — the interrupted-run scan, the
 	// head-state reconcile, the two boot notices and the abandon action, built
@@ -225,6 +236,8 @@ export default function (pi: ExtensionAPI) {
 			runBackgroundFanOut,
 			spawnBackgroundRun,
 			visibleRunsFor,
+			startBackgroundWorkflow: workflowRunner.startBackgroundWorkflow,
+			resumeWorkflow: workflowRunner.resumeWorkflow,
 		}),
 	);
 
@@ -233,7 +246,7 @@ export default function (pi: ExtensionAPI) {
 	// Registered here, one `pi.registerTool` call per definition returned.
 	// -------------------------------------------------------------------
 
-	for (const tool of createAgentTools()) pi.registerTool(tool);
+	for (const tool of createAgentTools({ stopWorkflow: workflowRunner.stopWorkflow })) pi.registerTool(tool);
 
 	// -------------------------------------------------------------------
 	// Session lifecycle — F7: Session-bound state initialization
@@ -344,6 +357,7 @@ export default function (pi: ExtensionAPI) {
 		// `release` (ADR 0027 D5), built below at the position the subscription
 		// block used to occupy — this handler body runs after init completes.
 		releaseTerminalSubscriptions();
+		workflowRunner.release();
 
 		log.info("Session shutting down", {
 			activeSubagents: state.activeSubagents,

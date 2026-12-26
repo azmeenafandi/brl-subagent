@@ -43,8 +43,9 @@ _Generated from each `.development/decisions/NNNN-*.md` record by `npm run docs:
 | 0033 | [Docker Tier 2 execution sandbox (`sandbox: "docker"`) and `dryRun` preview mode](./0033-docker-sandbox-and-dry-run.md) | Accepted | 2026-12-21 |
 | 0034 | [Declarative Policy-as-Code (Two-Tier Monotonic Pre-Spawn Governance)](./0034-declarative-policy-as-code.md) | Accepted | 2026-12-25 |
 | 0035 | [Typed Output Contracts (`outputSchema`)](./0035-typed-output-contracts.md) | Accepted | 2026-12-25 |
+| 0036 | [Durable Background Workflows & Worktree Chaining](./0036-durable-background-workflows.md) | Accepted | 2026-12-26 |
 
-**35 decisions** — every one is listed because a record without a heading/Status/Date fails CI.
+**36 decisions** — every one is listed because a record without a heading/Status/Date fails CI.
 
 <!-- END GENERATED: adr-index -->
 

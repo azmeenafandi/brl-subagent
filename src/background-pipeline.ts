@@ -104,7 +104,7 @@ import {
 	type WorktreePolicy,
 } from "./types";
 import { anyUnitHasOutputSchema, displayTaskName, mergeSubTaskParams, type MergedSubTaskParams } from "./unit-params";
-import { retireSupersededWorktree } from "./worktree-lifecycle";
+import { retireSupersededWorktree, type WorktreeParentRef } from "./worktree-lifecycle";
 
 /**
  * The session-manager lifecycle mutators `startBackgroundAgent` needs, named
@@ -149,7 +149,7 @@ export interface BackgroundPipelineDeps {
  * `startBackgroundAgent`'s request. Named at module scope because the returned
  * interface declares the same function: one shape, declared once.
  */
-interface BackgroundAgentSpawnRequest {
+export interface BackgroundAgentSpawnRequest {
 	task: string;
 	type?: string;
 	description?: string;
@@ -166,6 +166,12 @@ interface BackgroundAgentSpawnRequest {
 	gitMode: GitMode;
 	worktreePolicy?: WorktreePolicy;
 	worktreeRepoRoot?: string;
+	/** Issue #705 M2: optional upstream commit SHA/branch for worktree chaining. */
+	worktreeBaseRef?: string;
+	/** Issue #705 M2: additional parent refs to merge into a DAG join worktree. */
+	worktreeAdditionalParents?: WorktreeParentRef[];
+	/** Issue #705 M2: owning durable workflow ID (silences individual child wakes). */
+	workflowId?: string;
 	outputFile?: string;
 	/** Issue #705 M1: typed output schema for this background run. */
 	outputSchema?: Record<string, unknown>;
@@ -774,6 +780,11 @@ export function createBackgroundPipeline(
 			gitMode: spawn.gitMode,
 			worktreePolicy: spawn.worktreePolicy,
 			worktreeRepoRoot: spawn.worktreeRepoRoot,
+			...(spawn.worktreeBaseRef ? { worktreeBaseRef: spawn.worktreeBaseRef } : {}),
+			...(spawn.worktreeAdditionalParents?.length
+				? { worktreeAdditionalParents: spawn.worktreeAdditionalParents }
+				: {}),
+			...(spawn.workflowId ? { workflowId: spawn.workflowId } : {}),
 			outputFile: spawn.outputFile,
 			...(spawn.outputSchema ? { outputSchema: spawn.outputSchema } : {}),
 			buildSystemPrompt: spawn.buildSystemPrompt,
