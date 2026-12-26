@@ -1,3 +1,5 @@
+> Historical — archived 2026-12-26; not current state.
+
 # Option B — durability plan: process-death detection, recovery, and resume
 
 - **Status: PLAN — for review (2026-10-09).** Six decisions locked (D1–D6 in the `.development/HANDOFF.md`

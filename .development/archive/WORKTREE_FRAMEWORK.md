@@ -1,3 +1,5 @@
+> Historical — archived 2026-12-26; not current state.
+
 # Worktree Framework Design (settled 2026-08-02, IMPLEMENTED 2026-08-03)
 
 > **Update 2026-09-30 (cockpit move + #247); graph note updated 2026-10-10 (ADR 0016):** the cockpit is the

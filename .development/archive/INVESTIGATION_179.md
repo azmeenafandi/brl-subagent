@@ -1,3 +1,5 @@
+> Historical — archived 2026-12-26; not current state.
+
 # INVESTIGATION #179 — Forensics: background deaths recorded as success
 
 **Scope:** read-only investigation. No tracked file modified, nothing committed.

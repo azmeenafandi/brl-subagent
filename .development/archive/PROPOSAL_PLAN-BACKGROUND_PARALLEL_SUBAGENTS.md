@@ -1,3 +1,5 @@
+> Historical — archived 2026-12-26; not current state.
+
 # Background Parallel Subagents — Proposal & Plan
 
 > Investigation recap (2026-09-15), **settled decisions**, and an implementation plan.
