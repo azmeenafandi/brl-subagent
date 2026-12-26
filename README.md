@@ -177,6 +177,7 @@ Supported template frontmatter fields:
 | `preset` | string | Companion preset applied when the template runs. |
 | `thinkingLevel` | string | `off`, `minimal`, `low`, `medium`, `high`, or `xhigh`. |
 | `outputFile` | string | Destination file path (supports `${param}` placeholders). |
+| `outputSchema` | JSON string | Inline JSON Schema object (top-level `type: "object"`) for typed structured output. |
 | `timeout` | number | Maximum run duration in milliseconds. |
 | `tools` | list | Explicit tool allowlist (empty list disables all tools). |
 | `excludeTools` | list | Tool names to disable. |

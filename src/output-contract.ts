@@ -677,6 +677,29 @@ export function validateOutputSchema(raw: unknown): ValidateOutputSchemaResult {
 	return { ok: true, schema, serialized };
 }
 
+/**
+ * Parse and validate an inline frontmatter `outputSchema` value (either a single-line JSON string
+ * from YAML frontmatter or an already-parsed object). Shared by preset and template loaders.
+ */
+export function parseInlineOutputSchema(
+	raw: unknown,
+): { ok: true; schema: OutputSchema } | { ok: false; error: string } {
+	let parsed: unknown = raw;
+	if (typeof raw === "string") {
+		try {
+			parsed = JSON.parse(raw);
+		} catch (error) {
+			return {
+				ok: false,
+				error: `outputSchema must be valid inline JSON (${error instanceof Error ? error.message : String(error)})`,
+			};
+		}
+	}
+	const validated = validateOutputSchema(parsed);
+	if (!validated.ok) return { ok: false, error: validated.error };
+	return { ok: true, schema: validated.schema };
+}
+
 function escapePointerSegment(segment: string): string {
 	return segment.replace(/~/g, "~0").replace(/\//g, "~1");
 }

@@ -12,7 +12,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { THINKING_LEVELS, isSandboxMode, type SubagentPreset, type ThinkingLevel } from "./types";
 import { applyFrontmatterMappers, loadMarkdownRecords, type FrontmatterFieldMapper, type FrontmatterMapContext } from "./loader";
-import { validateOutputSchema } from "./output-contract";
+import { parseInlineOutputSchema, validateOutputSchema } from "./output-contract";
 
 // `parseFrontmatter` moved to loader.ts when the four loader copies collapsed
 // into one walk (issue #380). Re-exported so the existing import sites keep
@@ -55,20 +55,7 @@ function resolvePresetOutputSchema(
 	}
 	if (!hasInline && !hasFile) return { ok: true };
 	if (hasInline) {
-		let parsed: unknown = meta.outputSchema;
-		if (typeof meta.outputSchema === "string") {
-			try {
-				parsed = JSON.parse(meta.outputSchema);
-			} catch (error) {
-				return {
-					ok: false,
-					error: `outputSchema must be valid inline JSON (${error instanceof Error ? error.message : String(error)})`,
-				};
-			}
-		}
-		const validated = validateOutputSchema(parsed);
-		if (!validated.ok) return { ok: false, error: validated.error };
-		return { ok: true, schema: validated.schema };
+		return parseInlineOutputSchema(meta.outputSchema);
 	}
 	const raw = meta.outputSchemaFile;
 	if (typeof raw !== "string" || raw.trim() === "") {

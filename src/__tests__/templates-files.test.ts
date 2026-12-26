@@ -122,6 +122,7 @@ describe("loadCustomTemplates", () => {
 			["preset", "preset: security-auditor", "security-auditor"],
 			["thinkingLevel", "thinkingLevel: high", "high"],
 			["outputFile", "outputFile: audit-${file}.md", "audit-${file}.md"],
+			["outputSchema", 'outputSchema: {"type":"object","properties":{"summary":{"type":"string"}}}', { type: "object", properties: { summary: { type: "string" } } }],
 			["timeout", "timeout: 60000", 60000],
 			["tools", "tools:\n  - read", ["read"]],
 			["excludeTools", "excludeTools:\n  - write", ["write"]],
@@ -389,6 +390,14 @@ describe("validateTemplate", () => {
 		expect(validateTemplate({ name: "t", noBuiltinTools: "maybe" }, "t.md").length).toBeGreaterThan(0);
 	});
 
+	it("validates inline JSON outputSchema and rejects invalid JSON or non-object schemas", () => {
+		expect(
+			validateTemplate({ name: "t", outputSchema: '{"type":"object","properties":{"ok":{"type":"boolean"}}}' }, "t.md"),
+		).toEqual([]);
+		expect(validateTemplate({ name: "t", outputSchema: "{not-json" }, "t.md")[0]).toContain("valid inline JSON");
+		expect(validateTemplate({ name: "t", outputSchema: '{"type":"string"}' }, "t.md")[0]).toContain('top-level type "object"');
+	});
+
 	it("rejects non-numeric timeout", () => {
 		const errors = validateTemplate({ name: "t", timeout: "soon" }, "t.md");
 		expect(errors.some((e) => e.includes("timeout"))).toBe(true);
@@ -418,6 +427,7 @@ describe("writeTemplateFile", () => {
 			preset: "security-auditor",
 			thinkingLevel: "high",
 			outputFile: "audit-${file}.md",
+			outputSchema: { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] },
 			timeout: 60000,
 			tools: ["read", "grep"],
 			excludeTools: ["write"],
@@ -436,6 +446,7 @@ describe("writeTemplateFile", () => {
 		expect(t.preset).toBe(template.preset);
 		expect(t.thinkingLevel).toBe(template.thinkingLevel);
 		expect(t.outputFile).toBe(template.outputFile);
+		expect(t.outputSchema).toEqual(template.outputSchema);
 		expect(t.timeout).toBe(template.timeout);
 		expect(t.tools).toEqual(template.tools);
 		expect(t.excludeTools).toEqual(template.excludeTools);
@@ -470,6 +481,7 @@ describe("writeTemplateFile", () => {
 		expect(content).not.toContain("preset:");
 		expect(content).not.toContain("thinkingLevel:");
 		expect(content).not.toContain("outputFile:");
+		expect(content).not.toContain("outputSchema:");
 		expect(content).not.toContain("timeout:");
 		expect(content).not.toContain("noBuiltinTools:");
 		expect(content).not.toContain("inheritSystemPrompt:");

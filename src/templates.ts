@@ -31,6 +31,7 @@ import { sanitizeFileName } from "./presets";
 import { pkgPath } from "./paths";
 import { DISPATCH_KIND_LIST, dispatchFieldProblem, parseDispatchHeader, splitDispatchHeader, type DispatchKind } from "./dispatch-header";
 import { isProcessChecksEnabled } from "./project-flags";
+import { parseInlineOutputSchema } from "./output-contract";
 
 // ---------------------------------------------------------------------------
 // Param extraction
@@ -186,13 +187,26 @@ function renderDispatchBlock(
 // Template validation
 // ---------------------------------------------------------------------------
 
+type TemplateSchemaResolution =
+	| { ok: true; schema?: Record<string, unknown> }
+	| { ok: false; error: string };
+
+/**
+ * Resolve one template's inline JSON `outputSchema` frontmatter field and
+ * validate it with the shared output-schema validator.
+ */
+function resolveTemplateOutputSchema(meta: Record<string, unknown>): TemplateSchemaResolution {
+	if (meta.outputSchema === undefined) return { ok: true };
+	return parseInlineOutputSchema(meta.outputSchema);
+}
+
 /**
  * Validate that a parsed template has the required name field and valid
  * option values. Returns validation errors, or empty array if valid.
  *
  * Mirrors validatePreset (src/presets.ts) plus template-specific fields:
  * timeout must be numeric, tools/excludeTools must be lists, preset must be
- * a string.
+ * a string, and outputSchema (if set) must be valid inline JSON Schema.
  */
 export function validateTemplate(meta: Record<string, unknown>, fileName: string): string[] {
 	const errors: string[] = [];
@@ -259,6 +273,11 @@ export function validateTemplate(meta: Record<string, unknown>, fileName: string
 		errors.push(`Template "${meta.name}" (${fileName}): ${dispatchProblem}`);
 	}
 
+	const schemaResolution = resolveTemplateOutputSchema(meta);
+	if (!schemaResolution.ok) {
+		errors.push(`Template "${meta.name}" (${fileName}): ${schemaResolution.error}.`);
+	}
+
 	return errors;
 }
 
@@ -290,6 +309,10 @@ const TEMPLATE_FIELD_MAPPERS = {
 	preset: (meta) => (meta.preset as string) || undefined,
 	thinkingLevel: (meta) => (meta.thinkingLevel as string) || undefined,
 	outputFile: (meta) => (meta.outputFile as string) || undefined,
+	outputSchema: (meta) => {
+		const resolved = resolveTemplateOutputSchema(meta);
+		return resolved.ok ? resolved.schema : undefined;
+	},
 	timeout: (meta) => (meta.timeout !== undefined ? Number(meta.timeout) : undefined),
 	tools: (meta) => (Array.isArray(meta.tools) ? (meta.tools as string[]) : undefined),
 	excludeTools: (meta) =>
@@ -498,6 +521,7 @@ export function buildTemplateFrontmatter(template: TaskTemplate): string {
 	if (template.preset) lines.push(`preset: ${template.preset}`);
 	if (template.thinkingLevel) lines.push(`thinkingLevel: ${template.thinkingLevel}`);
 	if (template.outputFile) lines.push(`outputFile: ${template.outputFile}`);
+	if (template.outputSchema) lines.push(`outputSchema: ${JSON.stringify(template.outputSchema)}`);
 	if (template.timeout !== undefined) lines.push(`timeout: ${template.timeout}`);
 	if (template.noBuiltinTools) lines.push(`noBuiltinTools: "true"`);
 	if (template.inheritSystemPrompt === false) lines.push(`inheritSystemPrompt: "false"`);

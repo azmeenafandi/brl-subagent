@@ -968,7 +968,9 @@ describe("main — the two streams and the exit codes", () => {
 		// imports it, so 20 becomes 21 — the same rule, never a relaxed floor.
 		// Re-pointed by #726: `smoke-managed-install.mjs` joins the surface and
 		// `smoke-managed-install.test.ts` imports it, so 21 becomes 22 — the same rule, never a relaxed floor.
-		expect(/\bscripts (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["22", "22"]);
+		// Re-pointed by #728: `release-preflight.mjs` joins the surface and
+		// `release-preflight.test.ts` imports it, so 22 becomes 23 — the same rule, never a relaxed floor.
+		expect(/\bscripts (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["23", "23"]);
 		expect(measureFloors(ROOT).every((floor) => floor.unreachable.length === 0)).toBe(true);
 	});
 
