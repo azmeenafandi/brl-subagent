@@ -31,7 +31,7 @@ import { sanitizeFileName } from "./presets";
 import { pkgPath } from "./paths";
 import { DISPATCH_KIND_LIST, dispatchFieldProblem, parseDispatchHeader, splitDispatchHeader, type DispatchKind } from "./dispatch-header";
 import { isProcessChecksEnabled } from "./project-flags";
-import { validateOutputSchema } from "./output-contract";
+import { parseInlineOutputSchema } from "./output-contract";
 
 // ---------------------------------------------------------------------------
 // Param extraction
@@ -197,20 +197,7 @@ type TemplateSchemaResolution =
  */
 function resolveTemplateOutputSchema(meta: Record<string, unknown>): TemplateSchemaResolution {
 	if (meta.outputSchema === undefined) return { ok: true };
-	let parsed: unknown = meta.outputSchema;
-	if (typeof meta.outputSchema === "string") {
-		try {
-			parsed = JSON.parse(meta.outputSchema);
-		} catch (error) {
-			return {
-				ok: false,
-				error: `outputSchema must be valid inline JSON (${error instanceof Error ? error.message : String(error)})`,
-			};
-		}
-	}
-	const validated = validateOutputSchema(parsed);
-	if (!validated.ok) return { ok: false, error: validated.error };
-	return { ok: true, schema: validated.schema };
+	return parseInlineOutputSchema(meta.outputSchema);
 }
 
 /**

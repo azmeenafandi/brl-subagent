@@ -8,6 +8,10 @@
 //
 // Strictly read-only: never mutates files, bumps versions, cuts branches, or pushes to GitHub.
 //
+// Coverage boundary (Rule 19): merged PRs since the latest strict `vX.Y.Z` tag are enumerated via
+// `git log <last-tag>..HEAD --merges` (matching this repository's merge-commit policy); squash- or
+// rebase-merged PRs without a `Merge pull request #N` commit are outside that scan.
+//
 // Exit: 0 all checks passed (explicit skips allowed) · 1 one or more checks failed · 2 usage error.
 
 import { spawnSync } from "node:child_process";
@@ -25,6 +29,12 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_ROOT = resolve(HERE, "..");
 
 export const EXIT = Object.freeze({ OK: 0, FAILED: 1, USAGE: 2 });
+
+/** Default subprocess timeout (ms) so a hung guard or smoke child cannot block preflight forever. */
+export const DEFAULT_COMMAND_TIMEOUT_MS = 180_000;
+
+/** Shorter subprocess timeout (ms) for single GitHub CLI queries (`gh pr view` / `gh issue view`). */
+export const GH_COMMAND_TIMEOUT_MS = 30_000;
 
 export const RELEASE_AUDIT_TEMPLATE_REL = join(".pi", "brl-subagent", "templates", "release-audit.md");
 
@@ -514,7 +524,7 @@ export function checkOpenIssueStragglers({ root, sinceTag, mergedPrs, noNetwork,
 		const prRes = runCommand(
 			"gh",
 			["pr", "view", String(prInfo.pr), "--json", "number,title,body"],
-			{ cwd: root },
+			{ cwd: root, timeoutMs: GH_COMMAND_TIMEOUT_MS },
 		);
 		if (prRes.error || prRes.status !== 0) {
 			const msg = prRes.error ?? (firstMeaningfulLine(prRes.stderr, prRes.stdout) || `exit ${prRes.status}`);
@@ -556,7 +566,7 @@ export function checkOpenIssueStragglers({ root, sinceTag, mergedPrs, noNetwork,
 		const issueRes = runCommand(
 			"gh",
 			["issue", "view", String(issueNum), "--json", "number,state,title"],
-			{ cwd: root },
+			{ cwd: root, timeoutMs: GH_COMMAND_TIMEOUT_MS },
 		);
 		if (issueRes.error || issueRes.status !== 0) {
 			const msg = issueRes.error ?? (firstMeaningfulLine(issueRes.stderr, issueRes.stdout) || `exit ${issueRes.status}`);
@@ -638,17 +648,26 @@ export function checkOpenIssueStragglers({ root, sinceTag, mergedPrs, noNetwork,
 	};
 }
 
-function defaultRunCommand(cmd, args, opts = {}) {
+export function defaultRunCommand(cmd, args, opts = {}) {
+	const timeoutMs = opts.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
 	const res = spawnSync(cmd, args, {
 		cwd: opts.cwd,
 		encoding: "utf8",
 		maxBuffer: 10 * 1024 * 1024,
+		timeout: timeoutMs,
 	});
+	let error = null;
+	if (res.error) {
+		error =
+			res.error.code === "ETIMEDOUT"
+				? `command timed out after ${timeoutMs}ms`
+				: res.error.message;
+	}
 	return {
-		status: res.error ? null : res.status,
+		status: error ? null : res.status,
 		stdout: res.stdout ?? "",
 		stderr: res.stderr ?? "",
-		error: res.error ? res.error.message : null,
+		error,
 	};
 }
 
@@ -663,8 +682,8 @@ function firstMeaningfulLine(stdout, stderr) {
 	return "";
 }
 
-function runSubprocessCheck({ id, category, commandLabel, cmd, args, cwd, runCommand }) {
-	const res = runCommand(cmd, args, { cwd });
+function runSubprocessCheck({ id, category, commandLabel, cmd, args, cwd, runCommand, timeoutMs }) {
+	const res = runCommand(cmd, args, timeoutMs !== undefined ? { cwd, timeoutMs } : { cwd });
 	if (res.error) {
 		return {
 			id,
@@ -694,55 +713,61 @@ function runSubprocessCheck({ id, category, commandLabel, cmd, args, cwd, runCom
 	};
 }
 
-/**
- * Execute all composed release preflight checks in order and return a structured report.
- * Strictly read-only.
- */
-export function runPreflight(options, io = {}) {
-	const root = resolve(options.root ?? DEFAULT_ROOT);
-	const hotfix = Boolean(options.hotfix);
-	const noNetwork = Boolean(options.noNetwork);
-	const runCommand = io.runCommand ?? defaultRunCommand;
-	const exists = io.exists ?? existsSync;
-	const readFile = io.readFile ?? ((p) => readFileSync(p, "utf8"));
-	const checks = [];
+const NODE_GUARD_SPECS = Object.freeze([
+	{ id: "check-imports", script: "scripts/check-imports.mjs", args: [] },
+	{ id: "check-vocabulary", script: "scripts/check-vocabulary.mjs", args: [] },
+	{ id: "check-contract-tracking", script: "scripts/check-contract-tracking.mjs", args: [] },
+	{ id: "check-brief-usage", script: "scripts/check-brief-usage.mjs", args: [] },
+	{ id: "audit-scratch-instructions", script: "scripts/audit-scratch-instructions.mjs", args: [] },
+	{ id: "check-changelog", script: "scripts/check-changelog.mjs", args: ["--branch", "dev"] },
+]);
 
-	// 1. Cockpit health (check-repo.sh when on dev, or explicit branch status).
+/** Phase 1: Cockpit health (`check-repo.sh` when on `dev`, or explicit branch skip/failure). */
+function checkCockpitHealth({ root, runCommand }) {
 	const branchRes = runCommand("git", ["-C", root, "rev-parse", "--abbrev-ref", "HEAD"], { cwd: root });
 	const branch = !branchRes.error && branchRes.status === 0 ? branchRes.stdout.trim() : null;
 	if (!branch) {
-		checks.push({
-			id: "cockpit-health",
-			category: "cockpit",
-			status: "fail",
-			command: "git rev-parse --abbrev-ref HEAD",
-			detail: `cannot determine current git branch: ${branchRes.error ?? (firstMeaningfulLine(branchRes.stderr, branchRes.stdout) || `exit ${branchRes.status}`)}`,
-		});
-	} else if (branch === "dev") {
-		const checkRepoPath = join(root, ".pi", "skills", "worktree", "check-repo.sh");
-		checks.push(
-			runSubprocessCheck({
+		return {
+			branch: null,
+			check: {
+				id: "cockpit-health",
+				category: "cockpit",
+				status: "fail",
+				command: "git rev-parse --abbrev-ref HEAD",
+				detail: `cannot determine current git branch: ${branchRes.error ?? (firstMeaningfulLine(branchRes.stderr, branchRes.stdout) || `exit ${branchRes.status}`)}`,
+			},
+		};
+	}
+	if (branch === "dev") {
+		return {
+			branch,
+			check: runSubprocessCheck({
 				id: "cockpit-health",
 				category: "cockpit",
 				commandLabel: "bash .pi/skills/worktree/check-repo.sh",
 				cmd: "bash",
-				args: [checkRepoPath, root],
+				args: [join(root, ".pi", "skills", "worktree", "check-repo.sh"), root],
 				cwd: root,
 				runCommand,
 			}),
-		);
-	} else {
-		checks.push({
+		};
+	}
+	return {
+		branch,
+		check: {
 			id: "cockpit-health",
 			category: "cockpit",
 			status: "skip",
 			command: "bash .pi/skills/worktree/check-repo.sh",
 			detail: `not on 'dev' (currently on '${branch}') — check-repo.sh skipped; run on cockpit 'dev' before cutting`,
 			data: { branch, skippedReason: "not-on-dev" },
-		});
-	}
+		},
+	};
+}
 
-	// 2. Existing static/doc/tooling guards.
+/** Phase 2: Existing static/doc/tooling guards plus optional CodeGraph structural check. */
+function runStaticAndDocGuards({ root, exists, runCommand }) {
+	const checks = [];
 	const localTsc = join(root, "node_modules", ".bin", "tsc");
 	const tscCmd = exists(localTsc) ? localTsc : "npx";
 	const tscArgs = exists(localTsc) ? ["--noEmit"] : ["--no-install", "tsc", "--noEmit"];
@@ -758,15 +783,7 @@ export function runPreflight(options, io = {}) {
 		}),
 	);
 
-	const nodeGuards = [
-		{ id: "check-imports", script: "scripts/check-imports.mjs", args: [] },
-		{ id: "check-vocabulary", script: "scripts/check-vocabulary.mjs", args: [] },
-		{ id: "check-contract-tracking", script: "scripts/check-contract-tracking.mjs", args: [] },
-		{ id: "check-brief-usage", script: "scripts/check-brief-usage.mjs", args: [] },
-		{ id: "audit-scratch-instructions", script: "scripts/audit-scratch-instructions.mjs", args: [] },
-		{ id: "check-changelog", script: "scripts/check-changelog.mjs", args: ["--branch", "dev"] },
-	];
-	for (const guard of nodeGuards) {
+	for (const guard of NODE_GUARD_SPECS) {
 		const label = `node ${guard.script}${guard.args.length ? ` ${guard.args.join(" ")}` : ""}`;
 		checks.push(
 			runSubprocessCheck({
@@ -781,7 +798,6 @@ export function runPreflight(options, io = {}) {
 		);
 	}
 
-	// CodeGraph structural check (when .codegraph/ is present; reported explicitly if absent).
 	const codegraphDb = join(root, ".codegraph", "codegraph.db");
 	const codegraphDir = join(root, ".codegraph");
 	if (exists(codegraphDb)) {
@@ -808,84 +824,74 @@ export function runPreflight(options, io = {}) {
 			data: { skippedReason: "codegraph-absent" },
 		});
 	}
+	return checks;
+}
 
-	// 3. Version inventory check (README.md outgoing refs + package.json vs package-lock.json).
-	checks.push(checkVersionInventory({ root, readFile }));
-
-	// 4. PR-vs-CHANGELOG coverage since last strict v*.*.* tag.
-	let sinceTag = null;
-	let mergedPrs = null;
-	let gitTagError = null;
-
+/** Shared discovery for phases 4 & 6: newest strict `vX.Y.Z` tag and merged PRs since it. */
+function resolveMergedPrsSinceLastTag({ root, runCommand }) {
 	const tagsRes = runCommand("git", ["-C", root, "tag", "--list", "v*.*.*"], { cwd: root });
 	if (tagsRes.error || tagsRes.status !== 0) {
-		gitTagError = `cannot list release tags: ${tagsRes.error ?? (firstMeaningfulLine(tagsRes.stderr, tagsRes.stdout) || `exit ${tagsRes.status}`)}`;
-	} else {
-		const tags = tagsRes.stdout
-			.split("\n")
-			.map((l) => l.trim())
-			.filter(Boolean);
-		sinceTag = selectNewestReleaseTag(tags);
-		if (!sinceTag) {
-			gitTagError = "no strict vX.Y.Z release tag found in git repository";
-		}
+		return {
+			sinceTag: null,
+			mergedPrs: null,
+			error: `cannot list release tags: ${tagsRes.error ?? (firstMeaningfulLine(tagsRes.stderr, tagsRes.stdout) || `exit ${tagsRes.status}`)}`,
+		};
+	}
+	const tags = tagsRes.stdout
+		.split("\n")
+		.map((l) => l.trim())
+		.filter(Boolean);
+	const sinceTag = selectNewestReleaseTag(tags);
+	if (!sinceTag) {
+		return { sinceTag: null, mergedPrs: null, error: "no strict vX.Y.Z release tag found in git repository" };
 	}
 
-	if (!gitTagError && sinceTag) {
-		const logRes = runCommand(
-			"git",
-			["-C", root, "log", `${sinceTag}..HEAD`, "--merges", "--pretty=format:%H%x1f%s%x1f%b%x1e"],
-			{ cwd: root },
-		);
-		if (logRes.error || logRes.status !== 0) {
-			gitTagError = `cannot read merged commits since ${sinceTag}: ${logRes.error ?? (firstMeaningfulLine(logRes.stderr, logRes.stdout) || `exit ${logRes.status}`)}`;
-		} else {
-			mergedPrs = parseMergedPrsFromGitLog(logRes.stdout);
-		}
+	const logRes = runCommand(
+		"git",
+		["-C", root, "log", `${sinceTag}..HEAD`, "--merges", "--pretty=format:%H%x1f%s%x1f%b%x1e"],
+		{ cwd: root },
+	);
+	if (logRes.error || logRes.status !== 0) {
+		return {
+			sinceTag,
+			mergedPrs: null,
+			error: `cannot read merged commits since ${sinceTag}: ${logRes.error ?? (firstMeaningfulLine(logRes.stderr, logRes.stdout) || `exit ${logRes.status}`)}`,
+		};
 	}
+	return { sinceTag, mergedPrs: parseMergedPrsFromGitLog(logRes.stdout), error: null };
+}
 
-	if (gitTagError || mergedPrs === null) {
-		checks.push({
+/** Phase 4 wrapper: read CHANGELOG.md and evaluate PR coverage since `sinceTag`. */
+function runPrChangelogCoverageCheck({ root, readFile, prDiscovery }) {
+	if (prDiscovery.error || prDiscovery.mergedPrs === null) {
+		return {
 			id: "pr-changelog-coverage",
 			category: "changelog",
 			status: "fail",
-			detail: gitTagError ?? "cannot determine merged PRs since last release tag",
-		});
-	} else {
-		let changelogText;
-		try {
-			changelogText = readFile(join(root, "CHANGELOG.md"));
-		} catch (error) {
-			changelogText = null;
-			checks.push({
-				id: "pr-changelog-coverage",
-				category: "changelog",
-				status: "fail",
-				detail: `cannot read CHANGELOG.md: ${describeError(error)}`,
-			});
-		}
-		if (changelogText !== null) {
-			checks.push(checkPrChangelogCoverage({ sinceTag, mergedPrs, changelogText }));
-		}
+			detail: prDiscovery.error ?? "cannot determine merged PRs since last release tag",
+		};
 	}
-
-	// 5. All-cycle friction-disposition --check against live GitHub issue states.
-	checks.push(checkAllCycleDispositions({ root, readFile, noNetwork, runCommand }));
-
-	// 6. Open-issue straggler check across merged PRs since last release tag.
-	if (gitTagError || mergedPrs === null) {
-		checks.push({
-			id: "open-issue-stragglers",
-			category: "issues",
+	let changelogText;
+	try {
+		changelogText = readFile(join(root, "CHANGELOG.md"));
+	} catch (error) {
+		return {
+			id: "pr-changelog-coverage",
+			category: "changelog",
 			status: "fail",
-			detail: gitTagError ?? "cannot determine merged PRs since last release tag",
-		});
-	} else {
-		checks.push(checkOpenIssueStragglers({ root, sinceTag, mergedPrs, noNetwork, runCommand }));
+			detail: `cannot read CHANGELOG.md: ${describeError(error)}`,
+		};
 	}
+	return checkPrChangelogCoverage({
+		sinceTag: prDiscovery.sinceTag,
+		mergedPrs: prDiscovery.mergedPrs,
+		changelogText,
+	});
+}
 
-	// 7. Packaging & managed-install smoke runs (both offline-safe).
-	checks.push(
+/** Phase 7: Packaging artifact and out-of-repo managed-install smoke runs (both offline-safe). */
+function runSmokeChecks({ root, runCommand }) {
+	return [
 		runSubprocessCheck({
 			id: "smoke-artifact",
 			category: "smoke",
@@ -895,8 +901,6 @@ export function runPreflight(options, io = {}) {
 			cwd: root,
 			runCommand,
 		}),
-	);
-	checks.push(
 		runSubprocessCheck({
 			id: "smoke-managed-install",
 			category: "smoke",
@@ -906,54 +910,109 @@ export function runPreflight(options, io = {}) {
 			cwd: root,
 			runCommand,
 		}),
-	);
+	];
+}
 
-	// Semantic release-audit template readiness / --hotfix disposition.
-	const templatePath = join(root, RELEASE_AUDIT_TEMPLATE_REL);
-	const templatePresent = exists(templatePath);
-	let semanticAudit;
+/** Phase 8: Semantic release-audit template readiness / `--hotfix` skip disposition. */
+function checkSemanticAuditStatus({ root, hotfix, exists }) {
+	const templatePresent = exists(join(root, RELEASE_AUDIT_TEMPLATE_REL));
+	if (hotfix) {
+		const missingNote = templatePresent ? "" : `; note: ${RELEASE_AUDIT_TEMPLATE_REL} not found`;
+		const reason = `--hotfix emergency patch mode: semantic release-audit skipped while all deterministic checks ran${missingNote}`;
+		return {
+			semanticAudit: {
+				required: false,
+				skipped: true,
+				templatePresent,
+				template: RELEASE_AUDIT_TEMPLATE_REL,
+				reason,
+			},
+			check: {
+				id: "semantic-release-audit",
+				category: "audit",
+				status: "skip",
+				detail: `--hotfix set: semantic release-audit skipped for emergency patch (all deterministic checks ran${missingNote})`,
+				data: { template: RELEASE_AUDIT_TEMPLATE_REL, templatePresent, skippedReason: "hotfix" },
+			},
+		};
+	}
 	if (!templatePresent) {
-		semanticAudit = {
-			required: !hotfix,
-			skipped: hotfix,
-			template: RELEASE_AUDIT_TEMPLATE_REL,
-			reason: `tracked template missing at ${RELEASE_AUDIT_TEMPLATE_REL}`,
+		return {
+			semanticAudit: {
+				required: true,
+				skipped: false,
+				templatePresent: false,
+				template: RELEASE_AUDIT_TEMPLATE_REL,
+				reason: `tracked template missing at ${RELEASE_AUDIT_TEMPLATE_REL}`,
+			},
+			check: {
+				id: "semantic-release-audit",
+				category: "audit",
+				status: "fail",
+				detail: `tracked template missing: ${RELEASE_AUDIT_TEMPLATE_REL}`,
+				data: { template: RELEASE_AUDIT_TEMPLATE_REL, templatePresent: false },
+			},
 		};
-		checks.push({
-			id: "semantic-release-audit",
-			category: "audit",
-			status: "fail",
-			detail: `tracked template missing: ${RELEASE_AUDIT_TEMPLATE_REL}`,
-		});
-	} else if (hotfix) {
-		semanticAudit = {
-			required: false,
-			skipped: true,
-			template: RELEASE_AUDIT_TEMPLATE_REL,
-			reason: "--hotfix emergency patch mode: semantic release-audit skipped while all deterministic checks ran",
-		};
-		checks.push({
-			id: "semantic-release-audit",
-			category: "audit",
-			status: "skip",
-			detail: "--hotfix set: semantic release-audit skipped for emergency patch (all deterministic checks ran)",
-			data: { template: RELEASE_AUDIT_TEMPLATE_REL, skippedReason: "hotfix" },
-		});
-	} else {
-		semanticAudit = {
+	}
+	return {
+		semanticAudit: {
 			required: true,
 			skipped: false,
+			templatePresent: true,
 			template: RELEASE_AUDIT_TEMPLATE_REL,
-			reason: "Mandatory for non-hotfix releases; dispatch the tracked release-audit template before cutting",
-		};
-		checks.push({
+			reason: "Mandatory for non-hotfix releases; preflight checks template presence only — dispatch release-audit before cutting",
+		},
+		check: {
 			id: "semantic-release-audit",
 			category: "audit",
 			status: "pass",
-			detail: `tracked template present (${RELEASE_AUDIT_TEMPLATE_REL}); dispatch before cutting a non-hotfix release`,
-			data: { template: RELEASE_AUDIT_TEMPLATE_REL, required: true },
-		});
-	}
+			detail: `template present (${RELEASE_AUDIT_TEMPLATE_REL}); semantic audit is not executed by preflight — dispatch release-audit before cutting`,
+			data: { template: RELEASE_AUDIT_TEMPLATE_REL, templatePresent: true, required: true, executed: false },
+		},
+	};
+}
+
+/**
+ * Execute all composed release preflight checks in order and return a structured report.
+ * Strictly read-only.
+ */
+export function runPreflight(options, io = {}) {
+	const root = resolve(options.root ?? DEFAULT_ROOT);
+	const hotfix = Boolean(options.hotfix);
+	const noNetwork = Boolean(options.noNetwork);
+	const runCommand = io.runCommand ?? defaultRunCommand;
+	const exists = io.exists ?? existsSync;
+	const readFile = io.readFile ?? ((p) => readFileSync(p, "utf8"));
+
+	const cockpit = checkCockpitHealth({ root, runCommand });
+	const prDiscovery = resolveMergedPrsSinceLastTag({ root, runCommand });
+	const stragglersCheck =
+		prDiscovery.error || prDiscovery.mergedPrs === null
+			? {
+					id: "open-issue-stragglers",
+					category: "issues",
+					status: "fail",
+					detail: prDiscovery.error ?? "cannot determine merged PRs since last release tag",
+				}
+			: checkOpenIssueStragglers({
+					root,
+					sinceTag: prDiscovery.sinceTag,
+					mergedPrs: prDiscovery.mergedPrs,
+					noNetwork,
+					runCommand,
+				});
+	const audit = checkSemanticAuditStatus({ root, hotfix, exists });
+
+	const checks = [
+		cockpit.check,
+		...runStaticAndDocGuards({ root, exists, runCommand }),
+		checkVersionInventory({ root, readFile }),
+		runPrChangelogCoverageCheck({ root, readFile, prDiscovery }),
+		checkAllCycleDispositions({ root, readFile, noNetwork, runCommand }),
+		stragglersCheck,
+		...runSmokeChecks({ root, runCommand }),
+		audit.check,
+	];
 
 	const passed = checks.filter((c) => c.status === "pass").length;
 	const failed = checks.filter((c) => c.status === "fail").length;
@@ -964,11 +1023,11 @@ export function runPreflight(options, io = {}) {
 		ok,
 		exit: ok ? EXIT.OK : EXIT.FAILED,
 		root,
-		branch,
+		branch: cockpit.branch,
 		hotfix,
 		noNetwork,
-		sinceTag,
-		semanticAudit,
+		sinceTag: prDiscovery.sinceTag,
+		semanticAudit: audit.semanticAudit,
 		summary: {
 			total: checks.length,
 			passed,
@@ -1002,6 +1061,9 @@ export function renderHumanReport(report) {
 	const verdict = report.ok ? "OK" : "FAILED";
 	lines.push(
 		`release-preflight: ${verdict} — ${passed} passed, ${failed} failed, ${skipped} skipped (${total} total)`,
+	);
+	lines.push(
+		`  coverage: merged PRs enumerated via git log ${report.sinceTag ?? "<last-tag>"}..HEAD --merges (squash/rebase commits without a merge commit are not seen).`,
 	);
 	if (report.noNetwork) {
 		lines.push(

@@ -158,11 +158,15 @@ export function parseUnreleasedChangelogCoverage(text) {
 
 	const mentionedPrs = new Set();
 	for (const line of unreleased.bodyLines) {
-		// Remove all skip comments (valid or malformed) before scanning prose for `#N`.
-		const withoutSkips = line.replace(SKIP_COMMENT_RE, "").replace(UNCLOSED_SKIP_COMMENT_RE, "");
+		// Remove all skip comments (valid or malformed) and inline code spans before scanning prose
+		// for `#N`, so neither a malformed skip comment nor a backticked example (`#999`) can
+		// accidentally satisfy PR coverage.
+		const withoutSkipsAndCode = stripInlineCodeSpans(
+			line.replace(SKIP_COMMENT_RE, "").replace(UNCLOSED_SKIP_COMMENT_RE, ""),
+		);
 		HASH_NUMBER_RE.lastIndex = 0;
 		let match;
-		while ((match = HASH_NUMBER_RE.exec(withoutSkips)) !== null) {
+		while ((match = HASH_NUMBER_RE.exec(withoutSkipsAndCode)) !== null) {
 			const num = Number(match[1]);
 			if (Number.isInteger(num) && num > 0) mentionedPrs.add(num);
 		}

@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	CLI_SPEC,
+	DEFAULT_COMMAND_TIMEOUT_MS,
 	DEFAULT_ROOT,
 	EXIT,
 	RELEASE_AUDIT_TEMPLATE_REL,
@@ -19,6 +20,7 @@ import {
 	checkOpenIssueStragglers,
 	checkPrChangelogCoverage,
 	checkVersionInventory,
+	defaultRunCommand,
 	extractClosingIssueRefs,
 	main,
 	parseArgs,
@@ -226,6 +228,27 @@ describe("checkPrChangelogCoverage (with skip markers and falsifier)", () => {
 		});
 		expect(res.status).toBe("fail");
 		expect(res.detail).toContain("PR #731");
+		expect(res.data?.uncoveredPrs.map((p: { pr: number }) => p.pr)).toEqual([731]);
+	});
+
+	it("rejects backticked-only #N mentions in ## Unreleased prose as uncovered PRs", () => {
+		const changelog = [
+			"# Changelog",
+			"",
+			"## Unreleased",
+			"",
+			"- Covered PR #730 with code example `#731`.",
+			"",
+			"## [3.1.1] - 2026-12-26",
+			"",
+			"- Old.",
+		].join("\n");
+		const res = checkPrChangelogCoverage({
+			sinceTag: "v3.1.1",
+			mergedPrs,
+			changelogText: changelog,
+		});
+		expect(res.status).toBe("fail");
 		expect(res.data?.uncoveredPrs.map((p: { pr: number }) => p.pr)).toEqual([731]);
 	});
 
@@ -513,7 +536,7 @@ describe("runPreflight / main end-to-end orchestration (mocked io)", () => {
 		expect(report.summary.skipped).toBe(0);
 	});
 
-	it("--hotfix skips semantic release-audit explicitly while still executing all deterministic checks", () => {
+	it("--hotfix skips semantic release-audit explicitly (even if template is absent) while normal mode fails on missing template", () => {
 		const { root, io } = makeMockIo();
 		const report = runPreflight({ root, hotfix: true, noNetwork: false }, io);
 		expect(report.ok).toBe(true);
@@ -524,6 +547,27 @@ describe("runPreflight / main end-to-end orchestration (mocked io)", () => {
 		// Deterministic checks still ran and passed
 		expect(report.checks.find((c) => c.id === "pr-changelog-coverage")?.status).toBe("pass");
 		expect(report.checks.find((c) => c.id === "smoke-managed-install")?.status).toBe("pass");
+
+		// --hotfix with missing template stays skip/ok (no contradiction between skipped=true and status=fail)
+		const missingHotfix = makeMockIo({ hasTemplate: false });
+		const hotfixNoTemplate = runPreflight({ root: missingHotfix.root, hotfix: true, noNetwork: false }, missingHotfix.io);
+		expect(hotfixNoTemplate.ok).toBe(true);
+		expect(hotfixNoTemplate.checks.find((c) => c.id === "semantic-release-audit")?.status).toBe("skip");
+
+		// Normal release with missing template fails closed
+		const normalNoTemplate = runPreflight({ root: missingHotfix.root, hotfix: false, noNetwork: false }, missingHotfix.io);
+		expect(normalNoTemplate.ok).toBe(false);
+		expect(normalNoTemplate.checks.find((c) => c.id === "semantic-release-audit")?.status).toBe("fail");
+	});
+
+	it("defaultRunCommand bounds hung children via timeout and reports timeout clearly", () => {
+		expect(DEFAULT_COMMAND_TIMEOUT_MS).toBeGreaterThan(0);
+		const res = defaultRunCommand(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {
+			cwd: DEFAULT_ROOT,
+			timeoutMs: 100,
+		});
+		expect(res.status).toBeNull();
+		expect(res.error).toContain("timed out after 100ms");
 	});
 
 	it("--no-network, non-dev branch, and absent .codegraph/ report explicit skips (never silently passing)", () => {
@@ -540,6 +584,7 @@ describe("runPreflight / main end-to-end orchestration (mocked io)", () => {
 		expect(text).toContain("[SKIP] codegraph-check: .codegraph/ absent");
 		expect(text).toContain("[SKIP] friction-dispositions: skipped (--no-network)");
 		expect(text).toContain("[SKIP] open-issue-stragglers: skipped (--no-network)");
+		expect(text).toContain("coverage: merged PRs enumerated via git log v3.1.1..HEAD --merges");
 		expect(text).toContain("--no-network was set");
 	});
 

@@ -565,4 +565,21 @@ describe("changelog-skip HTML comment policy (#728)", () => {
 		].join("\n");
 		expect(checkChangelog(documentedOnMain, { version: "2.9.2", branch: "main" }).problems).toEqual([]);
 	});
+
+	it("does not count backticked-only #N tokens in ## Unreleased prose as PR coverage", () => {
+		const backtickedOnly = [
+			"# Changelog",
+			"",
+			"## Unreleased",
+			"",
+			"- Real entry (PR #730) mentioning example `#999` and `PR #998` inside code spans.",
+			"",
+			"## [2.9.2] - 2026-12-02",
+			"",
+			"- Shipped change.",
+			"",
+		].join("\n");
+		const cov = parseUnreleasedChangelogCoverage(backtickedOnly);
+		expect([...cov.mentionedPrs]).toEqual([730]);
+	});
 });
