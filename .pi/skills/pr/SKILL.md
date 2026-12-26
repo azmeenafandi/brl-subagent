@@ -14,8 +14,9 @@ commit — never squash) lives in the worktree skill's lifecycle. Release PRs
 (`dev` → `main`) follow `references/release-ritual.md` instead.
 
 The body serves two readers: the **reviewer** (what to aim at) and the **release
-notes** (what shipped). Keep prose brief; use the project's domain language
-(`.development/GLOSSARY.md`).
+notes** (what shipped). Keep prose brief; use canonical naming
+(`.development/VOCABULARY.md`) and the term's owner doc (`AGENT.md`, `README.md`,
+or the relevant ADR in `.development/decisions/`).
 
 ## Size threshold — do not over-template
 

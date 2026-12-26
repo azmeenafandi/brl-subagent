@@ -371,7 +371,7 @@ All settings configured through slash commands persist across sessions.
 - [AGENT.md](AGENT.md): Authoritative conductor capability reference, completion wake contracts, and runtime edge cases.
 - [CHANGELOG.md](CHANGELOG.md): Release history and version notes.
 - [CONTRIBUTING.md](CONTRIBUTING.md): Development setup, branch model, worktree workflow, and test gates.
-- [`.development/`](.development/): Architecture overview, ADRs, roadmap, and design investigations.
+- [`.development/`](.development/): Architecture overview, ADRs, and design investigations.
 
 ## Contributing
 

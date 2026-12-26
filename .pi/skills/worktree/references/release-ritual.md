@@ -40,17 +40,14 @@ because nothing checked them and no test pins them.
    (pi's Extension Updates notice reads it), so it appears by writing the release
    entry, never by editing this list.
 2. **`.development/` docs** (TRACKED since #247 — doc updates are direct-to-dev commits):
-   - `ROADMAP.md` — header version → new; add a **"Shipped (<date>, vX)"** table
-     for this release's items
-   - `AUDIT.md` — header version → new; AUDIT gets a
-     **"vX Audit Follow-up (<date>)"** section
    - `ARCHITECTURE.md` — **no release-time edit**: it is version-free by design and its
      module map is generated + CI-checked (`npm run docs:arch`, issue #249)
-   - `TASKS.md` — a changelog row: items, issues closed, process changes, test
-     count, board state, friction
    - `METRICS.md` — the cycle's row, already final from step 0 (see the
      cycle-end ritual — `references/sprint-end-ritual.md`); if no close was
      declared, run the metrics script now for the release record
+   - No other `.development/` doc takes a release-time edit. Release-facing doc edits
+     are `CHANGELOG.md` and the `README.md` version and test-count steps (step 5);
+     the rest of `.development/` is history and is not edited at release.
 3. **Release branch (`release/vX.Y.Z`, cut from `dev`) → `main`** — merge commit, never squash.
    The bump and the changelog promotion (steps 4–5) happen **on that branch, before the merge**, so what
    arrives in `main` is already a released tree.

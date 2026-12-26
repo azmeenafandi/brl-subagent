@@ -1,8 +1,8 @@
 # brl-subagent — Architecture
 
 > **Current-state reference for developers.** It is version-free by design: release history lives in
-> `ROADMAP.md` / `TASKS.md`, design decisions in the issues and PRs they shipped in, and git history below
-> that. The **module map** is generated from the source and checked in CI (`npm run docs:arch`), so it
+> `CHANGELOG.md` and git history, design decisions in `.development/decisions/` and the issues and PRs they
+> shipped in. The **module map** is generated from the source and checked in CI (`npm run docs:arch`), so it
 > cannot drift.
 >
 > User-facing usage: [`README.md`](../README.md) · conductor-facing capability contract: [`AGENT.md`](../AGENT.md) ·
@@ -265,6 +265,6 @@ Each rule below is enforced in code and pinned by tests; the pointer is where it
 
 - **Behaviour of a tool or parameter** → `AGENT.md` (the registered contract) and `README.md` (usage).
 - **Why a rule exists** → `.development/decisions/` (accepted ADRs).
-- **Why something is the way it is** → the issue / PR numbers cited above, the `ROADMAP.md` "Shipped" tables,
-  the `TASKS.md` changelog, and git history.
+- **Why something is the way it is** → the ADRs in `.development/decisions/`, the issue / PR numbers cited
+  above, `CHANGELOG.md`, and git history.
 - **How development works** → `.pi/skills/worktree/SKILL.md`; contributors start at `CONTRIBUTING.md`.

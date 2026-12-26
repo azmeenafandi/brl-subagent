@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # lib/version-skew.sh — shared SDK version-skew check (issue #100, reviewer M1).
 # Sourced by check-repo.sh (§1b) and worktree-cleanup.sh (§3b) — one function,
-# two call sites (WORKTREE_FRAMEWORK.md decision #3's "same function, two call
-# sites" intent). The #69/#95 lesson: presence is not enough, VERSIONS must
-# match the lockfile — a stale main install silently tests the wrong SDK.
+# two call sites (see .pi/skills/worktree/SKILL.md). The #69/#95 lesson: presence is
+# not enough, VERSIONS must match the lockfile — a stale main install silently
+# tests the wrong SDK.
 #
 # Usage: check_sdk_version_skew <repo-root>
 # Prints "✓/✗" verdict lines; returns 0 if all SDK versions match the

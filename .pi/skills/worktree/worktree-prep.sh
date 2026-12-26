@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # worktree-prep.sh — provision a freshly-created worktree for delegation work.
-# Part of the worktree framework (see .development/WORKTREE_FRAMEWORK.md).
+# Part of the worktree framework (see .pi/skills/worktree/SKILL.md).
 #
 # Usage: worktree-prep.sh <worktree-path> [--repo-root <path>] [--include-dev-docs] [--force-isolated]
 #
