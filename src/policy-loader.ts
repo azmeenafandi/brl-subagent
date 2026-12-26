@@ -4,6 +4,7 @@ import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, re
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { getRepoRoot } from "./git";
+import { resolveIsolatedHostPolicyPath, resolveIsolatedRepoRoot } from "./policy-isolation";
 import { mergePolicies } from "./policy-merge";
 import { validatePolicyDocument, type EffectivePolicy, type PolicyDocument, type PolicyTier } from "./policy-schema";
 import { isPathInsideOrEqual } from "./sandbox-policy";
@@ -42,7 +43,7 @@ export function resolveAgentDir(input: { agentDir?: string; homeDir?: string } =
 }
 
 export function resolveHostPolicyPath(input: { agentDir?: string; homeDir?: string } = {}): string {
-	return join(resolveAgentDir(input), "brl-subagent", "policy.json");
+	return resolveIsolatedHostPolicyPath(join(resolveAgentDir(input), "brl-subagent", "policy.json"));
 }
 
 export function resolveRepoPolicyPath(
@@ -50,7 +51,7 @@ export function resolveRepoPolicyPath(
 	getRoot: (cwd: string) => string | undefined = getRepoRoot,
 ): { repoRoot: string; path: string } {
 	const target = resolve(cwd);
-	const root = getRoot(target) ?? target;
+	const root = resolveIsolatedRepoRoot(getRoot(target) ?? target);
 	return { repoRoot: root, path: join(root, ".pi", "brl-subagent", "policy.json") };
 }
 

@@ -532,6 +532,8 @@ describe("batch guard ordering (issue #361 review)", () => {
 			// root when the chain step creates its run directory.
 			const { redirectScratchRoot } = await import("./fixtures/scratch-root-isolation");
 			redirectScratchRoot();
+			const { redirectPolicyIsolation } = await import("./fixtures/policy-isolation");
+			redirectPolicyIsolation();
 			const { default: initFresh } = await import("../index");
 			const registered = new Map<string, ToolEntry>();
 			initFresh({
@@ -569,6 +571,8 @@ describe("batch guard ordering (issue #361 review)", () => {
 			// what THIS one owes it (a fresh `scratch-spawn` has no redirect set).
 			const { redirectScratchRoot } = await import("./fixtures/scratch-root-isolation");
 			redirectScratchRoot();
+			const { redirectPolicyIsolation } = await import("./fixtures/policy-isolation");
+			redirectPolicyIsolation();
 		}
 	});
 });

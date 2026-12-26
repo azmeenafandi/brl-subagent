@@ -147,7 +147,7 @@ export function createSubprocessHarness(prefix: string): SubprocessHarness {
 		return tmpScriptDir;
 	};
 
-	const readStubLog = async (cwd: string = requireTmpDir()): Promise<StubRecord[]> => {
+	const readStubLog = async (cwd: string = env.testCwd): Promise<StubRecord[]> => {
 		const logPath = join(cwd, "stub-pi-invocations.jsonl");
 		let raw: string;
 		try {
@@ -170,6 +170,10 @@ export function createSubprocessHarness(prefix: string): SubprocessHarness {
 		extraEnv: Record<string, string> = {},
 	): Promise<DelegateTaskResult> => {
 		const tmpDir = requireTmpDir();
+		// The child's effective cwd is the per-test temp dir from createTempEnv,
+		// NOT the script dir under the repo's `.tmp/` chain: a cwd under the repo
+		// makes repo-policy discovery read the developer's live checkout policy.
+		const workCwd = env.testCwd;
 		// Create a temporary node script that loads and executes the extension
 		const scriptContent = `
 // Route extension log lines to stderr so stdout stays pure JSON
@@ -257,7 +261,7 @@ const sessionHandlers = eventHandlers.get("session_start") || [];
 for (const handler of sessionHandlers) {
   try {
     await handler({}, {
-      cwd: ${JSON.stringify(tmpDir)},
+      cwd: ${JSON.stringify(workCwd)},
       model: { provider: "test", id: "test-model" },
       getSystemPrompt: () => "You are a helpful assistant.",
       ui: {
@@ -295,7 +299,7 @@ try {
 
 // Mock context
 const mockCtx = {
-  cwd: ${JSON.stringify(tmpDir)},
+  cwd: ${JSON.stringify(workCwd)},
   model: { provider: "test", id: "test-model" },
   getSystemPrompt: () => "You are a helpful assistant.",
   ui: {
@@ -356,7 +360,7 @@ try {
 
 		// Reset the stub invocation log so assertions are per-test.
 		try {
-			await rm(join(tmpDir, "stub-pi-invocations.jsonl"), { force: true });
+			await rm(join(workCwd, "stub-pi-invocations.jsonl"), { force: true });
 		} catch {}
 
 		// Write the script to a temp file

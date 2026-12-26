@@ -50,10 +50,11 @@ const SRC = join(ROOT, "src");
  * `policy-eval.ts` + `policy-snapshot.ts` (+5 modules), 81 after
  * `output-contract.ts` + `output-contract-extension.ts` (issue #705 Milestone 1),
  * 84 after `workflow-store.ts` + `workflow-interpolate.ts` + `workflow-runner.ts`
- * (issue #705 Milestone 2).
+ * (issue #705 Milestone 2), 85 after `policy-isolation.ts` (test-only policy
+ * checkout isolation).
  * Re-point it with the commit that adds or removes a module — never to match a
  * scan that silently stopped matching. */
-const SRC_FILE_COUNT = 84;
+const SRC_FILE_COUNT = 85;
 
 const scratch = mkdtempSync(join(tmpdir(), "brl-476-imports-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
