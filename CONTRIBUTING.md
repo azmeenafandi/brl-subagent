@@ -72,9 +72,18 @@ generated module map — a change that breaks either fails CI with the rule name
 
 ## Documentation
 
-Design docs, investigations, and the roadmap live in [`.development/`](.development/) — start with
-`ARCHITECTURE.md`, `ROADMAP.md`, and `TASKS.md`. The dev workflow's own record (friction log, metrics,
-handoff) is there too. `ARCHITECTURE.md`'s module map is generated from each `src/*.ts` purpose header: give
+One owner per fact:
+
+- **Product** — [`README.md`](README.md) for usage and [`AGENT.md`](AGENT.md) for the conductor capability contract.
+- **Contributing** — this file for setup, the branch model, tests, and the PR workflow.
+- **Design record** — [`.development/ARCHITECTURE.md`](.development/ARCHITECTURE.md) for current structure and
+  `.development/decisions/` for accepted ADRs.
+- **Live state** — [`.development/HANDOFF.md`](.development/HANDOFF.md) and `.development/handoff/` for current
+  state and invariants.
+- **Process** — `.pi/skills/**` for the development playbooks.
+- **History** — [`CHANGELOG.md`](CHANGELOG.md) and `.development/archive/` for shipped history and retired docs.
+
+`ARCHITECTURE.md`'s module map is generated from each `src/*.ts` purpose header: give
 new modules a `// Purpose:` first line and run `npm run docs:arch` (CI fails otherwise). Load-bearing decisions
 are recorded as ADRs in `.development/decisions/` (index generated, CI-guarded); read them before proposing a
 structural change — supersede, never edit an accepted record. Regenerate with `npm run docs:decisions`.

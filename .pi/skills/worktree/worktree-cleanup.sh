@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # worktree-cleanup.sh — tear down a worktree after its PR is merged (or closed).
-# Part of the worktree framework (see .development/WORKTREE_FRAMEWORK.md).
+# Part of the worktree framework (see .pi/skills/worktree/SKILL.md).
 #
 # Usage: worktree-cleanup.sh <worktree-path> [--branch <name>] [--repo-root <path>] [--skip-extension-sync]
 #

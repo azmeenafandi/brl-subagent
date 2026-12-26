@@ -13,8 +13,7 @@ description: >
 
 The conductor (not the subagent) owns the worktree lifecycle. This skill is the
 playbook; the scripts in this directory are the enforcement. Run the scripts —
-never re-type their logic by hand. Full design:
-`.development/WORKTREE_FRAMEWORK.md`; process rules 9-21 are in this skill.
+never re-type their logic by hand. Process rules 9-21 are in this skill.
 
 ## References
 
