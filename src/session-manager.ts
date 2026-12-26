@@ -3294,6 +3294,7 @@ export async function spawnBackgroundSession(
         usage: agent.result?.usage ?? EMPTY_USAGE,
         stopReason: 'aborted',
         gitBranch: gitInfo.gitBranch,
+        ...(gitInfo.commitSha ? { commitSha: gitInfo.commitSha } : {}),
         gitDiff: gitInfo.gitDiff,
         ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
         ...worktreeDryRunMeta(gitInfo),
@@ -3750,6 +3751,7 @@ export async function spawnBackgroundSession(
           ...(gitInfo.gitBranch
             ? {
                 gitBranch: gitInfo.gitBranch,
+                ...(gitInfo.commitSha ? { commitSha: gitInfo.commitSha } : {}),
                 gitDiff: gitInfo.gitDiff,
                 ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
               }
@@ -3792,6 +3794,7 @@ export async function spawnBackgroundSession(
           usage: agent.result?.usage ?? EMPTY_USAGE,
           stopReason: terminalStopReason ?? 'stop',
           gitBranch: gitInfo.gitBranch,
+          ...(gitInfo.commitSha ? { commitSha: gitInfo.commitSha } : {}),
           gitDiff: gitInfo.gitDiff,
           ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
           ...worktreeDryRunMeta(gitInfo),
@@ -3891,6 +3894,7 @@ export async function spawnBackgroundSession(
         ...(gitInfo.gitBranch
           ? {
               gitBranch: gitInfo.gitBranch,
+              ...(gitInfo.commitSha ? { commitSha: gitInfo.commitSha } : {}),
               gitDiff: gitInfo.gitDiff,
               ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
             }

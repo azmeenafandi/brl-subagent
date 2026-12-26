@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,9 +8,25 @@ import * as eventBus from "../event-bus";
 import type { BatchGuardContext } from "../mode-runners";
 import { createRuntime } from "../runtime";
 import { __setScratchRoot } from "../scratch-spawn";
+import { spawnBackgroundSession } from "../session-manager";
 import { readWorkflowRecord, writeWorkflowRecord } from "../workflow-store";
 import { createWorkflowRunner, formatWorkflowResult } from "../workflow-runner";
 import type { BackgroundAgent, BackgroundAgentSpawnResult, SubagentEvent } from "../types";
+import { createTempGitRepo, gitRun } from "./fixtures/temp-git-repo";
+import { createTempEnv } from "./fixtures/temp-lifecycle";
+
+const sdkMocks = vi.hoisted(() => ({ createAgentSession: vi.fn() }));
+vi.mock("@earendil-works/pi-coding-agent", () => ({
+	getAgentDir: () => "/tmp/brl-test-agentdir",
+	createAgentSession: sdkMocks.createAgentSession,
+	SessionManager: { create: () => ({ getSessionFile: () => undefined }) },
+	SettingsManager: { create: () => ({}) },
+	DefaultResourceLoader: class {
+		reload = vi.fn().mockResolvedValue(undefined);
+		getExtensions = () => ({ extensions: [], errors: [] });
+		constructor(_options: Record<string, unknown>) {}
+	},
+}));
 
 function fakePi() {
 	return {
@@ -854,5 +870,83 @@ describe("workflow-runner (#705 M2 D1/D2/D5-D8)", () => {
 		expect(stopped.isError).toBeUndefined();
 		expect(stopWorkflow).toHaveBeenCalledWith("wf-agentidalias1");
 		expect((stopped.content[0] as { text: string }).text).toContain("stopped wf-agentidalias1");
+	});
+
+	it("propagates background worktree commitSha into downstream graph baseRef and parent refs (#714)", async () => {
+		const env = createTempEnv("brl-wf-714", { withCwd: false });
+		env.setUp();
+		const repo = await createTempGitRepo("brl-wf-714-repo-");
+		try {
+			const pi = fakePi();
+			const ctx = fakeCtx(repo);
+			const seen: { a: string | null; b: string | null } = { a: null, b: null };
+			sdkMocks.createAgentSession.mockImplementation(async (options: { cwd: string }) => ({
+				session: {
+					sessionId: "s",
+					setSessionName: vi.fn(),
+					prompt: vi.fn(async (text: string) => {
+						if (text.includes("NODE_A")) writeFileSync(join(options.cwd, "a.txt"), "alpha\n");
+						else if (text.includes("NODE_B")) writeFileSync(join(options.cwd, "b.txt"), "beta\n");
+						else {
+							seen.a = existsSync(join(options.cwd, "a.txt")) ? readFileSync(join(options.cwd, "a.txt"), "utf8") : null;
+							seen.b = existsSync(join(options.cwd, "b.txt")) ? readFileSync(join(options.cwd, "b.txt"), "utf8") : null;
+							writeFileSync(join(options.cwd, "join.txt"), `${seen.a ?? ""}${seen.b ?? ""}`);
+						}
+					}),
+					abort: vi.fn(async () => {}),
+					messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] }],
+				},
+			}));
+			const rt = createRuntime(pi as never);
+			rt.state.config.defaultModel = "openai/gpt-4o";
+			rt.state.config.maxParallel = 4;
+			const spawns: Array<{ description?: string; worktreeBaseRef?: string; worktreeAdditionalParents?: { id: string; ref: string }[] }> = [];
+			const runner = createWorkflowRunner(rt, {
+				loadSessionManager: () => import("../session-manager"),
+				startBackgroundAgent: async (_pi, _ctx, spawn) => {
+					spawns.push(spawn);
+					const agent = await spawnBackgroundSession(pi as never, ctx as never, { ...spawn });
+					return {
+						agent,
+						identity: { id: agent.id, label: spawn.description, description: agent.description, task: agent.task, status: agent.status, model: agent.model },
+						tailFailures: [],
+					} as BackgroundAgentSpawnResult;
+				},
+				resolveStepModel: (_ctx, _step, global) => global,
+				applyUnitShapeGuard: () => {},
+				getSession: () => ctx as never,
+			});
+			try {
+				const res = await runner.startBackgroundWorkflow(pi as never, ctx as never, {
+					background: true, cwd: repo, gitMode: "worktree", worktreePolicy: "keep-branch",
+					graph: [
+						{ id: "a", task: "NODE_A write alpha" },
+						{ id: "b", task: "NODE_B write beta" },
+						{ id: "join", task: "NODE_JOIN read both", dependsOn: ["a", "b"] },
+					],
+				}, defaultGuard);
+				expect(res.isError).toBeUndefined();
+				const wfId = (res.content[0] as { text: string }).text.match(/wf-[a-f0-9]+/)![0];
+				const rec = await waitFor(() => {
+					const r = readWorkflowRecord(wfId);
+					return r?.status === "completed" ? r : undefined;
+				});
+				const nodeA = rec.nodes.find((n) => n.id === "a")!;
+				const nodeB = rec.nodes.find((n) => n.id === "b")!;
+				const nodeJoin = rec.nodes.find((n) => n.id === "join")!;
+				expect(nodeA.commitSha).toBeTruthy();
+				expect(nodeB.commitSha).toBeTruthy();
+				const joinSpawn = spawns.find((s) => s.description === "graph:join")!;
+				expect(joinSpawn.worktreeBaseRef).toBe(nodeA.commitSha);
+				expect(joinSpawn.worktreeAdditionalParents).toEqual([{ id: "b", ref: nodeB.commitSha }]);
+				expect(seen).toEqual({ a: "alpha\n", b: "beta\n" });
+				expect(gitRun(repo, ["show", `${nodeJoin.workBranch}:join.txt`])).toBe("alpha\nbeta");
+			} finally {
+				runner.release();
+			}
+		} finally {
+			rmSync(repo, { recursive: true, force: true });
+			await env.tearDown();
+		}
 	});
 });
