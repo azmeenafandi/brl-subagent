@@ -51,6 +51,11 @@ jobs:
       # npm would stage. Model-free; no provider or registry needed at release.
       - run: node .github/scripts/smoke-artifact.mjs
 
+      # Issue #726: verify the packed tarball also loads and runs through the
+      # real Pi host from an isolated /tmp managed install (--omit=peer, no
+      # checkout node_modules, offline loopback mock provider).
+      - run: node scripts/smoke-managed-install.mjs
+
       # Stage only — never a direct publish. Provenance is generated from the
       # OIDC identity (id-token: write above) and attested to this workflow run.
       - run: npm stage publish --provenance
