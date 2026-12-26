@@ -17,7 +17,7 @@
  *
  * Side channel: append start/end invocation records to
  * `<cwd>/stub-pi-invocations.jsonl`. The runner spawns subagents with `cwd` =
- * the harness's per-file temp script dir, so the harness reads the same path. The log
+ * the harness's per-file temp working dir, so the harness reads the same path. The log
  * path is deliberately NOT passed via env: `getSafeEnv` (F2) is an allowlist,
  * so BRL_* vars set by the harness never reach the child — the same isolation
  * that stops BRL_PI_BIN from leaking (issue #271).

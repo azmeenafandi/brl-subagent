@@ -35,6 +35,8 @@ import {
 	tightestConcurrencyPolicy,
 	validatePolicyDocument,
 } from "../policy";
+import { __setHostPolicyIsolation, __setRepoPolicyIsolation } from "../policy-isolation";
+import { redirectPolicyIsolation } from "./fixtures/policy-isolation";
 
 const tempDirs: string[] = [];
 
@@ -438,6 +440,51 @@ describe("policy path discovery (D1)", () => {
 			repoRoot: "/not-a-repo/dir",
 			path: "/not-a-repo/dir/.pi/brl-subagent/policy.json",
 		});
+	});
+
+	it("isolates a guarded live checkout root from its policy while leaving ordinary roots untouched", () => {
+		const guarded = makeTempDir("brl-policy-guard-live-");
+		const fallback = makeTempDir("brl-policy-guard-fallback-");
+		const ordinary = makeTempDir("brl-policy-guard-ordinary-");
+		const agentDir = makeTempDir("brl-policy-guard-agent-");
+		writeJson(repoPolicyPath(guarded), { version: 1, maxTimeoutMs: 111 });
+		writeJson(repoPolicyPath(fallback), { version: 1, maxTimeoutMs: 999 });
+		writeJson(repoPolicyPath(ordinary), { version: 1, maxTimeoutMs: 222 });
+		try {
+			__setRepoPolicyIsolation({ roots: [guarded], fallbackRoot: fallback });
+			const isolated = loadEffectivePolicy({
+				cwd: join(guarded, "packages", "app"),
+				agentDir,
+				getRepoRoot: () => guarded,
+			});
+			expect(isolated.ok).toBe(true);
+			if (!isolated.ok) return;
+			expect(isolated.policy.repoRoot).toBe(fallback);
+			expect(isolated.policy.maxTimeoutMs).toEqual({ value: 999, tier: "repo" });
+
+			const normal = loadEffectivePolicy({ cwd: ordinary, agentDir, getRepoRoot: () => ordinary });
+			expect(normal.ok).toBe(true);
+			if (!normal.ok) return;
+			expect(normal.policy.repoRoot).toBe(ordinary);
+			expect(normal.policy.maxTimeoutMs).toEqual({ value: 222, tier: "repo" });
+
+			const liveHostPath = join(agentDir, "brl-subagent", "policy.json");
+			const fallbackHostPath = join(agentDir, "guarded", "brl-subagent", "policy.json");
+			writeJson(liveHostPath, { version: 1, maxTimeoutMs: 111 });
+			try {
+				__setHostPolicyIsolation({ paths: [liveHostPath], fallbackPath: fallbackHostPath });
+				expect(resolveHostPolicyPath({ agentDir })).toBe(fallbackHostPath);
+				const hostGuarded = loadEffectivePolicy({ cwd: ordinary, agentDir, repoRoot: ordinary });
+				expect(hostGuarded.ok).toBe(true);
+				if (!hostGuarded.ok) return;
+				expect(hostGuarded.policy.present.host).toBe(false);
+				expect(hostGuarded.policy.maxTimeoutMs).toEqual({ value: 222, tier: "repo" });
+			} finally {
+				__setHostPolicyIsolation(undefined);
+			}
+		} finally {
+			redirectPolicyIsolation();
+		}
 	});
 });
 

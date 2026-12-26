@@ -103,6 +103,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `params.ts` | Param resolution: per-call + preset merge, thinking caps, timeout normalization, tool and git/approval resolution, auto-routing. |
 | `paths.ts` | Package-root path resolution (`pkgPath()`) so shipped assets resolve from the extension directory. |
 | `policy-eval.ts` | Pure pre-spawn policy evaluator: toolset semantics, model checks, floors/ceilings, and resource caps. |
+| `policy-isolation.ts` | Test-only redirect state for live host and repository policy discovery. |
 | `policy-loader.ts` | Two-tier filesystem policy loader with trust checks and fail-closed path resolution. |
 | `policy-merge.ts` | Monotonic two-tier policy merge (host ceilings; repo may only tighten) with provenance. |
 | `policy-schema.ts` | Policy schema types, constants, and strict v1 document validation. |
@@ -157,7 +158,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `worktree-report.ts` | Formats the read-only worktree state a failed or stopped run may have left behind (issue #474). |
 | `worktree-state.ts` | Durable per-run worktree state store (ADR 0026 pattern): write-ahead WorktreeRecord persistence, guarded boot reconciliation, shared terminal/abandon cleanup, and 30-day age sweep. |
 
-**84 modules** — every one is listed because a new module without a purpose fails CI.
+**85 modules** — every one is listed because a new module without a purpose fails CI.
 
 <!-- END GENERATED: module-map -->
 
