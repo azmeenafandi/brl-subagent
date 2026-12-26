@@ -161,6 +161,8 @@ function makeCtx() {
 beforeEach(() => {
 	env.setUp();
 	runnerMocks.runSubagent.mockReset();
+	runnerMocks.getPiInvocation.mockReset();
+	runnerMocks.getPiInvocation.mockReturnValue({ command: process.execPath, args: [] });
 	tool = setupExtension();
 });
 
@@ -189,30 +191,25 @@ describe("background: true is rejected with the non-fannable batch modes", () =>
 		expect(runnerMocks.runSubagent).not.toHaveBeenCalled();
 	});
 
-	it("rejects chain (sequential) + background, naming \"chain\"", async () => {
+	it("does not produce the batch rejection message for chain + background (M2)", async () => {
 		const result = await tool.execute("call-bg-chain", {
 			chain: [{ task: "step one" }],
 			background: true,
+			approvalMode: "always",
 		}, undefined, undefined, makeCtx());
 
-		expect(result.isError).toBe(true);
-		expect(result.details).toBeUndefined();
-		expect(result.content[0].text).toContain("chain");
+		expect(result.content[0].text).not.toContain("background: true is not supported with chain");
 		expect(runnerMocks.runSubagent).not.toHaveBeenCalled();
 	});
 
-	it("rejects graph (dependency graph) + background, naming \"graph\"", async () => {
-		// Graph node built per the real schema in src/index.ts: required id +
-		// task, dependsOn optional — mirrors per-step-model.test.ts's graph shape
-		// so the call reaches mode dispatch instead of failing schema validation.
+	it("does not produce the batch rejection message for graph + background (M2)", async () => {
 		const result = await tool.execute("call-bg-graph", {
 			graph: [{ id: "a", task: "task a", dependsOn: [] }],
 			background: true,
+			approvalMode: "always",
 		}, undefined, undefined, makeCtx());
 
-		expect(result.isError).toBe(true);
-		expect(result.details).toBeUndefined();
-		expect(result.content[0].text).toContain("graph");
+		expect(result.content[0].text).not.toContain("background: true is not supported with graph");
 		expect(runnerMocks.runSubagent).not.toHaveBeenCalled();
 	});
 });

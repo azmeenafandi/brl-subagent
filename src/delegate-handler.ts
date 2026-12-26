@@ -42,6 +42,7 @@ import type { createBootRecovery } from "./boot-recovery";
 import type { Logger } from "./logging";
 import type { BatchGuardContext, createModeRunners } from "./mode-runners";
 import type { RuntimeContext } from "./runtime";
+import type { createWorkflowRunner } from "./workflow-runner";
 import type { AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, Theme, ToolDefinition, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
 import * as path from "node:path";
@@ -208,6 +209,10 @@ export interface DelegateHandlerDeps {
 	spawnBackgroundRun: ReturnType<typeof createBackgroundPipeline>["spawnBackgroundRun"];
 	/** S4: the run-visibility bridge the retry restore resolves through. */
 	visibleRunsFor: ReturnType<typeof createBootRecovery>["visibleRunsFor"];
+	/** #705 M2: durable background chain/graph workflow launcher. */
+	startBackgroundWorkflow?: ReturnType<typeof createWorkflowRunner>["startBackgroundWorkflow"];
+	/** #705 M2: resume an interrupted or failed durable background workflow. */
+	resumeWorkflow?: ReturnType<typeof createWorkflowRunner>["resumeWorkflow"];
 }
 
 /**
@@ -821,7 +826,7 @@ function prepareShape(
 		// the legitimate budget); every other batch handler runs its units
 		// foreground. Chain/graph can never be background: an explicit
 		// `background: true` batch was rejected above.
-		unitShape: isParallel && useBackground ? "background" : "foreground",
+		unitShape: (isParallel || dispatchShape === "chain" || dispatchShape === "graph") && useBackground ? "background" : "foreground",
 		noticeEmitted: thinkingSwitch === "switch" || thinkingSwitch === "drop-timeout",
 	};
 
@@ -831,7 +836,12 @@ function prepareShape(
 /** The injected entry points seam D routes to (the composition root's instances). */
 type RouteRunners = Pick<
 	DelegateHandlerDeps,
-	"runChainMode" | "runParallelMode" | "runGraphMode" | "runBackgroundFanOut" | "spawnBackgroundRun"
+	| "runChainMode"
+	| "runParallelMode"
+	| "runGraphMode"
+	| "runBackgroundFanOut"
+	| "spawnBackgroundRun"
+	| "startBackgroundWorkflow"
 >;
 
 /** What seam D reads: the tool call's live arguments and the injected runners. */
@@ -895,6 +905,9 @@ function routeDispatch(
 				},
 			};
 		}
+		if (useBackground && runners.startBackgroundWorkflow) {
+			return { kind: "returned", result: runners.startBackgroundWorkflow(pi, ctx, params, batchGuard) };
+		}
 		return { kind: "returned", result: runners.runChainMode(params, signal, onUpdate, ctx, batchGuard) };
 	}
 
@@ -921,6 +934,9 @@ function routeDispatch(
 	}
 
 	if (isGraph) {
+		if (useBackground && runners.startBackgroundWorkflow) {
+			return { kind: "returned", result: runners.startBackgroundWorkflow(pi, ctx, params, batchGuard) };
+		}
 		return { kind: "returned", result: runners.runGraphMode(params, signal, onUpdate, ctx, batchGuard) };
 	}
 
@@ -2475,6 +2491,8 @@ export function createDelegateHandler(
 		runBackgroundFanOut,
 		spawnBackgroundRun,
 		visibleRunsFor,
+		startBackgroundWorkflow,
+		resumeWorkflow,
 	} = deps;
 
 	// B1: Load built-in presets once at registration to expose their tool
@@ -2526,7 +2544,7 @@ export function createDelegateHandler(
 			buildTemplateGuideline(templateSummary),
 			"To retry a failed subagent, pass its run ID as retryRunId. The retry restores the recorded params - including background, gitMode, approvalMode, force - with explicit values on this call winning. Multi-step runs degrade to a single task. See the retryRunId description for the full field list.",
 			"Set retryOnTimeout: true to automatically retry a FOREGROUND subagent that times out. Only retries once — the second timeout is treated as a final failure. A background run is not retried on its deadline, but it IS retried once automatically when it dies on a transport-class error (a transport death at any point before the run settles, not only before it starts work), recorded as attempt 2 and announced with a warning toast — do not re-dispatch it yourself. A second transport death is NOT retried again: that settle is an ordinary failure, and its completion notice says to change the shape (run it in the conductor, override the model, or split the brief). Any other background failure needs an explicit retryRunId.",
-			"Background is the CONDITIONAL default for delegate_task. With background omitted, a single task or a tasks fan-out runs in the BACKGROUND when the effective approvalMode is 'auto' (call param, else config): the tool returns an agent ID immediately, and with tasks it fans out — every task starts as its own background agent, one ID per task in task order, and the conductor is woken once per agent as each finishes. It stays FOREGROUND when the effective approvalMode is 'writes' or 'always' (a background run has no approval dialog, so a gate that needs the user must keep blocking), and for chain and graph (they block by definition; an explicit background: true with chain/graph is rejected). Pass background: false for a quick probe whose answer the next step needs inline; pass background: true to force a background run where the default would block. Background runs wake the conductor with a structured completion message when they finish — do not poll: polling is only correct when completion notifications are disabled (completionNotify \"off\"); one status check as a stall check is legitimate. A background run defaults to a 30-minute deadline when no timeout is given.",
+			"Background is the CONDITIONAL default for delegate_task. With background omitted, a single task or a tasks fan-out runs in the BACKGROUND when the effective approvalMode is 'auto' (call param, else config): the tool returns an agent ID immediately, and with tasks it fans out — every task starts as its own background agent, one ID per task in task order, and the conductor is woken once per agent as each finishes. It stays FOREGROUND when the effective approvalMode is 'writes' or 'always' (a background run has no approval dialog, so a gate that needs the user must keep blocking), and for chain and graph when background is omitted. Pass explicit background: true with chain or graph to launch a durable background workflow (returns a workflowId; single terminal wake when done; resume interrupted or failed workflows via resumeWorkflowId). Pass background: false for a quick probe whose answer the next step needs inline; pass background: true to force a background run where the default would block. Background runs wake the conductor with a structured completion message when they finish — do not poll: polling is only correct when completion notifications are disabled (completionNotify \"off\"); one status check as a stall check is legitimate. A background run defaults to a 30-minute deadline when no timeout is given.",
 			"",
 			"## Conductor Guardrails",
 			"",
@@ -2552,6 +2570,28 @@ export function createDelegateHandler(
 			onUpdate: AgentToolUpdateCallback<DelegateTaskDetails> | undefined,
 			ctx: ExtensionContext,
 		) {
+			// #705 M2 (D2/D7/D8): resumeWorkflowId routes directly to the durable workflow runner.
+			if (params.resumeWorkflowId) {
+				if (!resumeWorkflow) {
+					return {
+						content: [{ type: "text" as const, text: "Workflow resume is not available in this context." }],
+						details: undefined,
+						isError: true,
+					};
+				}
+				const resumeGuard: BatchGuardContext = {
+					processChecks: readProcessChecks(params.cwd ? path.resolve(ctx.cwd, params.cwd) : ctx.cwd),
+					dispatchDeclaredLevel: declaredThinkingLevel(
+						params.thinkingLevel,
+						resolveDispatchPreset(params, state).preset?.thinkingLevel,
+					) as ThinkingLevel | undefined,
+					force: params.force as boolean | undefined,
+					unitShape: "background",
+					noticeEmitted: false,
+				};
+				return resumeWorkflow(pi, ctx, params.resumeWorkflowId, params, resumeGuard);
+			}
+
 			// Seam A: unknown-param warning, template resolution, retry restore.
 			// Synchronous unless the retry falls back through the visibility bridge.
 			const normalized = normalizeInput(params, { state, ctx, pi, log, visibleRunsFor });
@@ -2588,6 +2628,7 @@ export function createDelegateHandler(
 					runGraphMode,
 					runBackgroundFanOut,
 					spawnBackgroundRun,
+					startBackgroundWorkflow,
 				},
 			});
 			if (route.kind === "returned") return route.result;

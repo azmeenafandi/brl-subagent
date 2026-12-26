@@ -61,6 +61,19 @@ export interface CompletionMessageDetails {
 	policyApplied?: PolicyApplication[];
 	/** Issue #705 M1: full validated structured output (text rendering is capped at 8 KB). */
 	structuredOutput?: Record<string, unknown>;
+	/** Issue #705 M2: set on the single terminal wake for a durable background workflow. */
+	workflowId?: string;
+	workflowKind?: "chain" | "graph";
+	workflowNodes?: Array<{
+		id: string;
+		label?: string;
+		status: string;
+		gitBranch?: string;
+		worktreeOutcome?: string;
+		errorMessage?: string;
+		diffFiles?: FileDiff[];
+		structuredOutput?: Record<string, unknown>;
+	}>;
 }
 
 export interface CompletionMessagePayload {

@@ -25,7 +25,7 @@
 				"Templates are file-backed task starters with ${param} slots. Built-in templates: analyze-data (data analysis with patterns and recommendations; slots ${dataset}), code-review (review code for correctness, security, and style; slots ${target}), debug-issue (reproduce, isolate, and fix a bug; slots ${symptom}), implement-feature (feature implementation following project conventions; slots ${feature}), prototype (fast throwaway prototype; slots ${idea}), refactor (behavior-preserving structural refactor; slots ${target}), security-audit (security audit with severity-ranked findings; slots ${target}), write-docs (developer documentation with examples; slots ${topic}), write-tests (test generation with edge-case coverage; slots ${file}). Custom templates are NOT listed here — inspect them via /brl-subagent templates before choosing one.",
 				"To retry a failed subagent, pass its run ID as retryRunId. The retry restores the recorded params - including background, gitMode, approvalMode, force - with explicit values on this call winning. Multi-step runs degrade to a single task. See the retryRunId description for the full field list.",
 				"Set retryOnTimeout: true to automatically retry a FOREGROUND subagent that times out. Only retries once — the second timeout is treated as a final failure. A background run is not retried on its deadline, but it IS retried once automatically when it dies on a transport-class error (a transport death at any point before the run settles, not only before it starts work), recorded as attempt 2 and announced with a warning toast — do not re-dispatch it yourself. A second transport death is NOT retried again: that settle is an ordinary failure, and its completion notice says to change the shape (run it in the conductor, override the model, or split the brief). Any other background failure needs an explicit retryRunId.",
-				"Background is the CONDITIONAL default for delegate_task. With background omitted, a single task or a tasks fan-out runs in the BACKGROUND when the effective approvalMode is 'auto' (call param, else config): the tool returns an agent ID immediately, and with tasks it fans out — every task starts as its own background agent, one ID per task in task order, and the conductor is woken once per agent as each finishes. It stays FOREGROUND when the effective approvalMode is 'writes' or 'always' (a background run has no approval dialog, so a gate that needs the user must keep blocking), and for chain and graph (they block by definition; an explicit background: true with chain/graph is rejected). Pass background: false for a quick probe whose answer the next step needs inline; pass background: true to force a background run where the default would block. Background runs wake the conductor with a structured completion message when they finish — do not poll: polling is only correct when completion notifications are disabled (completionNotify \"off\"); one status check as a stall check is legitimate. A background run defaults to a 30-minute deadline when no timeout is given.",
+				"Background is the CONDITIONAL default for delegate_task. With background omitted, a single task or a tasks fan-out runs in the BACKGROUND when the effective approvalMode is 'auto' (call param, else config): the tool returns an agent ID immediately, and with tasks it fans out — every task starts as its own background agent, one ID per task in task order, and the conductor is woken once per agent as each finishes. It stays FOREGROUND when the effective approvalMode is 'writes' or 'always' (a background run has no approval dialog, so a gate that needs the user must keep blocking), and for chain and graph when background is omitted. Pass explicit background: true with chain or graph to launch a durable background workflow (returns a workflowId; single terminal wake when done; resume interrupted or failed workflows via resumeWorkflowId). Pass background: false for a quick probe whose answer the next step needs inline; pass background: true to force a background run where the default would block. Background runs wake the conductor with a structured completion message when they finish — do not poll: polling is only correct when completion notifications are disabled (completionNotify \"off\"); one status check as a stall check is legitimate. A background run defaults to a 30-minute deadline when no timeout is given.",
 				"",
 				"## Conductor Guardrails",
 				"",
@@ -136,6 +136,10 @@
 						"type": "string",
 						"description": "ID of a previously failed subagent run to retry. The retry rebuilds the parameter object from a fixed field set, falling back to the original run's recorded values, with explicit values on this call winning: task, label, model, preset, systemPrompt, inheritSystemPrompt, thinkingLevel, priority, outputFile, timeout, cwd, tools, excludeTools, noBuiltinTools, background, gitMode, approvalMode, force. The execution-shape fields ARE restored: a retried background run stays background (with its completion wake), and a retried branch-mode run keeps its work branch, its approvalMode gating and its force override. Qualify that by the effective gitMode - when neither the record nor this call carries one, the configured default applies, which may still be 'branch'. Not restored: chain/tasks/graph and params, so a retried multi-step run silently degrades to a single task - re-issue it fresh. retryOnTimeout is explicit-only: never restored, honoured when passed. template is asymmetric: the original's template is NOT restored, but a template passed on the retry call DOES take effect (it is resolved before the retry merge). Fan-out units (parallel/chain/graph origin) record no background, so retrying one is a single foreground run - pass background: true for a background retry. Only works with runs that ended in failure (exitCode != 0, timeout, error, or abort)."
 					},
+					"resumeWorkflowId": {
+						"type": "string",
+						"description": "ID (or unique 8+ hex prefix) of an interrupted or failed durable background workflow (chain/graph) to resume. Skips already-completed node checkpoints (never re-runs them), re-evaluates live Policy-as-Code rules for remaining nodes, and re-runs failed/interrupted/skipped/pending nodes."
+					},
 					"gitMode": {
 						"type": "string",
 						"description": "Git integration mode for this subagent call. 'worktree' runs the subagent in an isolated linked git worktree on a new branch without touching the host checkout. 'branch' creates a work branch in-place, captures the diff, and switches back. 'none' (default) does nothing. Falls back to the configured default."
@@ -187,7 +191,7 @@
 					},
 					"dryRun": {
 						"type": "boolean",
-						"description": "Preview mode (default false): run in a disposable managed git worktree, capture the full structured diff, and unconditionally discard the worktree and branch (even on failure or abort) — the host repository and branches stay clean. Composes orthogonally with sandbox 'none' | 'os' | 'docker'. Explicit gitMode 'none'/'branch' and chain/graph modes are rejected pre-spawn; works with single and tasks shapes."
+						"description": "Preview mode (default false): run in a disposable managed git worktree, capture the full structured diff, and unconditionally discard the worktree and branch (even on failure or abort) — the host repository and branches stay clean. Composes orthogonally with sandbox 'none' | 'os' | 'docker' and works with single, tasks, chain, and graph shapes. Explicit gitMode 'none'/'branch' is rejected pre-spawn."
 					},
 					"retryOnTimeout": {
 						"type": "boolean",
@@ -203,7 +207,7 @@
 					},
 					"background": {
 						"type": "boolean",
-						"description": "Run the subagent in the background without blocking the conductor. When true, the tool returns immediately with an agent ID. The conductor is woken with a completion message; use get_subagent_result for post-wake retrieval and stall checks. Supports a single task or the tasks array (a fan-out that starts one background agent per task; with tasks the call returns one ID per task and the conductor is woken once per agent as each finishes); combining background with chain or graph is rejected. Default: conditional. Omitted, a single task or tasks fan-out runs in the BACKGROUND when the effective approvalMode is 'auto' (call param, else config); it stays foreground for 'writes'/'always' (a background run has no approval dialog, so the gate must stay in front of the user) and for chain/graph, which block by definition. Pass background: false for a quick probe whose answer the next step needs inline. Explicit true/false wins. ONE pre-flight exception exists, and only in a project that opted into its own process checks (package.json `brl-subagent.processChecks: true`; this repository): a high/xhigh-thinking dispatch that resolves FOREGROUND and carries an explicit timeout loses that timeout, because a foreground run persists nothing and a deadline there loses all its work. The shape it lands in depends on the effective approvalMode (call param, else config), in two outcomes: when a background run is possible (explicit background: false with 'auto'/'writes') the dispatch is switched to background, where the 30-minute default applies; when it is not (an effective 'always', which background cannot present a dialog for, or an omitted background whose approval mode keeps it foreground) the run STAYS FOREGROUND with NO deadline at all, so the call blocks until the child settles instead of being killed. Either outcome is announced to the conductor and the user; pass force: true to keep the explicit timeout. The same judgement is made PER BATCH UNIT: a tasks/chain/graph unit that declares its own high/xhigh thinking level with a positive timeout has that unit's timeout dropped before it runs, while a background fan-out unit keeps its own — there the deadline is the budget. Without that project opt-in the explicit shape and its timeout stand. A background run defaults to a 30-minute deadline when no timeout is given."
+						"description": "Run the subagent in the background without blocking the conductor. When true, the tool returns immediately with an agent ID (or workflow ID for chain/graph). The conductor is woken with a completion message; use get_subagent_result for post-wake retrieval and stall checks. Supports single, tasks fan-out (one background agent and wake per task), and durable background chain/graph workflows (requires explicit background: true; omitted background stays foreground for chain/graph). Default: conditional. Omitted, a single task or tasks fan-out runs in the BACKGROUND when the effective approvalMode is 'auto' (call param, else config); it stays foreground for 'writes'/'always' (a background run has no approval dialog, so the gate must stay in front of the user) and for chain/graph, which stay foreground unless background: true is passed explicitly. Pass background: false for a quick probe whose answer the next step needs inline. Explicit true/false wins. ONE pre-flight exception exists, and only in a project that opted into its own process checks (package.json `brl-subagent.processChecks: true`; this repository): a high/xhigh-thinking dispatch that resolves FOREGROUND and carries an explicit timeout loses that timeout, because a foreground run persists nothing and a deadline there loses all its work. The shape it lands in depends on the effective approvalMode (call param, else config), in two outcomes: when a background run is possible (explicit background: false with 'auto'/'writes') the dispatch is switched to background, where the 30-minute default applies; when it is not (an effective 'always', which background cannot present a dialog for, or an omitted background whose approval mode keeps it foreground) the run STAYS FOREGROUND with NO deadline at all, so the call blocks until the child settles instead of being killed. Either outcome is announced to the conductor and the user; pass force: true to keep the explicit timeout. The same judgement is made PER BATCH UNIT: a tasks/chain/graph unit that declares its own high/xhigh thinking level with a positive timeout has that unit's timeout dropped before it runs, while a background fan-out unit keeps its own — there the deadline is the budget. Without that project opt-in the explicit shape and its timeout stand. A background run defaults to a 30-minute deadline when no timeout is given."
 					},
 					"priority": {
 						"anyOf": [
@@ -236,7 +240,7 @@
 							"properties": {
 								"task": {
 									"type": "string",
-									"description": "Task description. Use {previous} to reference the previous step output."
+									"description": "Task description. Use {previous} or {previous.field.path} to reference the previous step output (structuredOutput JSON when present, else text)."
 								},
 								"label": {
 									"type": "string"
@@ -297,7 +301,7 @@
 								}
 							}
 						},
-						"description": "Sequential chain of tasks. Each step receives the previous step output via {previous} placeholder in the task string. Chain stops at the first failure. Max 10 steps."
+						"description": "Sequential chain of tasks. Each step receives the previous step output via {previous} or {previous.field.path} (dot-paths fail closed if missing). Chain stops at the first failure. Supports gitMode 'worktree', dryRun, and explicit background: true. Max 10 steps."
 					},
 					"tasks": {
 						"type": "array",
@@ -425,7 +429,7 @@
 								},
 								"task": {
 									"type": "string",
-									"description": "Task description. Use {<nodeId>} to reference output from another task (the referenced node's own id, which must be a word-character id - letters, digits, underscore; ids like 'step-1' or 'node.a' are not matched and the braces are left as literal text)."
+									"description": "Task description. Use {<nodeId>} or {<nodeId>.field.path} to reference output from another task (word-character id; dot-paths fail closed if missing)."
 								},
 								"label": {
 									"type": "string"
@@ -514,7 +518,7 @@
 								}
 							}
 						},
-						"description": "Declare tasks with dependencies. The scheduler parallelizes independent tasks and sequences dependent ones. Max 12 tasks."
+						"description": "Declare tasks with dependencies. The scheduler parallelizes independent tasks and sequences dependent ones. Supports gitMode 'worktree' (with deterministic multi-parent merges failing closed on conflict), dryRun, and explicit background: true. Max 12 tasks."
 					}
 				}
 			}
@@ -522,20 +526,21 @@
 		"get_subagent_result": {
 			"name": "get_subagent_result",
 			"label": "Get Subagent Result",
-			"description": "Check the status of a background agent and retrieve its result. The conductor is woken with a completion message when the agent finishes; use this for post-wake retrieval, stall checks, and detail access — not for polling. Accepts a full agent id or a unique 8-character id prefix. When the id belongs to a retried run, the answer names the latest attempt; a finished run that was superseded also reports its successor. Returns the agent's status, result (if completed), and transcript path.",
+			"description": "Check the status of a background agent or durable background workflow and retrieve its result. The conductor is woken with a completion message when the agent or workflow finishes; use this for post-wake retrieval, stall checks, and detail access — not for polling. Accepts a full agent id or workflowId (or a unique 8-character id prefix). When the id belongs to a retried run, the answer names the latest attempt; a finished run that was superseded also reports its successor. Returns the agent's status, result (if completed), and transcript path — or a workflow's node checkpoints and outputs.",
 			"parameters": {
 				"type": "object",
-				"required": [
-					"agent_id"
-				],
 				"properties": {
 					"agent_id": {
 						"type": "string",
 						"description": "The agent ID returned by delegate_task when background=true"
 					},
+					"workflowId": {
+						"type": "string",
+						"description": "The workflow ID (or unique 8+ hex prefix) returned when starting a background chain/graph workflow."
+					},
 					"verbose": {
 						"type": "boolean",
-						"description": "If true, include the full conversation log. Default: false."
+						"description": "If true, include the full conversation log or non-structured node outputs. Default: false."
 					}
 				}
 			}
@@ -565,16 +570,17 @@
 		"stop_subagent": {
 			"name": "stop_subagent",
 			"label": "Stop Subagent",
-			"description": "Stop a background agent by aborting its session. A stop is DISPATCH-scoped: it stops the agent you name AND every automatic transport retry of the same dispatch that is still running, because a retried run continues the same work under a different id. A manual retry (one you started yourself) is never stopped by a stop aimed at another attempt — pass its own id to stop it. Accepts a full agent id or a unique 8-character id prefix; an ambiguous prefix stops nothing. The report names every attempt it acted on (id, attempt, cause) and discloses anything left running, an armed retry, or a truncated lineage scan. An already-terminal dispatch is a no-op success.",
+			"description": "Stop a background agent or durable background workflow by aborting its session(s). A stop is DISPATCH-scoped: it stops the agent you name AND every automatic transport retry of the same dispatch that is still running, because a retried run continues the same work under a different id. A manual retry (one you started yourself) is never stopped by a stop aimed at another attempt — pass its own id to stop it. Pass workflowId (full id or unique 8+ hex prefix) to stop a running background chain/graph workflow. Accepts a full agent id or a unique 8-character id prefix; an ambiguous prefix stops nothing. The report names every attempt it acted on (id, attempt, cause) and discloses anything left running, an armed retry, or a truncated lineage scan. An already-terminal dispatch is a no-op success.",
 			"parameters": {
 				"type": "object",
-				"required": [
-					"agent_id"
-				],
 				"properties": {
 					"agent_id": {
 						"type": "string",
 						"description": "The agent ID to stop"
+					},
+					"workflowId": {
+						"type": "string",
+						"description": "The workflow ID (or unique 8+ hex prefix) to stop."
 					}
 				}
 			}

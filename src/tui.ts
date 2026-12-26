@@ -2417,28 +2417,73 @@ export async function showRetryMenu(
 	// U3 (D3): failed AND unresolved interrupted runs share this surface, one row
 	// per run, built on the same terminal-preferred collapse the history uses.
 	const candidates = retryableRuns(recoverableRunEntries(ctx, state));
+	const { listWorkflowRecords } = await import("./workflow-store");
+	const workflowCandidates = listWorkflowRecords().filter(
+		(wf) => wf.status === "interrupted" || wf.status === "failed",
+	);
 
-	if (candidates.length === 0) {
+	if (candidates.length === 0 && workflowCandidates.length === 0) {
 		ctx.ui.notify("No failed or interrupted subagent runs to retry.", "info");
 		return;
 	}
 
-	const items: SelectItem[] = candidates.map((r) => {
-		const interrupted = isInterruptedRun(r);
-		const name = runDisplayName(r);
-		const model = r.model.split("/").pop() || r.model;
-		const err = r.errorMessage ? r.errorMessage.slice(0, 40) : interrupted ? "interrupted" : "error";
-		return {
-			value: r.id,
-			// Uncoloured select-list label pairing ✗ with the interrupted ◌, so the
-			// verdict symbol here is not the themed one — kept as an exception.
-			label: `${interrupted ? "◌" : "✗"} ${name}`,
-			description: `${interrupted ? "interrupted · " : ""}${model} · ${err}`,
-		};
-	});
+	const items: SelectItem[] = [
+		...workflowCandidates.map((wf) => {
+			const interrupted = wf.status === "interrupted";
+			const done = wf.nodes.filter((n) => n.status === "completed").length;
+			const label = wf.label ? `${wf.kind}: ${wf.label}` : `${wf.kind} workflow`;
+			return {
+				value: wf.id,
+				label: `${interrupted ? "◌" : "✗"} [workflow] ${label}`,
+				description: `${wf.status} · ${done}/${wf.nodes.length} completed · ${wf.id}`,
+			};
+		}),
+		...candidates.map((r) => {
+			const interrupted = isInterruptedRun(r);
+			const name = runDisplayName(r);
+			const model = r.model.split("/").pop() || r.model;
+			const err = r.errorMessage ? r.errorMessage.slice(0, 40) : interrupted ? "interrupted" : "error";
+			return {
+				value: r.id,
+				// Uncoloured select-list label pairing ✗ with the interrupted ◌, so the
+				// verdict symbol here is not the themed one — kept as an exception.
+				label: `${interrupted ? "◌" : "✗"} ${name}`,
+				description: `${interrupted ? "interrupted · " : ""}${model} · ${err}`,
+			};
+		}),
+	];
 
 	const selectedId = await showSelectList(ctx, "Retry Failed or Interrupted Run", items, 10);
 	if (!selectedId) return;
+
+	const workflow = workflowCandidates.find((wf) => wf.id === selectedId);
+	if (workflow) {
+		const options: SelectItem[] = [
+			{
+				value: "resume",
+				label: "Resume",
+				description: "Skip completed nodes via delegate_task({ resumeWorkflowId })",
+			},
+			...(onAbandon
+				? [
+						{
+							value: "abandon",
+							label: "Abandon",
+							description: "Clean up worktrees/dry-run branches and mark stopped",
+						},
+					]
+				: []),
+		];
+		const action = await showSelectList(ctx, `Workflow ${workflow.id}`, options, 5);
+		if (!action) return;
+		if (action === "abandon" && onAbandon) {
+			await onAbandon(workflow.id);
+			ctx.ui.notify(`Abandoned workflow ${workflow.id}.`, "info");
+			return;
+		}
+		ctx.ui.notify(`Resume workflow with: delegate_task({ resumeWorkflowId: "${workflow.id}" })`, "info");
+		return;
+	}
 
 	const run = candidates.find((r) => r.id === selectedId);
 	if (!run) return;

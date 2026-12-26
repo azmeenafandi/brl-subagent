@@ -58,7 +58,7 @@ export const KNOWN_DELEGATE_KEYS = new Set([
 	"task", "systemPrompt", "inheritSystemPrompt", "thinkingLevel",
 	"outputFile", "outputSchema", "label", "model", "timeout", "cwd", "tools",
 	"excludeTools", "noBuiltinTools", "preset", "template", "params",
-	"retryRunId", "gitMode", "worktreePolicy", "sandbox", "sandboxNetwork",
+	"retryRunId", "resumeWorkflowId", "gitMode", "worktreePolicy", "sandbox", "sandboxNetwork",
 	"sandboxReadOnlyPaths", "dryRun", "retryOnTimeout", "approvalMode", "background",
 	"priority", "chain", "tasks", "graph", "force",
 ] as const);
@@ -157,17 +157,15 @@ export type DispatchShape = "single" | "parallel" | "chain" | "graph";
 
 /**
  * Whether an EXPLICIT `background` value must be rejected for the dispatch
- * shape. Only `chain`/`graph` reject, and only an explicit `true` — an omitted
- * `background` (`undefined`) is not an explicit request and falls through to
- * `defaultBackgroundFor`, while an explicit `false` is always honoured. Pure
- * and separate from dispatch so the guard's strictness and its position ahead
- * of default resolution can be pinned independently (issue #361 review).
+ * shape. Since #705 M2 (D1), explicit `background: true` launches a durable
+ * background workflow for `chain`/`graph`, while omitted `background` stays
+ * foreground via `defaultBackgroundFor`.
  */
 export function shouldRejectBackgroundForBatch(
-	shape: DispatchShape,
-	explicit: boolean | undefined,
+	_shape: DispatchShape,
+	_explicit: boolean | undefined,
 ): boolean {
-	return explicit === true && (shape === "chain" || shape === "graph");
+	return false;
 }
 
 /**

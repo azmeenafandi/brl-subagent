@@ -75,9 +75,9 @@ delegate_task({
 
 Beyond single tasks, `delegate_task` supports three multi-step shapes. Per-step overrides are accepted for `model`, `thinkingLevel`, `tools`, `excludeTools`, `noBuiltinTools`, `systemPrompt`, `inheritSystemPrompt`, `outputFile`, `outputSchema`, `timeout`, and `cwd`.
 
-- **`chain` (sequential):** Steps execute in order, and `{previous}` injects the prior step's output into the next prompt. Chains always run in the foreground.
+- **`chain` (sequential):** Steps execute in order, and `{previous}` (or dot-paths like `{previous.verdict}`) injects the prior step's output into the next prompt — pretty-printed `structuredOutput` JSON when present, else final text. Chains stay foreground by default; pass explicit `background: true` to run as a durable background workflow.
 - **`tasks` (parallel):** Independent tasks execute concurrently, up to 8 at a time. Under an effective `approvalMode` of `auto`, `tasks` fans out into one background subagent per item (returning one ID per task and waking the conductor once per agent). Pass `background: false` to run the batch in the foreground.
-- **`graph` (dependency-ordered):** Nodes declare `dependsOn` edges and run in waves. Output from a node is referenced using `{<nodeId>}`, where `nodeId` consists strictly of word characters (letters, digits, and underscores). Graphs always run in the foreground.
+- **`graph` (dependency-ordered):** Nodes declare `dependsOn` edges and run in waves. Output from a node is referenced using `{<nodeId>}` or dot-paths like `{<nodeId>.findings.0.file}` (missing dot-paths fail closed pre-spawn). Graphs stay foreground by default; pass explicit `background: true` to run as a durable background workflow. Failing nodes skip transitive dependents while independent sibling branches finish.
 
 ```typescript
 // Parallel worktree fan-out with per-step model routing
@@ -105,15 +105,15 @@ Per-step `model` overrides are validated against your model catalog and provider
 
 ### Companion Background Tools
 
-Three companion tools manage active background subagents:
+Three companion tools manage active background subagents and durable workflows:
 
 | Tool | Purpose |
 |---|---|
-| `get_subagent_result` | Poll status and retrieve output, diffs, or final metadata for a background run. |
+| `get_subagent_result` | Poll status and retrieve output, diffs, or final metadata for a background run or durable workflow (`workflowId`). |
 | `steer_subagent` | Queue a steering message for delivery after the agent's current tool call completes. |
-| `stop_subagent` | Abort a live background dispatch (and any automatic transport retry tied to it) cleanly. |
+| `stop_subagent` | Abort a live background dispatch (and any automatic transport retry tied to it) or durable workflow (`workflowId`) cleanly. |
 
-`stop_subagent` accepts either a full `agent_id` or a unique 8-character prefix. Calling it aborts the live session where one exists rather than merely flipping a status flag; records on disk with no live session behind them are settled by status alone. Partial worktree edits are committed before the worktree directory is removed (unless `worktreePolicy: "diff-and-discard"` is set), and the persisted run record is re-read to confirm a terminal state. Scope is automatic `transport` retries only: manual retries started through `retryRunId` are left untouched unless you stop their own IDs directly. Already-terminal dispatches succeed as an idempotent no-op.
+`stop_subagent` accepts either a full `agent_id` / `workflowId` or a unique 8-character hex prefix (failing closed on ambiguity). Calling it aborts the live session where one exists (or each live node session for a workflow) rather than merely flipping a status flag; records on disk with no live session behind them are settled by status alone. Partial worktree edits are committed before the worktree directory is removed (unless `worktreePolicy: "diff-and-discard"` is set), and the persisted run record is re-read to confirm a terminal state. Scope is automatic `transport` retries only: manual retries started through `retryRunId` are left untouched unless you stop their own IDs directly. Already-terminal dispatches succeed as an idempotent no-op.
 
 ## Presets and Task Templates
 
@@ -226,22 +226,22 @@ Leaving `background` omitted resolves the execution mode from the effective `app
 |---|---|---|
 | Single task or `tasks` | `auto` | Background |
 | Single task or `tasks` | `writes` or `always` | Foreground |
-| `chain` or `graph` | Any | Foreground (`background: true` is rejected) |
+| `chain` or `graph` | Any | Foreground (pass explicit `background: true` for a durable workflow) |
 | Explicit `true` or `false` | Any | Honoured as given |
 
 Background sessions have no interactive approval prompt, so `approvalMode: "always"` is rejected up front and `"writes"` auto-approves with a logged warning. For security, background sessions never load extensions, project skills, or global skills from disk. Tasks that depend on installed skills or extension tools should run in the foreground instead.
 
-Session cost limits are enforced before spawning in both modes. For a background `tasks` fan-out, the entire batch is validated and cost-checked up front before any subagent starts.
+Session cost limits are enforced before spawning in both modes. For a background `tasks` fan-out or workflow, the entire batch is validated and cost-checked up front before any subagent starts.
 
 ### Git Isolation and Dry-Run Previews
 
 Three `gitMode` options control how file edits touch your repository:
 
-- **`worktree`:** Runs each subagent inside a linked git worktree under the scratch root on a dedicated `brl-subagent-*` branch. Your host checkout and uncommitted edits stay untouched, making this mode safe for concurrent `tasks` fan-out. Teardown follows `worktreePolicy`: `keep-branch` (default for background and `tasks`), `diff-and-discard`, or `auto-merge` (a three-way merge onto the base branch that falls back safely to `keep-branch` on conflicts or a dirty host tree). Repositories can opt into zero-hook dependency symlinks (such as `node_modules`) by setting `"brl-subagent": { "worktreeShare": ["node_modules"] }` in `package.json`; symlinks are unlinked before committing or diffing.
+- **`worktree`:** Runs each subagent inside a linked git worktree under the scratch root on a dedicated `brl-subagent-*` branch. Your host checkout and uncommitted edits stay untouched, making this mode safe for concurrent `tasks` fan-out, `chain`, and `graph` (each node branches from its upstream commit SHA; multi-parent DAG joins merge in deterministic ID order and fail closed on conflict). Teardown follows `worktreePolicy`: `keep-branch` (default for background and `tasks`), `diff-and-discard`, or `auto-merge` (a three-way merge onto the base branch that falls back safely to `keep-branch` on conflicts or a dirty host tree). Intermediate non-leaf workflow branches are pruned after clean terminal settlement. Repositories can opt into zero-hook dependency symlinks (such as `node_modules`) by setting `"brl-subagent": { "worktreeShare": ["node_modules"] }` in `package.json`; symlinks are unlinked before committing or diffing.
 - **`branch`:** Creates an in-place work branch, captures the diff on completion, and switches back. This mode requires a clean working tree and is rejected for background fan-out.
 - **`none`:** Runs directly in the target directory without git branch management.
 
-Setting `dryRun: true` runs the task in a disposable worktree with `diff-and-discard` enforced unconditionally, returning structured diffs in `details.diffFiles` and discarding the branch afterwards even on failure or abort.
+Setting `dryRun: true` runs single, `tasks`, `chain`, or `graph` dispatches in disposable worktrees with `diff-and-discard` enforced unconditionally, returning structured diffs in `details.diffFiles` and discarding all intermediate and leaf branches afterwards even on failure, abort, stop, or crash-abandon.
 
 ### Execution Sandboxes
 

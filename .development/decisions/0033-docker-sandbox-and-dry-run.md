@@ -29,7 +29,7 @@ Signed brief: `briefs/docker-sandbox-and-dry-run.md`.
 
 ### D3. `dryRun` — disposable worktree + unconditional discard + structured diff
 
-- `dryRun: true` resolves `gitMode: "worktree"` (overriding config/preset defaults) and `worktreePolicy: "diff-and-discard"` (overriding any requested policy). Explicit call-level `gitMode: "none" | "branch"` and `chain`/`graph` shapes are rejected pre-spawn; single and `tasks` shapes compose with foreground and background execution.
+- `dryRun: true` resolves `gitMode: "worktree"` (overriding config/preset defaults) and `worktreePolicy: "diff-and-discard"` (overriding any requested policy). Explicit call-level `gitMode: "none" | "branch"` and `chain`/`graph` shapes are rejected pre-spawn; single and `tasks` shapes compose with foreground and background execution. *(Update 2026-12-26: `chain`/`graph` `dryRun: true` unlocked by ADR 0036 / issue #705 Milestone 2.)*
 - Every worktree settle path (success, failure, abort, crash-record cleanup) force-selects `diff-and-discard`: the worktree is removed and the branch deleted. Dry-run records carry `dryRun: true` in `.pi/worktree-state/<runId>.json`; crash/boot/abandon cleanup deletes the recorded branch for dry-run records (the one exception to ADR 0031's "never delete a work branch" invariant). Transport auto-retry does not retain a dry-run worktree.
 - Structured diff capture reuses `parseDiff()` (`FileDiff[]`): dry-run results/subtask results/wake details carry `dryRun: true` and `diffFiles`; result text and completion wakes append a bounded human-readable summary (`formatStructuredDiffSummary`, 8 KB cap) alongside the existing `gitDiff` rendering. No new persisted artifact file is introduced.
 

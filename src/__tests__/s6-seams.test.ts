@@ -180,6 +180,7 @@ interface Harness {
 		runGraphMode: ReturnType<typeof vi.fn>;
 		runBackgroundFanOut: ReturnType<typeof vi.fn>;
 		spawnBackgroundRun: ReturnType<typeof vi.fn>;
+		startBackgroundWorkflow: ReturnType<typeof vi.fn>;
 		visibleRunsFor: ReturnType<typeof vi.fn>;
 	};
 }
@@ -249,6 +250,7 @@ function makeHarness(): Harness {
 		runGraphMode: vi.fn(async () => okResult("graph")),
 		runBackgroundFanOut: vi.fn(async () => okResult("fan-out")),
 		spawnBackgroundRun: vi.fn(async () => okResult("background")),
+		startBackgroundWorkflow: vi.fn(async () => okResult("workflow")),
 		visibleRunsFor: vi.fn(() => []),
 	};
 	const tool = createDelegateHandler(
@@ -771,7 +773,7 @@ describe("seam C — the #412 dispatch pre-flight", () => {
 });
 
 describe("seam C — the background default and the batch guard", () => {
-	it("rejects an EXPLICIT background: true chain", async () => {
+	it("routes an EXPLICIT background: true chain to startBackgroundWorkflow (M2)", async () => {
 		const h = makeHarness();
 		const result = await h.tool.execute(
 			"call-c",
@@ -781,8 +783,9 @@ describe("seam C — the background default and the batch guard", () => {
 			makeCtx(),
 		);
 
-		expect(result.isError).toBe(true);
-		expect(textOf(result)).toContain("background: true is not supported with chain");
+		expect(result.isError).toBeFalsy();
+		expect(textOf(result)).toBe("workflow");
+		expect(h.deps.startBackgroundWorkflow).toHaveBeenCalledTimes(1);
 		expect(h.deps.runChainMode).not.toHaveBeenCalled();
 		expect(h.deps.runBackgroundFanOut).not.toHaveBeenCalled();
 	});

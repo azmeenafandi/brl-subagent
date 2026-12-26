@@ -235,6 +235,14 @@ export const delegateTaskParamsSchema = Type.Object({
 						"Only works with runs that ended in failure (exitCode != 0, timeout, error, or abort).",
 				}),
 			),
+			resumeWorkflowId: Type.Optional(
+				Type.String({
+					description:
+						"ID (or unique 8+ hex prefix) of an interrupted or failed durable background workflow (chain/graph) to resume. " +
+						"Skips already-completed node checkpoints (never re-runs them), re-evaluates live Policy-as-Code rules for remaining nodes, " +
+						"and re-runs failed/interrupted/skipped/pending nodes.",
+				}),
+			),
 			gitMode: Type.Optional(
 				Type.String({
 					description:
@@ -294,7 +302,7 @@ export const delegateTaskParamsSchema = Type.Object({
 				Type.Boolean({
 					description:
 						"Preview mode (default false): run in a disposable managed git worktree, capture the full structured diff, and unconditionally discard the worktree and branch (even on failure or abort) — the host repository and branches stay clean. " +
-						"Composes orthogonally with sandbox 'none' | 'os' | 'docker'. Explicit gitMode 'none'/'branch' and chain/graph modes are rejected pre-spawn; works with single and tasks shapes.",
+						"Composes orthogonally with sandbox 'none' | 'os' | 'docker' and works with single, tasks, chain, and graph shapes. Explicit gitMode 'none'/'branch' is rejected pre-spawn.",
 				}),
 			),
 			retryOnTimeout: Type.Optional(
@@ -325,10 +333,10 @@ export const delegateTaskParamsSchema = Type.Object({
 				Type.Boolean({
 					description:
 						"Run the subagent in the background without blocking the conductor. " +
-						"When true, the tool returns immediately with an agent ID. " +
+						"When true, the tool returns immediately with an agent ID (or workflow ID for chain/graph). " +
 						"The conductor is woken with a completion message; use get_subagent_result for post-wake retrieval and stall checks. " +
-						"Supports a single task or the tasks array (a fan-out that starts one background agent per task; with tasks the call returns one ID per task and the conductor is woken once per agent as each finishes); combining background with chain or graph is rejected. " +
-						"Default: conditional. Omitted, a single task or tasks fan-out runs in the BACKGROUND when the effective approvalMode is 'auto' (call param, else config); it stays foreground for 'writes'/'always' (a background run has no approval dialog, so the gate must stay in front of the user) and for chain/graph, which block by definition. " +
+						"Supports single, tasks fan-out (one background agent and wake per task), and durable background chain/graph workflows (requires explicit background: true; omitted background stays foreground for chain/graph). " +
+						"Default: conditional. Omitted, a single task or tasks fan-out runs in the BACKGROUND when the effective approvalMode is 'auto' (call param, else config); it stays foreground for 'writes'/'always' (a background run has no approval dialog, so the gate must stay in front of the user) and for chain/graph, which stay foreground unless background: true is passed explicitly. " +
 						"Pass background: false for a quick probe whose answer the next step needs inline. Explicit true/false wins. ONE pre-flight exception exists, and only in a project that opted into its own process checks (package.json `brl-subagent.processChecks: true`; this repository): a high/xhigh-thinking dispatch that resolves FOREGROUND and carries an explicit timeout loses that timeout, because a foreground run persists nothing and a deadline there loses all its work. The shape it lands in depends on the effective approvalMode (call param, else config), in two outcomes: when a background run is possible (explicit background: false with 'auto'/'writes') the dispatch is switched to background, where the 30-minute default applies; when it is not (an effective 'always', which background cannot present a dialog for, or an omitted background whose approval mode keeps it foreground) the run STAYS FOREGROUND with NO deadline at all, so the call blocks until the child settles instead of being killed. Either outcome is announced to the conductor and the user; pass force: true to keep the explicit timeout. The same judgement is made PER BATCH UNIT: a tasks/chain/graph unit that declares its own high/xhigh thinking level with a positive timeout has that unit's timeout dropped before it runs, while a background fan-out unit keeps its own — there the deadline is the budget. Without that project opt-in the explicit shape and its timeout stand. " +
 						"A background run defaults to a 30-minute deadline when no timeout is given.",
 				}),
@@ -347,12 +355,12 @@ export const delegateTaskParamsSchema = Type.Object({
 			// compete for concurrency slots (the chain holds ONE slot for its whole
 			// duration); array order IS the priority.
 			chain: Type.Optional(Type.Array(Type.Object({
-				task: Type.String({ description: "Task description. Use {previous} to reference the previous step output." }),
+				task: Type.String({ description: "Task description. Use {previous} or {previous.field.path} to reference the previous step output (structuredOutput JSON when present, else text)." }),
 				...STEP_HEAD_FIELDS,
 				...STEP_THINKING_LEVEL_FIELD,
 				...STEP_TAIL_FIELDS,
 			}), {
-				description: "Sequential chain of tasks. Each step receives the previous step output via {previous} placeholder in the task string. Chain stops at the first failure. Max " + MAX_CHAIN_STEPS + " steps."
+				description: "Sequential chain of tasks. Each step receives the previous step output via {previous} or {previous.field.path} (dot-paths fail closed if missing). Chain stops at the first failure. Supports gitMode 'worktree', dryRun, and explicit background: true. Max " + MAX_CHAIN_STEPS + " steps."
 			})),
 			tasks: Type.Optional(Type.Array(Type.Object({
 				task: Type.String({ description: "Task description for this parallel subtask" }),
@@ -366,13 +374,13 @@ export const delegateTaskParamsSchema = Type.Object({
 			})),
 			graph: Type.Optional(Type.Array(Type.Object({
 				id: Type.String({ description: "Unique identifier for this task node" }),
-				task: Type.String({ description: "Task description. Use {<nodeId>} to reference output from another task (the referenced node's own id, which must be a word-character id - letters, digits, underscore; ids like 'step-1' or 'node.a' are not matched and the braces are left as literal text)." }),
+				task: Type.String({ description: "Task description. Use {<nodeId>} or {<nodeId>.field.path} to reference output from another task (word-character id; dot-paths fail closed if missing)." }),
 				...STEP_HEAD_FIELDS,
 				dependsOn: Type.Optional(Type.Array(Type.String({}), { description: "IDs of tasks that must complete before this one starts" })),
 				...STEP_THINKING_LEVEL_FIELD,
 				...STEP_PRIORITY_FIELD,
 				...STEP_TAIL_FIELDS,
 			}), {
-				description: "Declare tasks with dependencies. The scheduler parallelizes independent tasks and sequences dependent ones. Max " + MAX_GRAPH_TASKS + " tasks."
+				description: "Declare tasks with dependencies. The scheduler parallelizes independent tasks and sequences dependent ones. Supports gitMode 'worktree' (with deterministic multi-parent merges failing closed on conflict), dryRun, and explicit background: true. Max " + MAX_GRAPH_TASKS + " tasks."
 			})),
 		});

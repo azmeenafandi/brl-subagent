@@ -223,11 +223,13 @@ describe("dryRun parameter resolution and pre-spawn rejection", () => {
 		expect(retried.dryRun).toBe(true);
 	});
 
-	it("rejects explicit gitMode none/branch and chain/graph shapes pre-spawn", () => {
+	it("rejects explicit gitMode none/branch while allowing chain/graph shapes (M2)", () => {
 		expect(invalidDryRunRejection({ dryRun: true, gitMode: "none", shape: "single" })?.isError).toBe(true);
 		expect(invalidDryRunRejection({ dryRun: true, gitMode: "branch", shape: "single" })?.isError).toBe(true);
-		expect(invalidDryRunRejection({ dryRun: true, gitMode: "worktree", shape: "chain" })?.isError).toBe(true);
-		expect(invalidDryRunRejection({ dryRun: true, gitMode: undefined, shape: "graph" })?.isError).toBe(true);
+		expect(invalidDryRunRejection({ dryRun: true, gitMode: "none", shape: "chain" })?.isError).toBe(true);
+		expect(invalidDryRunRejection({ dryRun: true, gitMode: "branch", shape: "graph" })?.isError).toBe(true);
+		expect(invalidDryRunRejection({ dryRun: true, gitMode: "worktree", shape: "chain" })).toBeUndefined();
+		expect(invalidDryRunRejection({ dryRun: true, gitMode: undefined, shape: "graph" })).toBeUndefined();
 		expect(invalidDryRunRejection({ dryRun: true, gitMode: "worktree", shape: "single" })).toBeUndefined();
 		expect(invalidDryRunRejection({ dryRun: false, gitMode: "none", shape: "chain" })).toBeUndefined();
 	});
@@ -241,8 +243,8 @@ describe("dryRun parameter resolution and pre-spawn rejection", () => {
 			for (const params of [
 				{ task: "preview", dryRun: true, gitMode: "none" },
 				{ task: "preview", dryRun: true, gitMode: "branch" },
-				{ dryRun: true, chain: [{ task: "one" }, { task: "two" }] },
-				{ dryRun: true, graph: [{ id: "a", task: "a" }] },
+				{ dryRun: true, gitMode: "none", chain: [{ task: "one" }, { task: "two" }] },
+				{ dryRun: true, gitMode: "branch", graph: [{ id: "a", task: "a" }] },
 			]) {
 				const res = await harness.run(params);
 				expect(res.isError).toBe(true);

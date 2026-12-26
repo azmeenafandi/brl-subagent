@@ -449,19 +449,15 @@ export function invalidOutputSchemaRejection(
 
 // ── Gate 0b: worktree mode & policy guards ──────────────────────────────
 
-/** Modes that reject `gitMode: "worktree"`. */
+/** Modes historically excluding `gitMode: "worktree"` (lifted by #705 M2). */
 export type UnsupportedWorktreeMode = "chain" | "graph";
 
-/** Reject `gitMode: "worktree"` in modes that do not support it. */
+/** Reject `gitMode: "worktree"` in modes that do not support it (chain/graph supported since #705 M2). */
 export function rejectWorktreeInUnsupportedMode(
-	mode: UnsupportedWorktreeMode,
-	gitMode: GitMode,
+	_mode: UnsupportedWorktreeMode,
+	_gitMode: GitMode,
 ): ToolResult<undefined> | undefined {
-	if (gitMode !== "worktree") return undefined;
-	return rejection(
-		`gitMode 'worktree' is not supported with ${mode} mode. ` +
-			`Use gitMode 'none' or 'branch', or dispatch independent tasks in single or tasks mode.`,
-	);
+	return undefined;
 }
 
 /**
@@ -615,10 +611,9 @@ export function validateSandboxPreflight(
 }
 
 /**
- * Runtime guard for `dryRun` + `gitMode`/dispatch-shape conflicts. Dry-run
- * always requires the disposable linked worktree (single or tasks shapes);
- * explicit `gitMode: "none" | "branch"` or a chain/graph batch is rejected
- * pre-spawn.
+ * Runtime guard for `dryRun` + `gitMode` conflicts. Dry-run always requires
+ * the disposable linked worktree (single, tasks, chain, or graph shapes);
+ * explicit `gitMode: "none" | "branch"` is rejected pre-spawn.
  */
 export function invalidDryRunRejection(input: {
 	dryRun: unknown;
@@ -630,12 +625,6 @@ export function invalidDryRunRejection(input: {
 		return rejection(
 			`dryRun: true requires an isolated worktree and cannot be combined with gitMode '${input.gitMode}'. ` +
 				`Omit gitMode or pass 'worktree'.`,
-		);
-	}
-	if (input.shape === "chain" || input.shape === "graph") {
-		return rejection(
-			`dryRun: true is not supported with ${input.shape} mode (gitMode 'worktree' is unsupported for ${input.shape}). ` +
-				`Use single or tasks mode.`,
 		);
 	}
 	return undefined;
