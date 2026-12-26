@@ -2,6 +2,8 @@
 
 Release history for brl-subagent. Newest first. The full narrative for each release lives in the GitHub release notes.
 
+## Unreleased
+
 ## [3.1.0] - 2026-12-26
 
 - **For contributors — pre-release documentation freshness pass (PR #721):** the streamlined docs were audited and reconciled before v3.1.0 — ARCHITECTURE gained the durable workflow/policy/persistence paths; README bumped the test floor to 4000+ and documented `resumeWorkflowId` plus the backgroundGuard exception; ADR 0012 and ADR 0034 received append-only dated updates; the release ritual now orders branch → bump → shipping docs → release PR merge/re-seat/handoff → tag and pins the draft release to the merge; PR/worktree/CONTRIBUTING branch-model wording aligned to `release/vX.Y.Z` → `main`; missing changelog entries for #702/#708/#713 and closed-cycle friction dispositions were recorded. Docs/process only; no runtime change.
