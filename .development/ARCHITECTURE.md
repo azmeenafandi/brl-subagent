@@ -34,32 +34,40 @@ conductor
 ```
 
 - **Foreground — subprocess.** `runner.ts` spawns a `pi` process with an allowlisted environment, parses its
-  JSON-line stream, folds usage, and returns the aggregate in the tool result. Covers single, `chain`,
-  foreground `tasks`, and `graph` runs.
+  JSON-line stream, folds usage, and returns the aggregate in the tool result. Covers single, foreground
+  `tasks`, and foreground `chain`/`graph` runs.
 - **Background — SDK session.** `session-manager.ts` creates an in-process session via `createAgentSession`,
   returns the agent id immediately, persists run records + transcripts, and `notify-completion.ts` pushes a
   structured wake on the terminal event. `tasks` + `background: true` fans out one agent per task, one wake
-  per agent.
+  per agent. Explicit `background: true` on `chain`/`graph` instead launches a durable background workflow
+  orchestrated by `workflow-runner.ts`, with `workflow-store.ts` checkpoints
+  (`<scratch-root>/workflows/<workflowId>.json`), wave throttling to effective `maxConcurrency`, and one
+  terminal wake (ADR 0036).
 
 *Why two:* foreground optimizes decision flows (the result is in the turn); background optimizes concurrent,
-unattended work (the conductor is woken instead of polling). `chain` and `graph` are foreground-only and
-reject `background: true` loudly; branch-mode fan-out is rejected up front because the per-repo git lock is
-awaited inside the spawn (issues #28, #147, #198).
+unattended work (the conductor is woken instead of polling). `chain` and `graph` default to foreground and
+run as durable background workflows when explicit `background: true` is passed; branch-mode fan-out is
+rejected up front because the per-repo git lock is awaited inside the spawn (issues #28, #147, #198).
 
 ## Dispatch pipeline
 
 `delegate_task` → sanitize (`sanitize.ts`) → resolve params (`params.ts`: preset merge, thinking caps, timeout
-normalization, model resolution, edit→write fix, auto-routing) → template / retry resolution → validate
-(`validate.ts` H1 + capability pre-flight) → shared gates (`prelude.ts`: cost, approval, targets, H1, the
-per-unit pre-pass) → handler (`mode-runners.ts` for chain/parallel/graph, `background-pipeline.ts` for the
-background fan-out and the single background spawn) → spawn (foreground `runner.ts`, background
-`session-manager.ts`) → run records + monitor → result or wake.
+normalization, model resolution, edit→write fix, auto-routing) → template / retry resolution → pre-spawn
+Policy-as-Code load and monotonic merge (`policy.ts`, #704: host/repo tiers re-read fresh per dispatch) →
+validate (`validate.ts` H1 + capability pre-flight) → shared gates (`prelude.ts`: cost, approval, targets,
+Policy-as-Code evaluation before worktree/sandbox preflight, H1, the per-unit pre-pass) → handler
+(`mode-runners.ts` for foreground chain/parallel/graph, `background-pipeline.ts` for the background fan-out
+and the single background spawn, `workflow-runner.ts` for durable `chain`/`graph` background workflows and
+`resumeWorkflowId`) → spawn (foreground `runner.ts`, background `session-manager.ts`) → run records + monitor
+→ result or wake.
 
 The three foreground batch handlers (chain, parallel, graph) run their prologue through one helper,
-`mode-prologue.ts` (`runModePrologue`: DAG hook → cost → depth → resolve → targets → preflight → H1) and
-afterwards the shared tail, `resolveModeModel` (`prelude.ts`: model resolution → empty-model rejection →
-circuit check). The per-unit pre-pass stays handler-called, at each mode's pinned position, and the single
-foreground and background paths keep their own sequences (#379).
+`mode-prologue.ts` (`runModePrologue`: DAG hook → policy load → cost → depth → resolve → targets → policy
+evaluation → preflight → H1) and afterwards the shared tail, `resolveModeModel` (`prelude.ts`: model
+resolution → empty-model rejection → circuit check). `workflow-runner.ts` runs the same prologue for durable
+background `chain`/`graph` workflows and re-evaluates live policy for remaining nodes on `resumeWorkflowId`.
+The per-unit pre-pass stays handler-called, at each mode's pinned position, and the single foreground and
+background paths keep their own sequences (#379).
 
 `schema.ts` is the single source of truth for the `delegate_task` parameter schema, and `DelegateTaskParams`
 is derived from it, so schema and type cannot drift (#239).
@@ -182,6 +190,7 @@ no gate, hook, or artifact for it.
 | `.pi/subagents/sessions/<id>/` | per-run SDK session dirs — live during a run; pruned at terminal settle, except interrupted runs and (bounded) transport-failed attempt-1 runs retained for the auto-retry (#404) |
 | `.pi/output/agent-<id>.jsonl` | transcripts — every run, enabling the drill-in view and the steering audit trail |
 | `.pi/subagent-logs/` | leveled structured logs with rotation |
+| `<scratch-root>/workflows/<workflowId>.json` | durable v1 `WorkflowRecord` checkpoints — owner-only `0o600` atomic records for background `chain`/`graph` workflows (`workflow-store.ts`) |
 | session state (`state.ts`) | concurrency counters, config, preset/template caches — session-bound, version-validated on restore |
 
 ## Invariants (do not regress)
