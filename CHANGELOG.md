@@ -2,6 +2,10 @@
 
 Release history for brl-subagent. Newest first. The full narrative for each release lives in the GitHub release notes.
 
+## [3.1.1] - 2026-12-26
+
+- **Compatibility — v3.1.1 hotfix: removed unsupported `typebox/schema` import from the output-contract runtime.** The published v3.1.0 package failed to load under a managed `pi install npm:brl-subagent` because Pi maps only `typebox`, `typebox/compile`, and `typebox/value`; `src/output-contract.ts` now resolves local `$ref`/`$dynamicRef`/`$recursiveRef` targets in-tree using its projected schema walk (behavior unchanged; output-contract tests pass), and an architecture-rules test rejects any peerDependency subpath outside Pi's virtual-module map.
+
 ## [3.1.0] - 2026-12-26
 
 - **For contributors — pre-release documentation freshness pass (PR #721):** the streamlined docs were audited and reconciled before v3.1.0 — ARCHITECTURE gained the durable workflow/policy/persistence paths; README bumped the test floor to 4000+ and documented `resumeWorkflowId` plus the backgroundGuard exception; ADR 0012 and ADR 0034 received append-only dated updates; the release ritual now orders branch → bump → shipping docs → release PR merge/re-seat/handoff → tag and pins the draft release to the merge; PR/worktree/CONTRIBUTING branch-model wording aligned to `release/vX.Y.Z` → `main`; missing changelog entries for #702/#708/#713 and closed-cycle friction dispositions were recorded. Docs/process only; no runtime change.

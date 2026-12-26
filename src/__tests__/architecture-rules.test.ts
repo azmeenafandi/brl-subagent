@@ -54,6 +54,36 @@ const PROCESS_EXECUTION_MODULES = new Set(["runner.ts", "git.ts", "sandbox-os.ts
 const PURE_HELPER_MODULES = new Set(["tui-format.ts", "transcript-tail.ts"]);
 
 /**
+ * The exact host modules Pi maps for extensions (docs/extensions.md#available-imports).
+ * A subpath absent here falls through to normal Node resolution and fails in a
+ * managed npm install, where peer dependencies are deliberately not installed.
+ */
+const PI_HOST_MODULE_SPECIFIERS = new Set([
+	"@earendil-works/pi-agent-core",
+	"@earendil-works/pi-ai",
+	"@earendil-works/pi-ai/compat",
+	"@earendil-works/pi-ai/models",
+	"@earendil-works/pi-ai/oauth",
+	"@earendil-works/pi-ai/providers/all",
+	"@earendil-works/pi-coding-agent",
+	"@earendil-works/pi-tui",
+	"typebox",
+	"typebox/compile",
+	"typebox/value",
+	"@mariozechner/pi-agent-core",
+	"@mariozechner/pi-ai",
+	"@mariozechner/pi-ai/compat",
+	"@mariozechner/pi-ai/models",
+	"@mariozechner/pi-ai/oauth",
+	"@mariozechner/pi-ai/providers/all",
+	"@mariozechner/pi-coding-agent",
+	"@mariozechner/pi-tui",
+	"@sinclair/typebox",
+	"@sinclair/typebox/compile",
+	"@sinclair/typebox/value",
+]);
+
+/**
  * The one module allowed to reference `console.*` directly: it owns the opt-in
  * terminal mirror (issue #265). Every other module routes through its logger so
  * extension code cannot corrupt pi's TUI renderer.
@@ -261,6 +291,24 @@ describe("architecture rules (issue #251)", () => {
 		expect(
 			offenders,
 			"runtime imports must be node builtins or declared peerDependencies — devDependencies would be missing for `pi install --omit=dev` consumers",
+		).toEqual([]);
+	});
+
+	it("host-provided imports use only specifiers Pi maps to its own modules", () => {
+		const peers = new Set(Object.keys(JSON.parse(readFileSync("package.json", "utf8")).peerDependencies ?? {}));
+		const builtins = new Set(builtinModules);
+		const peerRoot = (specifier: string): string => {
+			const parts = specifier.split("/");
+			return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
+		};
+		const offenders = allEdges()
+			.filter((edge) => !edge.specifier.startsWith("."))
+			.filter((edge) => !builtins.has(edge.specifier) && !builtins.has(edge.specifier.replace(/^node:/, "")))
+			.filter((edge) => peers.has(peerRoot(edge.specifier)) && !PI_HOST_MODULE_SPECIFIERS.has(edge.specifier))
+			.map((edge) => `${edge.from} → ${edge.specifier}`);
+		expect(
+			offenders,
+			"peerDependencies are supplied by Pi's virtual-module map; an unmapped subpath fails in a managed `pi install npm:...` where peers are not installed (#v3.1.0)",
 		).toEqual([]);
 	});
 

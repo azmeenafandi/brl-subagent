@@ -1,6 +1,5 @@
 // Purpose: Typed output contract core — schema/payload validation, strict JSON fallback extraction, 0o600 manifest/result I/O, and bounded text rendering.
 
-import { IsSchema, Stack } from "typebox/schema";
 import { Check, Errors } from "typebox/value";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
@@ -73,6 +72,11 @@ export type ReadResultSidecarResult =
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** TypeBox's `IsSchema` accepts a schema object or a boolean schema — nothing else. */
+function isSchemaTarget(value: unknown): boolean {
+	return typeof value === "boolean" || isRecord(value);
 }
 
 function describeValue(value: unknown): string {
@@ -273,6 +277,125 @@ function describeRefResolutionError(error: unknown): string {
 	return `reference resolution failed (${message})`;
 }
 
+const UNSAFE_POINTER_KEYS = new Set(["__proto__", "prototype", "constructor"]);
+
+function decodePointerFragment(ref: string): string {
+	return decodeURIComponent(ref.slice(1));
+}
+
+function pointerTarget(root: unknown, fragment: string): unknown {
+	if (fragment === "") return root;
+	if (!fragment.startsWith("/")) return undefined;
+	let current: unknown = root;
+	for (const rawSegment of fragment.slice(1).split("/")) {
+		const segment = rawSegment.replace(/~1/g, "/").replace(/~0/g, "~");
+		if (!isRecord(current) && !Array.isArray(current)) return undefined;
+		if (UNSAFE_POINTER_KEYS.has(segment)) return undefined;
+		if (!Object.prototype.hasOwnProperty.call(current, segment)) return undefined;
+		current = (current as Record<string, unknown>)[segment];
+	}
+	return current;
+}
+
+function walkProjectedSchema(value: unknown, visit: (node: Record<string, unknown>) => boolean, seen = new Set<object>()): boolean {
+	if (Array.isArray(value)) {
+		for (const item of value) if (walkProjectedSchema(item, visit, seen)) return true;
+		return false;
+	}
+	if (!isRecord(value) || seen.has(value)) return false;
+	seen.add(value);
+	if (visit(value)) return true;
+	for (const child of Object.values(value)) {
+		if (walkProjectedSchema(child, visit, seen)) return true;
+	}
+	return false;
+}
+
+function localAnchorTarget(root: unknown, ref: string): unknown {
+	if (!ref.startsWith("#")) return undefined;
+	if (ref === "#") return root;
+	if (ref.startsWith("#/")) return pointerTarget(root, decodePointerFragment(ref));
+	let name = ref.slice(1);
+	let match: unknown;
+	try {
+		name = decodeURIComponent(name);
+	} catch {
+		// Keep the raw fragment for matching; malformed pointer refs fail above.
+	}
+	walkProjectedSchema(root, (node) => {
+		if (node.$id === ref || node.$id === name) {
+			match = node;
+			return true;
+		}
+		if (node.$anchor === name || node.$dynamicAnchor === name) {
+			match = node;
+			return true;
+		}
+		return false;
+	});
+	return match;
+}
+
+function lexicalRoot(root: Record<string, unknown>, ancestry: readonly unknown[]): Record<string, unknown> {
+	for (let index = ancestry.length - 1; index >= 0; index -= 1) {
+		const node = ancestry[index];
+		if (isRecord(node) && typeof node.$id === "string") return node;
+	}
+	return root;
+}
+
+function resolveRefTarget(
+	root: Record<string, unknown>,
+	ancestry: readonly unknown[],
+	keyword: ReferenceKeyword,
+	ref: string,
+): unknown {
+	const lexical = lexicalRoot(root, ancestry);
+	if (keyword === "$dynamicRef") {
+		let target = localAnchorTarget(lexical, ref);
+		if (target === undefined && ref.startsWith("#") && !ref.startsWith("#/")) {
+			let name = ref.slice(1);
+			try {
+				name = decodeURIComponent(name);
+			} catch {
+				// Same fallback as localAnchorTarget: let the unresolved-ref path report it.
+			}
+			for (let index = ancestry.length - 1; index >= 0; index -= 1) {
+				const node = ancestry[index];
+				if (isRecord(node) && node.$dynamicAnchor === name) {
+					target = node;
+					break;
+				}
+			}
+			if (target === undefined) {
+				walkProjectedSchema(root, (node) => {
+					if (node.$dynamicAnchor === name) {
+						target = node;
+						return true;
+					}
+					return false;
+				});
+			}
+		}
+		if (target === undefined) return undefined;
+		if (isRecord(target) && typeof target.$dynamicAnchor === "string" && !ref.startsWith("#/")) {
+			for (let index = ancestry.length - 1; index >= 0; index -= 1) {
+				const node = ancestry[index];
+				if (isRecord(node) && node.$dynamicAnchor === target.$dynamicAnchor) return node;
+			}
+		}
+		return target;
+	}
+	if (keyword === "$recursiveRef") {
+		const recursiveAnchor = ancestry.find(
+			(node) => isRecord(node) && node.$recursiveAnchor === true,
+		);
+		const refRoot = isRecord(lexical) && lexical.$recursiveAnchor === true && recursiveAnchor !== undefined ? recursiveAnchor : lexical;
+		return localAnchorTarget(refRoot, ref);
+	}
+	return localAnchorTarget(lexical, ref);
+}
+
 function resolveLocalRef(
 	rawRoot: Record<string, unknown>,
 	rawAncestry: readonly unknown[],
@@ -289,14 +412,7 @@ function resolveLocalRef(
 	const ancestry = useRawTree ? rawAncestry : projectedAncestry;
 	const tryResolve = (candidate: string): RefAttempt => {
 		try {
-			const stack = new Stack({}, root as never);
-			for (const node of ancestry) stack.Push(node as never);
-			const reference = { [keyword]: candidate } as never;
-			let target: unknown;
-			if (keyword === "$ref") target = stack.Ref(reference);
-			else if (keyword === "$dynamicRef") target = stack.DynamicRef(reference);
-			else target = stack.RecursiveRef(reference);
-			return { ok: true, target };
+			return { ok: true, target: resolveRefTarget(root, ancestry, keyword, candidate) };
 		} catch (error) {
 			return { ok: false, error: describeRefResolutionError(error) };
 		}
@@ -311,7 +427,7 @@ function resolveLocalRef(
 			if (!second.ok) return { resolved: false, error: second.error };
 			target = second.target;
 			if (target !== undefined) {
-				if (!IsSchema(target)) {
+				if (!isSchemaTarget(target)) {
 					return {
 						resolved: false,
 						error: "resolved local reference target is not a schema; live validation would reject every payload",
@@ -322,7 +438,7 @@ function resolveLocalRef(
 		}
 	}
 	if (target === undefined) return { resolved: false };
-	if (!IsSchema(target)) {
+	if (!isSchemaTarget(target)) {
 		return {
 			resolved: false,
 			error: "resolved local reference target is not a schema; live validation would reject every payload",

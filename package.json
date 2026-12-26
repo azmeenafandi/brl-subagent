@@ -1,6 +1,6 @@
 {
   "name": "brl-subagent",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "Subagent delegation for pi — blocking or background runs, chain/parallel/graph modes, presets and task templates, live monitor, and dispatch capability guards.",
   "keywords": [
     "pi-package"
