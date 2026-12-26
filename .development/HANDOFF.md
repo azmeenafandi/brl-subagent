@@ -4,8 +4,8 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 114439c (2026-12-26)
-In flight: nothing — PR #717 merged (114439c, pi 1.12.0 SDK parity); release checkpoint open for prior merged src changes
+Verified: 4360603 (2026-12-26)
+In flight: nothing — PR #718 merged (4360603, policy test isolation); release checkpoint open for prior merged src changes
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
