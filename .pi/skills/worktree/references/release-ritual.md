@@ -61,17 +61,6 @@ release PR merge, and the tag.**
    therefore *correctly* red, and v2.9.2 is what the old shape produced: a bump that inserted a heading
    instead of renaming the section, leaving an empty `## Unreleased` on `main` and no release notes for
    anyone reading the package.
-
-   - **Auto-close fired?** The PR body must list **one `Fixes #N` per line** — a comma-separated list does
-     NOT close (friction `fixes-keyword-omission`, recurrence: v2.4.0 auto-closed 3 of 13). Verify after the
-     merge and close stragglers with a status comment naming the release commit. (A `release/*` head is not
-     `dev`, so the auto-delete rule no longer endangers the integration branch — but the closure rule is
-     unchanged.)
-   - **Then re-seat `dev`.** After the merge, `dev` is an ancestor of the release commit, so
-     `git fetch origin main && git merge --ff-only origin/main && git push origin dev` puts both branches on
-     the release. **Then re-create an empty `## Unreleased` on `dev` in its own commit** — the check requires
-     one on `dev` and forbids one on `main`, so forgetting this reddens the next `dev` PR rather than
-     silently losing the working area.
 4. **Bump** — on the release branch: `npm version <X> --no-git-tag-version` (updates `package.json`
    **and** `package-lock.json`).
 5. **Docs that ship** — on the release branch: `README.md` version header; `CHANGELOG.md` release entry
