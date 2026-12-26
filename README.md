@@ -27,7 +27,7 @@ Key capabilities include:
 - **Background execution with live control:** Launch long-running subagents without blocking your session, monitor them in real time, steer them mid-run, or abort live sessions cleanly with `stop_subagent`.
 - **Presets and file-backed templates:** Scope tool access through reusable personas and parameterised Markdown task templates that live alongside your repository.
 - **Layered safety boundaries:** Combine git worktree isolation, dry-run diff previews, OS or Docker sandboxes, capability pre-flight checks, session cost limits, and per-agent timeouts.
-- **Verified behaviour:** Every dispatch contract is pinned against the real pi SDK by a 3800+ test suite, alongside owner-only persistence (`0o700` directories and `0o600` files) and sanitised error paths.
+- **Verified behaviour:** Every dispatch contract is pinned against the real pi SDK by a 4000+ test suite, alongside owner-only persistence (`0o700` directories and `0o600` files) and sanitised error paths.
 
 ## Install
 
@@ -229,7 +229,7 @@ Leaving `background` omitted resolves the execution mode from the effective `app
 | `chain` or `graph` | Any | Foreground (pass explicit `background: true` for a durable workflow) |
 | Explicit `true` or `false` | Any | Honoured as given |
 
-Background sessions have no interactive approval prompt, so `approvalMode: "always"` is rejected up front and `"writes"` auto-approves with a logged warning. For security, background sessions never load extensions, project skills, or global skills from disk. Tasks that depend on installed skills or extension tools should run in the foreground instead.
+Background sessions have no interactive approval prompt, so `approvalMode: "always"` is rejected up front and `"writes"` auto-approves with a logged warning. For security, background sessions disable extension discovery, project skills, and global skills from disk — the only exceptions are an explicitly configured `brl-subagent.backgroundGuard` project extension and hidden internal extensions registered by the runtime. Tasks that depend on installed skills or third-party extension tools should run in the foreground instead.
 
 Session cost limits are enforced before spawning in both modes. For a background `tasks` fan-out or workflow, the entire batch is validated and cost-checked up front before any subagent starts.
 
@@ -285,7 +285,7 @@ Passing an empty allowlist (`tools: []`) explicitly requests zero tools (`--no-t
 - **Deadlines:** Foreground runs enforce explicit `timeout` values with `SIGTERM` (5-second grace period) followed by `SIGKILL`. Background runs default to a 30-minute deadline unless an explicit `timeout` is provided; expiry aborts the session and records the run as `failed` with `errorCategory: "timeout"`.
 - **Manual retries (`retryRunId`):** Pass a failed or interrupted run's ID to re-run it with its recorded parameters and execution shape (including `background`, `gitMode`, `worktreePolicy`, `dryRun`, `approvalMode`, `force`, and sandbox settings). Explicit parameters on the retry call override the recorded values. Multi-step `chain`, `tasks`, and `graph` shapes are not replayed as batches; individual unit runs retry as single foreground tasks unless `background: true` is passed.
 - **Automatic transport retry:** A background run that fails due to a transient connection or network error is re-dispatched once automatically with a bounded `<resume-context>` block in its system prompt, pointing the subagent to surviving files, its progress bank, and the prior session log so finished work is not repeated.
-- **Interrupted runs:** Runs whose conductor exited unexpectedly are surfaced as **Interrupted** in `/brl-subagent history` and `/brl-subagent retry`, where you can either re-run them via `retryRunId` or abandon them cleanly. Boot notices can be toggled with `/brl-subagent recovery` (`offer` or `off`).
+- **Interrupted runs:** Runs whose conductor exited unexpectedly are surfaced as **Interrupted** in `/brl-subagent history` and `/brl-subagent retry`, where you can either re-run them via `retryRunId` or abandon them cleanly. Interrupted or failed durable `chain`/`graph` workflows appear in `/brl-subagent retry` (interrupted ones also in the boot recovery notice) and resume via `delegate_task({ resumeWorkflowId })`, skipping completed checkpoints and re-evaluating live policy; `stopped` and `completed` workflows cannot be resumed. Boot notices can be toggled with `/brl-subagent recovery` (`offer` or `off`).
 
 ## Reference
 
@@ -364,6 +364,7 @@ All settings configured through slash commands persist across sessions.
 | `approvalMode` | string | Config | Change approval mode: `"auto"`, `"writes"`, or `"always"` (`"always"` rejected in background). |
 | `force` | boolean | `false` | Downgrade capability pre-flight blocks to warnings (`outputFile` write conflicts remain errors). |
 | `retryRunId` | string | None | Re-run a failed or interrupted run using its recorded task and execution shape. |
+| `resumeWorkflowId` | string | None | Resume an interrupted or failed durable background `chain`/`graph` workflow by exact `workflowId` or unique 8+ hex prefix; completed checkpoints are skipped and live policy is re-evaluated for remaining nodes. |
 | `retryOnTimeout` | boolean | `false` | Retry a foreground run once on timeout (explicit per call; not restored on retries). |
 
 ### Further Documentation

@@ -11,7 +11,7 @@ metadata:
 
 This skill covers the **body only**. Process (branch per unit, target `dev`, merge
 commit — never squash) lives in the worktree skill's lifecycle. Release PRs
-(`dev` → `main`) follow `references/release-ritual.md` instead.
+(`release/vX.Y.Z` cut from `dev` → `main`) follow `references/release-ritual.md` instead.
 
 The body serves two readers: the **reviewer** (what to aim at) and the **release
 notes** (what shipped). Keep prose brief; use canonical naming

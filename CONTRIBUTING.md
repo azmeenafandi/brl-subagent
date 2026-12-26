@@ -11,9 +11,9 @@ brl-subagent is a [pi](https://github.com/earendil-works/pi) extension. Issues a
 
 ## Branch model
 
-- `main` — release branch. It only receives `dev → main` release merges.
-- `dev` — integration branch. **All pull requests target `dev`.**
-- Every task is developed in its own **git worktree** cut from `dev` — nothing is committed to `dev` directly.
+- `main` — release branch. It receives only release PR merges from `release/vX.Y.Z` (cut from `dev`), never direct `dev → main` merges.
+- `dev` — integration branch. **Task pull requests target `dev`.** Every code or task change is developed in its own **git worktree** cut from `dev`.
+- Direct-to-`dev` commits are reserved for the release/handoff protocol — handoff-only commits, re-creating the empty `## Unreleased` section after a release, and living-docs updates — while code/task changes go through worktrees.
 
 ## The workflow
 
