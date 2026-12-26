@@ -97,31 +97,31 @@ export function createAgentTools(deps: AgentToolsDeps = {}): ToolDefinition<any,
 			),
 		}),
 		execute: async (toolCallId, params) => {
-			if (params.workflowId) {
+			const handleWorkflowResult = async (rawWorkflowId: string) => {
 				const { readWorkflowRecord, resolveWorkflowId } = await import('./workflow-store');
 				const { formatWorkflowResult } = await import('./workflow-runner');
-				const resolution = resolveWorkflowId(params.workflowId);
-				if (resolution.kind === 'ambiguous') {
+				const wfResolution = resolveWorkflowId(rawWorkflowId);
+				if (wfResolution.kind === 'ambiguous') {
 					return {
 						content: [{
 							type: "text" as const,
-							text: `Workflow id prefix "${params.workflowId}" is ambiguous — matches: ${resolution.matches.join(', ')}`,
+							text: `Workflow id prefix "${rawWorkflowId}" is ambiguous — matches: ${wfResolution.matches.join(', ')}`,
 						}],
 						details: undefined,
 						isError: true,
 					};
 				}
-				if (resolution.kind === 'unresolved') {
+				if (wfResolution.kind === 'unresolved') {
 					return {
-						content: [{ type: "text" as const, text: `Workflow ${params.workflowId} not found` }],
+						content: [{ type: "text" as const, text: `Workflow ${rawWorkflowId} not found` }],
 						details: undefined,
 						isError: true,
 					};
 				}
-				const record = readWorkflowRecord(resolution.id);
+				const record = readWorkflowRecord(wfResolution.id);
 				if (!record) {
 					return {
-						content: [{ type: "text" as const, text: `Workflow ${resolution.id} not found` }],
+						content: [{ type: "text" as const, text: `Workflow ${wfResolution.id} not found` }],
 						details: undefined,
 						isError: true,
 					};
@@ -130,6 +130,10 @@ export function createAgentTools(deps: AgentToolsDeps = {}): ToolDefinition<any,
 					content: [{ type: "text" as const, text: formatWorkflowResult(record, params.verbose) }],
 					details: { workflow: record } as { workflow?: typeof record; structuredOutput?: Record<string, unknown> },
 				};
+			};
+
+			if (params.workflowId) {
+				return handleWorkflowResult(params.workflowId);
 			}
 
 			if (!params.agent_id) {
@@ -140,26 +144,54 @@ export function createAgentTools(deps: AgentToolsDeps = {}): ToolDefinition<any,
 				};
 			}
 
+			if (params.agent_id.startsWith('wf-')) {
+				return handleWorkflowResult(params.agent_id);
+			}
+
 			const { getAgent, resolveAgentId, findRetryLineage, isTerminalAgentStatus, RETRY_SCAN_WINDOW_MS, RETRY_SCAN_WINDOW_DAYS } = await import('./session-manager');
 			const { getTranscript } = await import('./transcript');
+			const { resolveWorkflowId } = await import('./workflow-store');
 
 			// The notices render the first 8 hex characters of an id; resolve a
 			// unique prefix before both the record read and the lineage lookup.
 			// Ambiguity fails closed — a guess here could report the wrong run.
 			const resolution = resolveAgentId(params.agent_id);
+			const wfResolution = resolveWorkflowId(params.agent_id);
 			if (resolution.kind === 'ambiguous') {
+				const extra = wfResolution.kind === 'resolved'
+					? [wfResolution.id]
+					: wfResolution.kind === 'ambiguous'
+						? wfResolution.matches
+						: [];
+				const matches = [...resolution.matches, ...extra];
+				const label = extra.length > 0 ? 'ID prefix' : 'Agent id prefix';
+				const scope = extra.length > 0 ? ' across agents and workflows' : '';
 				return {
 					content: [{
 						type: "text" as const,
-						text: `Agent id prefix "${params.agent_id}" is ambiguous — matches: ${resolution.matches.join(', ')}`,
+						text: `${label} "${params.agent_id}" is ambiguous${scope} — matches: ${matches.join(', ')}`,
 					}],
 					details: undefined,
 					isError: true,
 				};
 			}
-			// Anything that is not a full id or a matching 8-hex prefix keeps
-			// today's message — there is no id to resolve against the stores.
+			if (resolution.kind === 'resolved' && wfResolution.kind !== 'unresolved') {
+				const wfMatches = wfResolution.kind === 'resolved' ? [wfResolution.id] : wfResolution.matches;
+				return {
+					content: [{
+						type: "text" as const,
+						text: `ID prefix "${params.agent_id}" is ambiguous across agents and workflows — matches: ${[resolution.id, ...wfMatches].join(', ')}`,
+					}],
+					details: undefined,
+					isError: true,
+				};
+			}
+			// Anything that is not a full agent id or matching agent prefix falls
+			// back to workflows (D2); if both stores miss, keep today's message.
 			if (resolution.kind === 'unresolved') {
+				if (wfResolution.kind !== 'unresolved') {
+					return handleWorkflowResult(params.agent_id);
+				}
 				return {
 					content: [{ type: "text" as const, text: `Agent ${params.agent_id} not found` }],
 					details: undefined,
@@ -390,7 +422,7 @@ export function createAgentTools(deps: AgentToolsDeps = {}): ToolDefinition<any,
 		}),
 		execute: async (toolCallId, params, _signal, _onUpdate, ctx) => {
 			try {
-				if (params.workflowId) {
+				const handleWorkflowStop = async (rawWorkflowId: string) => {
 					if (!deps.stopWorkflow) {
 						return {
 							content: [{ type: "text" as const, text: "Workflow stop is not available in this context." }],
@@ -398,12 +430,15 @@ export function createAgentTools(deps: AgentToolsDeps = {}): ToolDefinition<any,
 							isError: true,
 						};
 					}
-					const report = await deps.stopWorkflow(params.workflowId);
+					const report = await deps.stopWorkflow(rawWorkflowId);
 					return {
 						content: [{ type: "text" as const, text: report.text }],
 						details: undefined,
 						...(report.isError ? { isError: true } : {}),
 					};
+				};
+				if (params.workflowId) {
+					return handleWorkflowStop(params.workflowId);
 				}
 				if (!params.agent_id) {
 					return {
@@ -411,6 +446,38 @@ export function createAgentTools(deps: AgentToolsDeps = {}): ToolDefinition<any,
 						details: undefined,
 						isError: true,
 					};
+				}
+				if (params.agent_id.startsWith('wf-')) {
+					return handleWorkflowStop(params.agent_id);
+				}
+				const { resolveAgentId } = await import('./session-manager');
+				const { resolveWorkflowId } = await import('./workflow-store');
+				const agentRes = resolveAgentId(params.agent_id);
+				const wfRes = resolveWorkflowId(params.agent_id);
+				if (agentRes.kind === 'resolved' && wfRes.kind !== 'unresolved') {
+					const wfMatches = wfRes.kind === 'resolved' ? [wfRes.id] : wfRes.matches;
+					return {
+						content: [{
+							type: "text" as const,
+							text: `ID prefix "${params.agent_id}" is ambiguous across agents and workflows — matches: ${[agentRes.id, ...wfMatches].join(', ')}. Nothing was stopped.`,
+						}],
+						details: undefined,
+						isError: true,
+					};
+				}
+				if (agentRes.kind === 'ambiguous' && wfRes.kind !== 'unresolved') {
+					const wfMatches = wfRes.kind === 'resolved' ? [wfRes.id] : wfRes.matches;
+					return {
+						content: [{
+							type: "text" as const,
+							text: `ID prefix "${params.agent_id}" is ambiguous across agents and workflows — matches: ${[...agentRes.matches, ...wfMatches].join(', ')}. Nothing was stopped.`,
+						}],
+						details: undefined,
+						isError: true,
+					};
+				}
+				if (agentRes.kind === 'unresolved' && wfRes.kind !== 'unresolved') {
+					return handleWorkflowStop(params.agent_id);
 				}
 				const report = await runDispatchStop(params.agent_id, ctx);
 				return {

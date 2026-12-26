@@ -71,6 +71,8 @@ export interface CompletionMessageDetails {
 		gitBranch?: string;
 		worktreeOutcome?: string;
 		errorMessage?: string;
+		diffFiles?: FileDiff[];
+		structuredOutput?: Record<string, unknown>;
 	}>;
 }
 

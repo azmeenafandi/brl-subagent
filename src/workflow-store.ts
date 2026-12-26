@@ -99,7 +99,9 @@ export interface WorkflowDispatchSnapshot {
 	worktreePolicy?: WorktreePolicy;
 	dryRun?: boolean;
 	sandbox: SandboxMode;
+	sandboxExplicit?: boolean;
 	sandboxNetwork: boolean;
+	sandboxNetworkExplicit?: boolean;
 	sandboxReadOnlyPaths?: string[];
 	preset?: string;
 	model?: string;
@@ -109,6 +111,7 @@ export interface WorkflowDispatchSnapshot {
 	approvalMode?: ApprovalMode;
 	force?: boolean;
 	priority?: Priority;
+	priorityExplicit?: boolean;
 	timeout?: number;
 	systemPrompt?: string;
 	inheritSystemPrompt?: boolean;

@@ -896,12 +896,8 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 
 			chainSuccess = countSubagentOutcomes(chainResults).failed === 0;
 
-			// D4: dryRun unconditionally discards ALL branches; clean non-dryRun prunes intermediate branches only.
-			if (globalParams.resolvedDryRun) {
-				for (const [repoRoot, branches] of allTrackedBranches) {
-					pruneIntermediateBranches(repoRoot, branches, undefined, log);
-				}
-			} else if (chainSuccess) {
+			// D4: clean non-dryRun prunes intermediate branches only (dryRun discards ALL in finally).
+			if (!globalParams.resolvedDryRun && chainSuccess) {
 				for (const [repoRoot, branches] of intermediateBranches) {
 					pruneIntermediateBranches(repoRoot, branches, undefined, log);
 				}
@@ -997,11 +993,6 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				details: chainDetails,
 			};
 		} catch (err) {
-			if (globalParams.resolvedDryRun) {
-				for (const [repoRoot, branches] of allTrackedBranches) {
-					pruneIntermediateBranches(repoRoot, branches, undefined, log);
-				}
-			}
 			// F7 (issue #65): err.message may embed absolute paths — sanitize
 			// BEFORE it reaches the main agent's context (tool result content +
 			// details.errorMessage). resolvedCwd is the validated subagent cwd.
@@ -1009,6 +1000,11 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			log.error("Chain mode crashed", { error: result.details.errorMessage });
 			return result;
 		} finally {
+			if (globalParams.resolvedDryRun) {
+				for (const [repoRoot, branches] of allTrackedBranches) {
+					pruneIntermediateBranches(repoRoot, branches, undefined, log);
+				}
+			}
 			// Issue #133: clear the status-bar mode breakdown — the dispatch is
 			// over (success or outer-catch crash).
 			state.modeContext = undefined;

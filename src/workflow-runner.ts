@@ -60,6 +60,7 @@ import {
 	type WorkflowStatus,
 } from "./workflow-store";
 import { pruneIntermediateBranches, type WorktreeParentRef } from "./worktree-lifecycle";
+import { readWorktreeState } from "./worktree-state";
 
 /** Session-manager mutators loaded lazily (keeps `architecture-rules` reader-API rule clean). */
 export interface WorkflowSessionManagerDeps extends SessionManagerSpawnDeps {
@@ -110,6 +111,7 @@ interface ActiveWorkflowState {
 	stopped: boolean;
 	runningAgentIds: Set<string>;
 	pendingWaiters: Map<string, () => void>;
+	slotWaiters: Set<() => void>;
 }
 
 const TERMINAL_EVENTS = ["subagent:completed", "subagent:failed", "subagent:stopped"] as const;
@@ -165,15 +167,43 @@ function buildWorkflowCompletionMessage(record: WorkflowRecord): CompletionMessa
 		lines.push(`- ${name}: ${node.status}${branch}${wt}${err}`);
 	}
 
-	if (record.dispatch.dryRun && primaryLeaf?.diffFiles && primaryLeaf.diffFiles.length > 0) {
-		const diffSummary = formatStructuredDiffSummary(primaryLeaf.diffFiles);
-		if (diffSummary) {
-			lines.push("");
-			lines.push(diffSummary);
+	const isMultiLeaf = leafNodes.length > 1;
+	if (record.dispatch.dryRun) {
+		if (isMultiLeaf) {
+			for (const leaf of leafNodes) {
+				if (leaf.diffFiles && leaf.diffFiles.length > 0) {
+					const diffSummary = formatStructuredDiffSummary(leaf.diffFiles);
+					if (diffSummary) {
+						const leafName = leaf.label ? `${leaf.id} ("${leaf.label}")` : leaf.id;
+						lines.push("");
+						lines.push(`[${leafName}] ${diffSummary}`);
+					}
+				}
+			}
+		} else if (primaryLeaf?.diffFiles && primaryLeaf.diffFiles.length > 0) {
+			const diffSummary = formatStructuredDiffSummary(primaryLeaf.diffFiles);
+			if (diffSummary) {
+				lines.push("");
+				lines.push(diffSummary);
+			}
 		}
 	}
 
-	if (primaryLeaf?.structuredOutput !== undefined) {
+	if (isMultiLeaf) {
+		for (const leaf of leafNodes) {
+			const leafName = leaf.label ? `${leaf.id} ("${leaf.label}")` : leaf.id;
+			if (leaf.structuredOutput !== undefined) {
+				lines.push("");
+				lines.push(`[${leafName}] ${formatStructuredOutputSummary(leaf.structuredOutput)}`);
+			} else if (leaf.finalOutput) {
+				const tail = leaf.finalOutput.length > 2000
+					? leaf.finalOutput.slice(-2000)
+					: leaf.finalOutput;
+				lines.push("");
+				lines.push(`Output [${leafName}]:\n${tail}`);
+			}
+		}
+	} else if (primaryLeaf?.structuredOutput !== undefined) {
 		lines.push("");
 		lines.push(formatStructuredOutputSummary(primaryLeaf.structuredOutput));
 	} else if (primaryLeaf?.finalOutput) {
@@ -183,6 +213,10 @@ function buildWorkflowCompletionMessage(record: WorkflowRecord): CompletionMessa
 		lines.push("");
 		lines.push(`Output:\n${tail}`);
 	}
+
+	const aggregatedDiffFiles = record.dispatch.dryRun
+		? leafNodes.flatMap((leaf) => leaf.diffFiles ?? [])
+		: [];
 
 	return {
 		customType: "subagent-completion",
@@ -197,7 +231,9 @@ function buildWorkflowCompletionMessage(record: WorkflowRecord): CompletionMessa
 			...(primaryLeaf?.workBranch ? { gitBranch: primaryLeaf.workBranch } : {}),
 			...(primaryLeaf?.worktreeOutcome ? { worktreeOutcome: primaryLeaf.worktreeOutcome } : {}),
 			...(record.dispatch.dryRun ? { dryRun: true } : {}),
-			...(record.dispatch.dryRun && primaryLeaf?.diffFiles ? { diffFiles: primaryLeaf.diffFiles } : {}),
+			...(record.dispatch.dryRun && (isMultiLeaf ? aggregatedDiffFiles.length > 0 : primaryLeaf?.diffFiles !== undefined)
+				? { diffFiles: isMultiLeaf ? aggregatedDiffFiles : primaryLeaf!.diffFiles }
+				: {}),
 			...(primaryLeaf?.structuredOutput !== undefined
 				? { structuredOutput: primaryLeaf.structuredOutput }
 				: {}),
@@ -210,6 +246,8 @@ function buildWorkflowCompletionMessage(record: WorkflowRecord): CompletionMessa
 				...(n.workBranch ? { gitBranch: n.workBranch } : {}),
 				...(n.worktreeOutcome ? { worktreeOutcome: n.worktreeOutcome } : {}),
 				...(n.errorMessage ? { errorMessage: n.errorMessage } : {}),
+				...(record.dispatch.dryRun && n.diffFiles ? { diffFiles: n.diffFiles } : {}),
+				...(n.structuredOutput !== undefined ? { structuredOutput: n.structuredOutput } : {}),
 			})),
 		},
 	};
@@ -283,16 +321,49 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 	const { pi, log, state } = rt;
 	const activeWorkflows = new Map<string, ActiveWorkflowState>();
 	const settlementWaiters = new Map<string, Set<() => void>>();
+	const globalSettlementWaiters = new Set<() => void>();
 
 	const subscriptions: Array<{ type: (typeof TERMINAL_EVENTS)[number]; listener: SubagentEventListener }> = [];
 	let subscribed = false;
 	let released = false;
 
+	const flushGlobalWaiters = (): void => {
+		if (globalSettlementWaiters.size === 0) return;
+		const waiters = [...globalSettlementWaiters];
+		globalSettlementWaiters.clear();
+		for (const fn of waiters) fn();
+	};
+
+	const flushSlotWaiters = (active: ActiveWorkflowState): void => {
+		if (active.slotWaiters.size === 0) return;
+		const waiters = [...active.slotWaiters];
+		active.slotWaiters.clear();
+		for (const fn of waiters) fn();
+	};
+
 	const notifyWaiters = (agentId: string): void => {
 		const waiters = settlementWaiters.get(agentId);
-		if (!waiters) return;
-		settlementWaiters.delete(agentId);
-		for (const fn of waiters) fn();
+		if (waiters) {
+			settlementWaiters.delete(agentId);
+			for (const fn of waiters) fn();
+		}
+		flushGlobalWaiters();
+	};
+
+	const waitForSlotOrStop = (active: ActiveWorkflowState): Promise<void> => {
+		if (active.stopped || released) return Promise.resolve();
+		return new Promise((resolve) => {
+			let done = false;
+			const finish = (): void => {
+				if (done) return;
+				done = true;
+				globalSettlementWaiters.delete(finish);
+				active.slotWaiters.delete(finish);
+				resolve();
+			};
+			globalSettlementWaiters.add(finish);
+			active.slotWaiters.add(finish);
+		});
 	};
 
 	const ensureSubscribed = (): void => {
@@ -324,6 +395,10 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 			for (const fn of waiters) fn();
 		}
 		settlementWaiters.clear();
+		flushGlobalWaiters();
+		for (const active of activeWorkflows.values()) {
+			flushSlotWaiters(active);
+		}
 	}
 
 	function persistRecord(record: WorkflowRecord): void {
@@ -400,18 +475,18 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 		const d = record.dispatch;
 		const base: DelegateTaskParams = {
 			cwd: d.cwd,
-			gitMode: d.gitMode,
+			...(d.gitModeExplicit ? { gitMode: d.gitMode } : {}),
 			...(d.worktreePolicy ? { worktreePolicy: d.worktreePolicy } : {}),
 			...(d.dryRun ? { dryRun: true } : {}),
-			sandbox: d.sandbox,
-			sandboxNetwork: d.sandboxNetwork,
+			...(d.sandboxExplicit ? { sandbox: d.sandbox } : {}),
+			...(d.sandboxNetworkExplicit ? { sandboxNetwork: d.sandboxNetwork } : {}),
 			...(d.sandboxReadOnlyPaths ? { sandboxReadOnlyPaths: d.sandboxReadOnlyPaths } : {}),
 			...(d.preset ? { preset: d.preset } : {}),
 			...(d.model ? { model: d.model } : {}),
 			...(d.thinkingLevel !== undefined ? { thinkingLevel: d.thinkingLevel } : {}),
 			...(d.approvalMode ? { approvalMode: d.approvalMode } : {}),
 			...(d.force ? { force: true } : {}),
-			...(d.priority ? { priority: d.priority } : {}),
+			...(d.priorityExplicit !== false && d.priority ? { priority: d.priority } : {}),
 			...(d.timeout !== undefined ? { timeout: d.timeout } : {}),
 			...(d.systemPrompt !== undefined ? { systemPrompt: d.systemPrompt } : {}),
 			...(d.inheritSystemPrompt !== undefined ? { inheritSystemPrompt: d.inheritSystemPrompt } : {}),
@@ -424,21 +499,29 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 			background: true,
 		};
 		if (record.kind === "chain") {
-			base.chain = record.nodes.map((n) => ({
-				task: n.taskTemplate,
-				...n.unitParams,
-				priority: undefined,
-			}));
+			base.chain = record.nodes.map((n) => {
+				const { priority, ...rest } = n.unitParams;
+				return {
+					task: n.taskTemplate,
+					...rest,
+					...(priority && ["critical", "high", "normal", "low"].includes(priority)
+						? { priority: priority as Priority }
+						: {}),
+				};
+			});
 		} else {
-			base.graph = record.nodes.map((n) => ({
-				id: n.id,
-				dependsOn: [...n.dependsOn],
-				task: n.taskTemplate,
-				...n.unitParams,
-				...(n.unitParams.priority && ["critical", "high", "normal", "low"].includes(n.unitParams.priority)
-					? { priority: n.unitParams.priority as Priority }
-					: { priority: undefined }),
-			}));
+			base.graph = record.nodes.map((n) => {
+				const { priority, ...rest } = n.unitParams;
+				return {
+					id: n.id,
+					dependsOn: [...n.dependsOn],
+					task: n.taskTemplate,
+					...rest,
+					...(priority && ["critical", "high", "normal", "low"].includes(priority)
+						? { priority: priority as Priority }
+						: {}),
+				};
+			});
 		}
 		return base;
 	}
@@ -479,6 +562,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 			stopped: false,
 			runningAgentIds: new Set(),
 			pendingWaiters: new Map(),
+			slotWaiters: new Set(),
 		};
 		activeWorkflows.set(record.id, active);
 		ensureSubscribed();
@@ -489,20 +573,31 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 		const workflowPriority: Priority = record.dispatch.priority ?? DEFAULT_PRIORITY;
 		const resolvedCap = effectiveMaxConcurrency ?? state.config.maxParallel;
 		const concurrencyCap = resolvedCap > 0 ? resolvedCap : Math.max(1, record.nodes.length);
+		let pendingSpawns = 0;
+		const hasGlobalCapacity = (): boolean =>
+			resolvedCap > 0 ? state.activeSubagents + pendingSpawns < resolvedCap : true;
 
 		try {
 			const sm = await deps.loadSessionManager();
 			const inFlight = new Set<Promise<void>>();
 			const inFlightNodeIds = new Set<string>();
 
-			const launchNode = async (node: WorkflowNodeRecord): Promise<void> => {
+			const launchNode = async (node: WorkflowNodeRecord, reservedSlot: boolean): Promise<void> => {
+				const releaseReservedSlot = (): void => {
+					if (reservedSlot) {
+						reservedSlot = false;
+						pendingSpawns = Math.max(0, pendingSpawns - 1);
+					}
+				};
 				if (active.stopped) {
+					releaseReservedSlot();
 					node.status = "stopped";
 					persistRecord(record);
 					return;
 				}
 				const unit = unitByNodeId.get(node.id);
 				if (!unit) {
+					releaseReservedSlot();
 					node.status = "failed";
 					node.errorMessage = `Internal error: missing pre-validated unit metadata for node "${node.id}".`;
 					node.errorCategory = "crash";
@@ -530,6 +625,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 					const prevUpstream = prev && prev.status === "completed" ? upstreams.get(prev.id) : undefined;
 					const res = interpolateChainTask(node.taskTemplate, prevUpstream);
 					if (!res.ok) {
+						releaseReservedSlot();
 						node.status = "failed";
 						node.errorMessage = res.error;
 						node.errorCategory = "exit_error";
@@ -541,6 +637,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 				} else {
 					const res = interpolateGraphTask(node.taskTemplate, upstreams, knownNodeIds);
 					if (!res.ok) {
+						releaseReservedSlot();
 						node.status = "failed";
 						node.errorMessage = res.error;
 						node.errorCategory = "exit_error";
@@ -648,6 +745,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 						...(policySnapshot ? { policy: policySnapshot } : {}),
 					});
 				} catch (err) {
+					releaseReservedSlot();
 					node.status = active.stopped ? "stopped" : "failed";
 					node.completedAt = new Date().toISOString();
 					node.errorMessage = err instanceof Error ? err.message : String(err);
@@ -659,6 +757,37 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 
 				const agentId = spawned.identity.id;
 				node.agentId = agentId;
+				// P1-3: Persist workBranch/repoRoot immediately on spawn so stop/SIGKILL
+				// never loses track of a non-leaf branch (including dryRun cleanup).
+				const wtState = readWorktreeState(agentId);
+				if (wtState.state === "ok") {
+					if (wtState.record.workBranch) node.workBranch = wtState.record.workBranch;
+					if (wtState.record.repoRoot) node.repoRoot = wtState.record.repoRoot;
+				}
+				releaseReservedSlot();
+
+				// P1-4: If stopWorkflow ran while startBackgroundAgent was awaiting,
+				// stop the newly spawned child immediately instead of orphaning it.
+				if (active.stopped) {
+					persistRecord(record);
+					try {
+						const stoppedAgent = await sm.stopAgent(agentId);
+						if (stoppedAgent?.result?.gitBranch) node.workBranch = stoppedAgent.result.gitBranch;
+						if (stoppedAgent?.result?.commitSha) node.commitSha = stoppedAgent.result.commitSha;
+						if (stoppedAgent?.result?.worktreeOutcome) node.worktreeOutcome = stoppedAgent.result.worktreeOutcome;
+					} catch (err) {
+						log.warn("launchNode: stopAgent after mid-spawn stop threw", {
+							workflowId: record.id,
+							agentId,
+							error: err instanceof Error ? err.message : String(err),
+						});
+					}
+					node.status = "stopped";
+					node.completedAt = new Date().toISOString();
+					persistRecord(record);
+					return;
+				}
+
 				active.runningAgentIds.add(agentId);
 				persistRecord(record);
 
@@ -666,6 +795,10 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 				active.runningAgentIds.delete(agentId);
 
 				if (active.stopped) {
+					const stoppedResult = settledAgent?.result;
+					if (stoppedResult?.gitBranch) node.workBranch = stoppedResult.gitBranch;
+					if (stoppedResult?.commitSha) node.commitSha = stoppedResult.commitSha;
+					if (stoppedResult?.worktreeOutcome) node.worktreeOutcome = stoppedResult.worktreeOutcome;
 					node.status = "stopped";
 					node.completedAt = new Date().toISOString();
 					persistRecord(record);
@@ -724,18 +857,30 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 						!inFlightNodeIds.has(n.id) &&
 						n.dependsOn.every((depId) => record.nodes.find((c) => c.id === depId)?.status === "completed"),
 				);
-				while (!active.stopped && ready.length > 0 && inFlight.size < concurrencyCap) {
+				while (!active.stopped && ready.length > 0 && inFlight.size < concurrencyCap && hasGlobalCapacity()) {
 					const next = ready.shift()!;
+					const reserved = resolvedCap > 0;
+					if (reserved) pendingSpawns += 1;
 					inFlightNodeIds.add(next.id);
-					const promise = launchNode(next).finally(() => {
+					const promise = launchNode(next, reserved).finally(() => {
 						inFlight.delete(promise);
 						inFlightNodeIds.delete(next.id);
 					});
 					inFlight.add(promise);
 				}
 
-				if (inFlight.size === 0) break;
-				await Promise.race(inFlight);
+				if (inFlight.size === 0) {
+					if (ready.length > 0 && !hasGlobalCapacity() && !active.stopped) {
+						await waitForSlotOrStop(active);
+						continue;
+					}
+					break;
+				}
+				if (ready.length > 0 && !hasGlobalCapacity()) {
+					await Promise.race([...inFlight, waitForSlotOrStop(active)]);
+				} else {
+					await Promise.race(inFlight);
+				}
 			}
 
 			if (inFlight.size > 0) {
@@ -802,7 +947,11 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 
 		const rawChain: SubTaskParams[] = kind === "chain" ? (params.chain ?? []) : [];
 		const rawGraph: GraphTask[] = kind === "graph" ? (params.graph ?? []) : [];
-		const unitCount = kind === "chain" ? rawChain.length : rawGraph.length;
+		const activeChainEntries = rawChain
+			.map((step, index) => ({ step, index, id: `step-${index + 1}` }))
+			.filter((entry) => !isResume || !completedIds.has(entry.id));
+		const activeGraphEntries = rawGraph.filter((n) => !isResume || !completedIds.has(n.id));
+		const unitCount = kind === "chain" ? activeChainEntries.length : activeGraphEntries.length;
 
 		const pro = runModePrologue({
 			params,
@@ -812,7 +961,9 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 			label: kind === "chain" ? "Chain" : "Graph",
 			units: unitCount,
 			hasPerUnitOutputSchema:
-				kind === "chain" ? anyUnitHasOutputSchema(rawChain) : anyUnitHasOutputSchema(rawGraph),
+				kind === "chain"
+					? anyUnitHasOutputSchema(activeChainEntries.map((e) => e.step))
+					: anyUnitHasOutputSchema(activeGraphEntries),
 			...(kind === "graph"
 				? {
 						beforeCost: () => {
@@ -837,18 +988,11 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 			}
 		}
 
-		// Re-evaluate live Policy-as-Code (#704) fresh for all remaining (non-completed) nodes (D8).
-		const activeChainUnits = isResume
-			? rawChain.filter((_, i) => !completedIds.has(`step-${i + 1}`))
-			: rawChain;
-		const activeGraphUnits = isResume
-			? rawGraph.filter((n) => !completedIds.has(n.id))
-			: rawGraph;
-
+		// Re-evaluate live Policy-as-Code (#704) fresh ONLY for remaining (non-completed) nodes (D8).
 		const unitPass =
 			kind === "chain"
 				? validateUnitPrePass({
-						units: rawChain,
+						units: activeChainEntries,
 						label: "Chain",
 						gitMode: globalParams.resolvedGitMode,
 						gitModeExplicit: globalParams.gitModeExplicit,
@@ -866,15 +1010,15 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 							gitMode: globalParams.resolvedGitMode,
 							gitModeExplicit: globalParams.gitModeExplicit,
 						},
-						declaredThinkingLevel: (step) => step.thinkingLevel,
-						merge: (step) => mergeSubTaskParams(globalParams, step, state.config.maxThinkingLevel),
-						describe: (_step, merged, i) => ({
-							prefix: `Step ${i + 1} ("${displayTaskName(merged)}")`,
-							logContext: { step: i + 1 },
+						declaredThinkingLevel: (entry) => entry.step.thinkingLevel,
+						merge: (entry) => mergeSubTaskParams(globalParams, entry.step, state.config.maxThinkingLevel),
+						describe: (entry, merged) => ({
+							prefix: `Step ${entry.index + 1} ("${displayTaskName(merged)}")`,
+							logContext: { step: entry.index + 1 },
 						}),
 				  })
 				: validateUnitPrePass({
-						units: rawGraph,
+						units: activeGraphEntries,
 						label: "Graph",
 						gitMode: globalParams.resolvedGitMode,
 						gitModeExplicit: globalParams.gitModeExplicit,
@@ -905,8 +1049,6 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 
 		// Ensure no remaining unit attempts approvalMode: "always" in background.
 		for (let i = 0; i < unitPass.units.length; i++) {
-			const unitId = kind === "chain" ? `step-${i + 1}` : rawGraph[i].id;
-			if (isResume && completedIds.has(unitId)) continue;
 			const rej = rejectApprovalAlwaysInBackground(globalParams.resolvedApprovalMode);
 			if (rej) return rej;
 		}
@@ -923,8 +1065,6 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 
 		for (let i = 0; i < unitPass.units.length; i++) {
 			const u = unitPass.units[i];
-			const unitId = kind === "chain" ? `step-${i + 1}` : rawGraph[i].id;
-			if (isResume && completedIds.has(unitId)) continue;
 			if (!u.policy) continue;
 			const stepModel = deps.resolveStepModel(ctx, u.merged.model, subagentModel);
 			const modelErr = checkPolicyModelForDispatch(u.policy, `${stepModel.provider}/${stepModel.id}`);
@@ -933,13 +1073,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 
 		// D8: Throttle in-flight wave nodes to effective maxConcurrency; refuse pre-spawn
 		// ONLY when activeSubagents >= maxConcurrency leaves zero capacity to start wave 1.
-		const activePolicyUnits = isResume
-			? unitPass.units.filter((_, i) => {
-					const unitId = kind === "chain" ? `step-${i + 1}` : rawGraph[i].id;
-					return !completedIds.has(unitId);
-			  })
-			: unitPass.units;
-		const tightPolicy = tightestConcurrencyPolicy([pro.policy, ...activePolicyUnits.map((u) => u.policy)]);
+		const tightPolicy = tightestConcurrencyPolicy([pro.policy, ...unitPass.units.map((u) => u.policy)]);
 		const effConcurrency = tightPolicy
 			? effectiveForegroundConcurrency(state.config.maxParallel, tightPolicy)
 			: { value: state.config.maxParallel };
@@ -950,8 +1084,6 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 				`Cannot start background ${kind} workflow: active subagents (${state.activeSubagents}) already fill effective concurrency limit (${effectiveMaxConcurrency})${source}.`,
 			);
 		}
-		void activeChainUnits;
-		void activeGraphUnits;
 
 		const now = new Date().toISOString();
 		const workflowPriority: Priority =
@@ -999,7 +1131,9 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 						...(globalParams.resolvedWorktreePolicy ? { worktreePolicy: globalParams.resolvedWorktreePolicy } : {}),
 						...(globalParams.resolvedDryRun ? { dryRun: true } : {}),
 						sandbox: globalParams.resolvedSandbox,
+						sandboxExplicit: params.sandbox !== undefined,
 						sandboxNetwork: globalParams.resolvedSandboxNetwork,
+						sandboxNetworkExplicit: params.sandboxNetwork !== undefined,
 						...(globalParams.resolvedSandboxReadOnlyPaths
 							? { sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths }
 							: {}),
@@ -1011,6 +1145,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 						...(params.approvalMode ? { approvalMode: globalParams.resolvedApprovalMode } : {}),
 						...(params.force ? { force: true } : {}),
 						priority: workflowPriority,
+						priorityExplicit: params.priority !== undefined,
 						...(params.timeout !== undefined ? { timeout: params.timeout } : {}),
 						...(params.systemPrompt !== undefined ? { systemPrompt: params.systemPrompt } : {}),
 						...(params.inheritSystemPrompt !== undefined ? { inheritSystemPrompt: params.inheritSystemPrompt } : {}),
@@ -1072,7 +1207,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 		>();
 		for (let i = 0; i < unitPass.units.length; i++) {
 			const u = unitPass.units[i];
-			const nodeId = kind === "chain" ? `step-${i + 1}` : rawGraph[i].id;
+			const nodeId = kind === "chain" ? activeChainEntries[i].id : activeGraphEntries[i].id;
 			unitByNodeId.set(nodeId, {
 				cwd: u.cwd,
 				outputFile: u.outputFile,
@@ -1204,6 +1339,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 
 		if (active) {
 			active.stopped = true;
+			flushSlotWaiters(active);
 		}
 
 		const sm = await deps.loadSessionManager();

@@ -71,6 +71,7 @@ import { unlinkWorktreeShares } from "./worktree-provision";
 import {
 	buildWorktreeStateNotice,
 	cleanupRecordedWorktree,
+	readWorktreeState,
 	reconcileWorktreeStates,
 	sweepWorktreeStates,
 	type WorktreeCleanupDeps,
@@ -466,6 +467,17 @@ export function createBootRecovery(rt: RuntimeContext): BootRecovery {
 			record.interruptedAt = now;
 			record.updatedAt = now;
 			for (const node of record.nodes) {
+				if (node.agentId && (!node.workBranch || !node.repoRoot)) {
+					try {
+						const wt = readWorktreeState(node.agentId);
+						if (wt.state === "ok") {
+							if (!node.workBranch && wt.record.workBranch) node.workBranch = wt.record.workBranch;
+							if (!node.repoRoot && wt.record.repoRoot) node.repoRoot = wt.record.repoRoot;
+						}
+					} catch {
+						// Best-effort snapshot before reconcileWorktreeStatesAtBoot deletes records.
+					}
+				}
 				if (node.status === "running") {
 					node.status = "interrupted";
 				}
@@ -500,9 +512,17 @@ export function createBootRecovery(rt: RuntimeContext): BootRecovery {
 		}
 		const cleanupDeps = worktreeCleanupDeps();
 		for (const node of record.nodes) {
+			let wtRecord: { workBranch?: string; repoRoot?: string } | undefined;
+			let cleaned: ReturnType<typeof cleanupRecordedWorktree> | undefined;
 			if (node.agentId) {
 				// Pre-claim so abandoning never emits a completion wake.
 				claimTerminalNotice(node.agentId);
+				try {
+					const wt = readWorktreeState(node.agentId);
+					if (wt.state === "ok") wtRecord = wt.record;
+				} catch {
+					wtRecord = undefined;
+				}
 				try {
 					sm?.updateAgentStatus(node.agentId, "stopped");
 				} catch {
@@ -519,14 +539,21 @@ export function createBootRecovery(rt: RuntimeContext): BootRecovery {
 					// Best-effort.
 				}
 				try {
-					cleanupRecordedWorktree(node.agentId, cleanupDeps);
+					cleaned = cleanupRecordedWorktree(node.agentId, cleanupDeps);
 				} catch {
 					// Best-effort.
 				}
 			}
-			if (record.dispatch.dryRun && node.repoRoot && node.workBranch) {
+			const branchToDelete =
+				node.workBranch ??
+				wtRecord?.workBranch ??
+				(cleaned && (cleaned.status === "cleaned" || cleaned.status === "failed") ? cleaned.workBranch : undefined);
+			const repoRootToUse = node.repoRoot ?? wtRecord?.repoRoot;
+			if (branchToDelete && !node.workBranch) node.workBranch = branchToDelete;
+			if (repoRootToUse && !node.repoRoot) node.repoRoot = repoRootToUse;
+			if (record.dispatch.dryRun && repoRootToUse && branchToDelete) {
 				try {
-					deleteBranch(node.repoRoot, node.workBranch);
+					deleteBranch(repoRootToUse, branchToDelete);
 				} catch {
 					// Best-effort dry-run branch cleanup.
 				}

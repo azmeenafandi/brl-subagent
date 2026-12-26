@@ -8,6 +8,11 @@ import { buildRecoveryNotice, collectInterruptedWorkflows, offeredInterruptedWor
 import { createRuntime } from "../runtime";
 import { __setScratchRoot } from "../scratch-spawn";
 import { readWorkflowRecord, writeWorkflowRecord } from "../workflow-store";
+import {
+	__setWorktreeStateDir,
+	clearWorktreeState,
+	writeWorktreeState,
+} from "../worktree-state";
 
 function git(cwd: string, args: string[]): string {
 	return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -167,5 +172,81 @@ describe("workflow boot recovery & abandon (#705 M2 Falsifier #3)", () => {
 		expect(notice.details.count).toBe(1);
 		expect(notice.content).not.toContain("workflow");
 		expect(notice.content).toContain("Interrupted subagent run detected (1):");
+	});
+
+	it("snapshots workBranch from WorktreeRecord at boot and deletes dryRun branch on abandon even after record removal (P1-3)", async () => {
+		const pi = { sendMessage: vi.fn(), appendEntry: vi.fn() };
+		const rt = createRuntime(pi as never);
+		const boot = createBootRecovery(rt);
+		const now = new Date().toISOString();
+		const branchName = "brl-subagent-sigkill-nonleaf";
+		const agentId = "agent-sigkill-dry-1";
+		__setWorktreeStateDir(join(scratch, "wt-state"));
+
+		try {
+			git(repo, ["branch", branchName]);
+			expect(
+				writeWorktreeState({
+					version: 1,
+					runId: agentId,
+					kind: "background",
+					owner: { pid: 999999, start: "1" },
+					repoRoot: repo,
+					worktreePath: join(scratch, "missing-wt"),
+					relativeCwd: "",
+					workBranch: branchName,
+					sharedLinks: [],
+					base: { sha: git(repo, ["rev-parse", "HEAD"]), detached: false, branch: "main" },
+					createdAt: now,
+				}),
+			).toBe(true);
+			writeWorkflowRecord({
+				version: 1,
+				id: "wf-drysigkill01",
+				kind: "chain",
+				status: "running",
+				owner: { pid: 999999, startToken: "1" },
+				createdAt: now,
+				updatedAt: now,
+				dispatch: {
+					cwd: repo,
+					gitMode: "worktree",
+					gitModeExplicit: true,
+					dryRun: true,
+					sandbox: "none",
+					sandboxNetwork: false,
+					completionNotify: "all",
+					recoveryPosture: "offer",
+				},
+				nodes: [
+					{
+						id: "step-1",
+						index: 0,
+						dependsOn: [],
+						taskTemplate: "Non-leaf dryRun node",
+						unitParams: {},
+						status: "running",
+						agentId,
+						attempts: 1,
+						// Deliberately no workBranch/repoRoot yet (simulating SIGKILL before settlement).
+					},
+				],
+			});
+
+			expect(boot.reconcileWorkflowsAtBoot()).toBe(1);
+			const afterBoot = readWorkflowRecord("wf-drysigkill01")!;
+			expect(afterBoot.nodes[0].workBranch).toBe(branchName);
+			expect(afterBoot.nodes[0].repoRoot).toBe(repo);
+
+			// Simulate reconcileWorktreeStatesAtBoot deleting the WorktreeRecord before abandonWorkflow runs.
+			clearWorktreeState(agentId);
+
+			const abandoned = await boot.abandonWorkflow({ cwd: repo } as never, "wf-drysigkill01");
+			expect(abandoned).toBe(true);
+			expect(git(repo, ["branch", "--list", branchName])).toBe("");
+			expect(readWorkflowRecord("wf-drysigkill01")?.status).toBe("stopped");
+		} finally {
+			__setWorktreeStateDir(".pi/worktree-state");
+		}
 	});
 });
