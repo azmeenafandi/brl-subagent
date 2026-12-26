@@ -833,7 +833,7 @@ const SEED_STATES = { 548: "OPEN", 550: "OPEN", 556: "OPEN", 557: "OPEN", 558: "
 /** The live log starts at the 2026-12-05 entries: its first window is proof-and-resume, and
  * dispatch-proof (the last window) references only #658 and #665. The pre-2026-12-01 rows live in
  * the paired archive files, whose first window is settle-handlers with the original SEED_STATES. */
-const LIVE_SEED_STATES = { 658: "CLOSED", 665: "OPEN" };
+const LIVE_SEED_STATES = { 658: "CLOSED", 665: "CLOSED" };
 
 function statesFile(dir: string, states: Record<string, string> = SEED_STATES): string {
 	const path = join(dir, "states.json");
