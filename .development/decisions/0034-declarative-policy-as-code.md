@@ -41,6 +41,6 @@ Milestone 1 delivered the policy core and pre-spawn wiring; Milestone 2 delivere
 
 ## Consequences
 
-- Adds no runtime dependencies and no new `src/` module; `policy.ts` remains the public facade over schema, loader, merge, evaluator, and snapshot formatting.
+- Adds no runtime dependencies and no new `src/` module; `policy.ts` remains the public facade over schema, loader, merge, evaluator, and snapshot formatting. *(Update 2026-12-26: #704 actually added `src/policy.ts` plus `policy-schema.ts`, `policy-loader.ts`, `policy-merge.ts`, `policy-eval.ts`, and `policy-snapshot.ts`; the public facade is `policy.ts`.)*
 - Fail-open `package.json` flags (`processChecks`, `backgroundGuard`, `worktreeShare`, `sandboxReadOnlyPaths`, `sandboxDockerImage`) remain unchanged.
 - With neither policy file present, every dispatch, result, and wake payload remains byte-identical to prior behavior.

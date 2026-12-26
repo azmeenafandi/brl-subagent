@@ -13,7 +13,7 @@ The architecture document had grown to 923 lines organized by delivery phase, st
 - The architecture doc is lean, version-free, and current-state.
 - Its module map is generated from each module's `// Purpose:` first line and CI-checked.
 - Structural invariants are executable fitness functions over the import graph: no runtime cycles, entry-point confinement, the `types`→`schema` type-only direction, the pure-helper boundary, process-execution confinement, the runtime-dependency allowlist, and the session-manager reader API.
-- History stays in ROADMAP/TASKS/git.
+- History stays in ROADMAP/TASKS/git. *(Update 2026-12-26: ROADMAP and TASKS were archived to `.development/archive/` by issue #719 / PR #720; shipped history now lives in `CHANGELOG.md` and git, with durable rationale in issues, PRs, and ADRs.)*
 
 ## Consequences
 
