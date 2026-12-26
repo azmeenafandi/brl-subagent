@@ -1,13 +1,13 @@
 /**
  * Types for the TS 7 AST adapter (`scripts/ts-ast.mjs`). Re-exports the node
- * types and predicate signatures from `typescript/unstable/ast` so the guard
- * tests can type their walks without importing the unstable path directly (and
+ * types and predicate signatures from `typescript/ast` so the guard tests can
+ * type their walks without importing the TypeScript subpath directly (and
  * without falling back to `any`). See `.development/decisions/0013-typescript-7-unstable-ast.md`.
  */
 
-import type { SourceFile } from "typescript/unstable/ast";
+import type { SourceFile } from "typescript/ast";
 
-export { SyntaxKind } from "typescript/unstable/ast";
+export { SyntaxKind } from "typescript/ast";
 export type {
 	ArrayLiteralExpression,
 	BinaryExpression,
@@ -15,7 +15,7 @@ export type {
 	ImportClause,
 	Node,
 	SourceFile,
-} from "typescript/unstable/ast";
+} from "typescript/ast";
 export {
 	isArrayLiteralExpression,
 	isBinaryExpression,
@@ -39,7 +39,7 @@ export {
 	isSwitchStatement,
 	isTemplateExpression,
 	isTypeNode,
-} from "typescript/unstable/ast/is";
+} from "typescript/ast/is";
 
 /**
  * Parse in-memory sources through one synthetic TypeScript project, returning a
@@ -60,4 +60,4 @@ export const SUBSTITUTION: string;
  * concatenation) to the text its static parts produce. Substitutions and
  * unknown operands collapse to `SUBSTITUTION`.
  */
-export function flattenLiteralText(node: import("typescript/unstable/ast").Node): string;
+export function flattenLiteralText(node: import("typescript/ast").Node): string;

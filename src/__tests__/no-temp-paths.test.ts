@@ -35,7 +35,7 @@
  * `src` outside `__tests__` is covered, because tests legitimately build
  * fixtures with `os.tmpdir()` and the shipped artifact is `src/` minus
  * `__tests__`. TypeScript 7 here has no compiler API on its root export
- * (`scripts/ts-ast.mjs` is the one adapter over the unstable subpaths), and none
+ * (`scripts/ts-ast.mjs` is the one adapter over the TypeScript AST subpaths), and none
  * of these limits is a syntax question anyway.
  */
 
