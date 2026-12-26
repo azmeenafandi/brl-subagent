@@ -255,6 +255,8 @@ export interface TaskTemplate {
 	preset?: string;
 	thinkingLevel?: string;
 	outputFile?: string;
+	/** Issue #728 / #705 M1: inline JSON Schema object for typed structured output. */
+	outputSchema?: Record<string, unknown>;
 	timeout?: number;
 	tools?: string[];
 	excludeTools?: string[];

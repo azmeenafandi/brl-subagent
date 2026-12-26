@@ -15,7 +15,9 @@ import {
 	checkChangelog,
 	checkReleasedImmutability,
 	compareSemver,
+	parseChangelogSkipMarkers,
 	parseSections,
+	parseUnreleasedChangelogCoverage,
 	selectNewestReleaseTag,
 } from "../lib/changelog.mjs";
 import { main, parseArgs } from "../check-changelog.mjs";
@@ -471,5 +473,96 @@ describe("released-changelog immutability guard (#727)", () => {
 		} finally {
 			rmSync(repo, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("changelog-skip HTML comment policy (#728)", () => {
+	it("permits valid <!-- changelog-skip: #N reason --> under ## Unreleased on dev", () => {
+		const text = [
+			"# Changelog",
+			"",
+			"## Unreleased",
+			"",
+			"- Real entry (PR #730).",
+			"<!-- changelog-skip: #731 internal tooling cleanup -->",
+			"",
+			"## [2.9.2] - 2026-12-02",
+			"",
+			"- Shipped change.",
+			"",
+		].join("\n");
+		expect(checkChangelog(text, { version: "2.9.2", branch: "dev" }).problems).toEqual([]);
+		const cov = parseUnreleasedChangelogCoverage(text);
+		expect(cov.hasUnreleased).toBe(true);
+		expect([...cov.mentionedPrs]).toEqual([730]);
+		expect(cov.validSkips.get(731)).toMatchObject({ pr: 731, reason: "internal tooling cleanup" });
+		expect(cov.invalidSkips).toEqual([]);
+	});
+
+	it("FALSIFIER: rejects any <!-- changelog-skip: ... --> comment left on main (both checkChangelog and CLI --branch main)", () => {
+		const leakedOnMain = [
+			"# Changelog",
+			"",
+			"## [2.9.2] - 2026-12-02",
+			"",
+			"- Shipped change.",
+			"<!-- changelog-skip: #731 forgot to strip before cut -->",
+			"",
+		].join("\n");
+		const res = checkChangelog(leakedOnMain, { version: "2.9.2", branch: "main" });
+		expect(res.problems.map((p) => p.code)).toEqual(["changelog-skip-on-main"]);
+		expect(res.problems[0].message).toContain("line 6");
+
+		const dir = mkdtempSync(join(tmpdir(), "check-changelog-skip-main-"));
+		try {
+			writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "pkg", version: "2.9.2" }));
+			writeFileSync(join(dir, "CHANGELOG.md"), leakedOnMain);
+			const cliRes = spawnSync(process.execPath, [CLI, "--branch", "main", "--no-immutability"], {
+				cwd: dir,
+				encoding: "utf8",
+			});
+			expect(cliRes.status).toBe(1);
+			expect(cliRes.stderr).toContain("changelog-skip-on-main");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects malformed skip comments (missing reason / missing #N / unclosed) and skip comments outside ## Unreleased on dev", () => {
+		const badOnDev = [
+			"# Changelog",
+			"",
+			"## Unreleased",
+			"",
+			"<!-- changelog-skip: #731 -->",
+			"<!-- changelog-skip: 732 missing hash -->",
+			"<!-- changelog-skip: #733 unclosed",
+			"",
+			"## [2.9.2] - 2026-12-02",
+			"",
+			"- Shipped change.",
+			"<!-- changelog-skip: #700 misplaced in released section -->",
+			"",
+		].join("\n");
+		const res = checkChangelog(badOnDev, { version: "2.9.2", branch: "dev" });
+		expect(res.problems.map((p) => p.code)).toEqual([
+			"invalid-changelog-skip",
+			"invalid-changelog-skip",
+			"invalid-changelog-skip",
+			"changelog-skip-outside-unreleased",
+		]);
+		expect(parseChangelogSkipMarkers(badOnDev)).toHaveLength(4);
+	});
+
+	it("ignores inline backticked documentation examples on main so release notes describing the feature pass", () => {
+		const documentedOnMain = [
+			"# Changelog",
+			"",
+			"## [2.9.2] - 2026-12-02",
+			"",
+			"- Supports `<!-- changelog-skip: #N reason -->` comments under `## Unreleased`.",
+			"",
+		].join("\n");
+		expect(checkChangelog(documentedOnMain, { version: "2.9.2", branch: "main" }).problems).toEqual([]);
 	});
 });

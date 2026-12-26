@@ -403,6 +403,7 @@ function applyTemplate(
 	if (tv.preset && !params.preset) params.preset = tv.preset;
 	if (tv.thinkingLevel && !params.thinkingLevel) params.thinkingLevel = tv.thinkingLevel;
 	if (tv.outputFile && !params.outputFile) params.outputFile = tv.outputFile;
+	if (tv.outputSchema !== undefined && params.outputSchema === undefined) params.outputSchema = tv.outputSchema;
 	if (tv.timeout !== undefined && params.timeout === undefined) params.timeout = tv.timeout;
 	if (tv.tools && !params.tools) params.tools = tv.tools;
 	if (tv.excludeTools && !params.excludeTools) params.excludeTools = tv.excludeTools;

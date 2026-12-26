@@ -372,5 +372,5 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-	process.exit(await main());
+	main().then((code) => process.exit(code));
 }
