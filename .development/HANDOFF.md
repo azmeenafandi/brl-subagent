@@ -4,7 +4,7 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 1b62521 (2026-12-26)
+Verified: 24d0dfc (2026-12-27)
 In flight: nothing — v3.1.1 live on npm:brl-subagent 3.1.1; /reload complete
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
