@@ -12,6 +12,9 @@ export const VERSION_HEADING_RE = /^##\s+\[?(\d+)\.(\d+)\.(\d+)\]?/;
 /** Legacy heading form that pi's parser ignores completely. */
 export const LEGACY_VERSION_RE = /^###\s+v\d+\.\d+\.\d+/;
 
+/** Strict release git tag format (`vX.Y.Z` — excludes prereleases and non-version tags). */
+export const RELEASE_TAG_RE = /^v(\d+)\.(\d+)\.(\d+)$/;
+
 /** Exact heading for the working section on `dev`. */
 export const UNRELEASED_HEADING = "## Unreleased";
 
@@ -178,4 +181,112 @@ export function checkChangelog(text, { version, branch } = {}) {
 	}
 
 	return { problems };
+}
+
+/**
+ * Pick the newest strict `vX.Y.Z` tag by numeric semver comparison, ignoring prereleases and
+ * non-version tags. Returns `null` when no matching tag exists.
+ */
+export function selectNewestReleaseTag(tags) {
+	let bestTag = null;
+	let bestVersion = null;
+	for (const raw of tags) {
+		const tag = String(raw).trim();
+		const match = RELEASE_TAG_RE.exec(tag);
+		if (!match) continue;
+		const version = `${match[1]}.${match[2]}.${match[3]}`;
+		if (bestVersion === null || compareSemver(version, bestVersion) > 0) {
+			bestVersion = version;
+			bestTag = tag;
+		}
+	}
+	return bestTag;
+}
+
+/**
+ * Extract the released tail of a CHANGELOG starting at the heading matching `anchorVersion`
+ * (or the first released heading overall when `anchorVersion` is omitted).
+ * Returns `{ section, lines }` or `null` when no matching released heading exists.
+ */
+export function extractReleasedTail(text, anchorVersion = null) {
+	const normalized = String(text).replace(/\r\n/g, "\n");
+	const allLines = normalized.split("\n");
+	const released = parseSections(normalized).filter((s) => s.version !== null);
+	if (released.length === 0) return null;
+	const target =
+		anchorVersion === null ? released[0] : (released.find((s) => s.version === anchorVersion) ?? null);
+	if (target === null) return null;
+	return { section: target, lines: allLines.slice(target.startLine - 1) };
+}
+
+function previewLine(line) {
+	const trimmed = line.length > 90 ? `${line.slice(0, 87)}...` : line;
+	return JSON.stringify(trimmed);
+}
+
+/**
+ * Verify that everything from the baseline tag's newest released `## [X.Y.Z]` heading onward is
+ * unchanged in `currentText`. New release sections (strictly newer than the baseline's newest
+ * version) and `## Unreleased` edits above that anchor are allowed; any modification, insertion,
+ * or deletion inside already-tagged release sections is rejected.
+ */
+export function checkReleasedImmutability(currentText, baselineText, { tag = "latest tag" } = {}) {
+	const baseline = extractReleasedTail(baselineText);
+	if (baseline === null) {
+		return {
+			anchorVersion: null,
+			problems: [
+				{
+					code: "baseline-missing-release",
+					message: `tag ${tag} CHANGELOG.md has no released version heading — cannot verify immutability`,
+				},
+			],
+		};
+	}
+
+	const anchorVersion = baseline.section.version;
+	const current = extractReleasedTail(currentText, anchorVersion);
+	if (current === null) {
+		return {
+			anchorVersion,
+			problems: [
+				{
+					code: "released-section-missing",
+					message: `released version ${anchorVersion} (from tag ${tag}) is missing from CHANGELOG.md — already-released sections are immutable`,
+				},
+			],
+		};
+	}
+
+	const maxLen = Math.max(current.lines.length, baseline.lines.length);
+	let activeHeading = baseline.section.headingLine;
+	for (let i = 0; i < maxLen; i++) {
+		const baseLine = i < baseline.lines.length ? baseline.lines[i] : undefined;
+		const currLine = i < current.lines.length ? current.lines[i] : undefined;
+		if (baseLine !== undefined && baseLine.startsWith("## ")) {
+			activeHeading = baseLine;
+		}
+		if (currLine !== baseLine) {
+			const lineNo = current.section.startLine + i;
+			let detail;
+			if (baseLine === undefined) {
+				detail = `appended line ${previewLine(currLine)}`;
+			} else if (currLine === undefined) {
+				detail = `removed line ${previewLine(baseLine)}`;
+			} else {
+				detail = `expected ${previewLine(baseLine)} but found ${previewLine(currLine)}`;
+			}
+			return {
+				anchorVersion,
+				problems: [
+					{
+						code: "released-section-mutated",
+						message: `line ${lineNo} (${activeHeading}): already-released section differs from tag ${tag} — ${detail}`,
+					},
+				],
+			};
+		}
+	}
+
+	return { anchorVersion, problems: [] };
 }

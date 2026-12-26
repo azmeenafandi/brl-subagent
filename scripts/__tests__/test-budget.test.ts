@@ -1019,7 +1019,9 @@ describe("main — the two streams and the exit codes", () => {
 		// file, so the pin follows it once more.
 		// Re-pointed by #655 (Unit 1): `jev-check.mjs` deleted (−3,767), `merge-guard.sh` retired (e)/(f)
 		// and added A3 Risk class parity, `run.sh` / `sprint-metrics.py` updated — 9829 → 5871.
-		const SKILLS_SOURCE_LOC = 5871;
+		// Re-pointed by #727: `merge-guard.sh` added base-aware `resolve_pr_meta` / `resolve_flow_base`
+		// and `release/* -> main` selftest cases (+298 source lines) — 5871 → 6169.
+		const SKILLS_SOURCE_LOC = 6169;
 		const measured = measureSurface(surface("skills"), ROOT);
 		expect(measured.sourceLoc).toBe(SKILLS_SOURCE_LOC);
 		expect(measured.reference).toBeNull();

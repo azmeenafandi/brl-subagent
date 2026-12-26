@@ -31,7 +31,7 @@
 //                                           `--report-dir` (default `<root>/reports`) are scanned with
 //                                           THIS tree's head as the expected provenance; and the repo's
 //                                           own guard (`measureSurface`, one definition of each ratio)
-//   --pr bodies                             `gh pr view <n> --json headRefOid,body`
+//   --pr bodies                             `gh pr view <n> --json headRefOid,baseRefName,body`
 //
 // Suite and budget are measured from the CHECKED-OUT TREE, so a `--pr` check requires that the PR's head
 // is what is checked out here (a review worktree is provisioned that way). Checking a body against a
@@ -67,7 +67,7 @@ const BUDGET_SURFACES = SURFACES.map((surface) => surface.name);
 
 export const USAGE =
 	"usage: pr-evidence.mjs --emit [--base <ref>] [--head <sha>] | " +
-	"--check (--body <file> | --pr <n>) [--base <ref>] | --apply --pr <n> | " +
+	"--check (--body <file> | --pr <n>) [--base <ref>] | --apply --pr <n> [--base <ref>] | " +
 	"[--report <json>] [--report-dir <dir>] [--json]";
 
 export const CLI_SPEC = Object.freeze({
@@ -183,17 +183,26 @@ export function createEvidenceProbe(root, { report = "", reportDir = "" } = {}) 
 			return ratios;
 		},
 		prView: (pr) => {
-			const raw = ghOrThrow(root, ["pr", "view", String(pr), "--json", "headRefOid,body"], `gh pr view ${pr}`);
+			const raw = ghOrThrow(
+				root,
+				["pr", "view", String(pr), "--json", "headRefOid,baseRefName,body"],
+				`gh pr view ${pr}`,
+			);
 			let parsed;
 			try {
 				parsed = JSON.parse(raw);
 			} catch (error) {
 				throw new InputError(`gh pr view ${pr}: output is not JSON (${describeError(error)})`);
 			}
-			if (typeof parsed?.body !== "string" || typeof parsed?.headRefOid !== "string") {
-				throw new InputError(`gh pr view ${pr}: expected headRefOid and body`);
+			if (
+				typeof parsed?.body !== "string" ||
+				typeof parsed?.headRefOid !== "string" ||
+				typeof parsed?.baseRefName !== "string" ||
+				parsed.baseRefName.trim() === ""
+			) {
+				throw new InputError(`gh pr view ${pr}: expected headRefOid, baseRefName and body`);
 			}
-			return { head: parsed.headRefOid, body: parsed.body };
+			return { head: parsed.headRefOid, base: parsed.baseRefName.trim(), body: parsed.body };
 		},
 		// The body goes in on stdin: it is never an argv element and never a temp file to leak.
 		prEdit: (pr, body) => {
@@ -312,7 +321,7 @@ function readSubject(options, probe) {
 		} catch (error) {
 			throw new InputError(`cannot read ${path} (${describeError(error)})`);
 		}
-		return { head: probe.resolveHead("HEAD"), body: text };
+		return { head: probe.resolveHead("HEAD"), base: "", body: text };
 	}
 	const view = probe.prView(options.pr);
 	const tree = probe.resolveHead("HEAD");
@@ -321,36 +330,54 @@ function readSubject(options, probe) {
 			`PR #${options.pr}'s head ${view.head} is not checked out here (HEAD is ${tree}) — suite and budget are measured from the tree`,
 		);
 	}
-	return view;
+	return { head: view.head, base: typeof view.base === "string" ? view.base.trim() : "", body: view.body };
+}
+
+/**
+ * Effective base ref: explicit `--base` always wins; `--check --pr` and `--apply --pr` resolve from
+ * the PR's `baseRefName` (failing closed if absent); `--emit` and `--body` (no PR) fall back to
+ * `DEFAULT_BASE`.
+ */
+function resolveBase(options, subject) {
+	if (options.base !== "") return options.base;
+	if (options.pr === "") return DEFAULT_BASE;
+	if (subject.base !== "") return subject.base;
+	throw new InputError(`PR #${options.pr}: missing baseRefName — pass --base <ref> explicitly`);
 }
 
 function runCheck(options, probe, out, err) {
-	const base = options.base === "" ? DEFAULT_BASE : options.base;
 	const subject = readSubject(options, probe);
+	const base = resolveBase(options, subject);
 	const { evidence, reportPath, reportLabel } = measure(probe, base, subject.head);
 	const verdict = checkBody(subject.body, evidence, { surfaces: BUDGET_SURFACES });
 	if (reportPath !== "") err(`pr-evidence: suite/budget read from ${reportPath} (${reportLabel})`);
 	if (options.json) {
-		out(JSON.stringify({ ok: verdict.exit === EXIT.OK, exit: verdict.exit, blocks: verdict.blocks, findings: verdict.findings }, null, 2));
+		out(
+			JSON.stringify(
+				{ ok: verdict.exit === EXIT.OK, exit: verdict.exit, base, blocks: verdict.blocks, findings: verdict.findings },
+				null,
+				2,
+			),
+		);
 		err(`pr-evidence: ${SCOPE}`);
 		return verdict.exit;
 	}
 	for (const finding of verdict.findings) out(describeFinding(finding));
 	if (verdict.blocks === 0 && verdict.exit === EXIT.OK) out("pr-evidence: no block and no counts — nothing to attribute");
-	else if (verdict.exit === EXIT.OK) out(`pr-evidence: clean — every key recomputed at ${subject.head}`);
+	else if (verdict.exit === EXIT.OK) out(`pr-evidence: clean — every key recomputed at ${subject.head} (base ${base})`);
 	else out(`pr-evidence: ${verdict.findings.length} finding(s)`);
 	out(`pr-evidence: ${SCOPE}`);
 	return verdict.exit;
 }
 
 function runApply(options, probe, out, err) {
-	const base = options.base === "" ? DEFAULT_BASE : options.base;
 	const subject = readSubject(options, probe);
+	const base = resolveBase(options, subject);
 	const { evidence, reportPath, reportLabel } = measure(probe, base, subject.head);
 	const block = renderBlock(evidence, { base, headRef: "HEAD", surfaces: BUDGET_SURFACES });
 	probe.prEdit(options.pr, upsertBlock(subject.body, block));
 	if (reportPath !== "") err(`pr-evidence: suite/budget read from ${reportPath} (${reportLabel})`);
-	if (options.json) out(JSON.stringify({ ok: true, pr: Number(options.pr), head: subject.head, block }, null, 2));
+	if (options.json) out(JSON.stringify({ ok: true, pr: Number(options.pr), base, head: subject.head, block }, null, 2));
 	else out(block);
 	return EXIT.OK;
 }
