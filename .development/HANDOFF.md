@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: bc4cc4e (2026-12-26)
-In flight: #713 — focused review dispatched for PR #716 (worktree brl-subagent-wt-713)
-Next action: #713 (open) — review PR #716 (C2 focused review in flight)
+Verified: f11efdf (2026-12-26)
+In flight: nothing — PR #716 merged (f11efdf, #713 closed); PR #711 closed (superseded); release checkpoint open for prior merged src changes
+Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
