@@ -479,7 +479,7 @@ export function createAgentTools(deps: AgentToolsDeps = {}): ToolDefinition<any,
 				if (agentRes.kind === 'unresolved' && wfRes.kind !== 'unresolved') {
 					return handleWorkflowStop(params.agent_id);
 				}
-				const report = await runDispatchStop(params.agent_id, ctx);
+				const report = await runDispatchStop(params.agent_id, ctx, agentRes);
 				return {
 					content: [{ type: "text" as const, text: report.text }],
 					details: undefined,
@@ -522,6 +522,7 @@ export function createAgentTools(deps: AgentToolsDeps = {}): ToolDefinition<any,
 async function runDispatchStop(
 	rawId: string,
 	ctx: { cwd?: string } | undefined,
+	preResolved?: ReturnType<(typeof import("./session-manager"))["resolveAgentId"]>,
 ): Promise<{ text: string; isError: boolean }> {
 	const {
 		getAgent,
@@ -538,7 +539,7 @@ async function runDispatchStop(
 	// shared across attempts (that IS #616) — so resolve a prefix exactly as
 	// `get_subagent_result` does, and fail closed on ambiguity: a guess here could
 	// stop the wrong dispatch.
-	const resolution = resolveAgentId(rawId);
+	const resolution = preResolved ?? resolveAgentId(rawId);
 	if (resolution.kind === 'ambiguous') {
 		return {
 			text: `Agent id prefix "${rawId}" is ambiguous — matches: ${resolution.matches.join(', ')}. Nothing was stopped.`,
