@@ -113,8 +113,8 @@ export const RULES = Object.freeze({
  * order. Anything after the first non-import statement is deliberately absent —
  * it is out of scope (see BOUNDARIES) and must stay where it is.
  *
- * @param {import("typescript/unstable/ast").SourceFile} sourceFile
- * @returns {import("typescript/unstable/ast").ImportDeclaration[]}
+ * @param {import("typescript/ast").SourceFile} sourceFile
+ * @returns {import("typescript/ast").ImportDeclaration[]}
  */
 function importBlock(sourceFile) {
 	const block = [];
@@ -128,9 +128,9 @@ function importBlock(sourceFile) {
 /**
  * Map one import declaration to the statement model every rule reasons about.
  *
- * @param {import("typescript/unstable/ast").ImportDeclaration} statement
+ * @param {import("typescript/ast").ImportDeclaration} statement
  * @param {string} text Whole-file source, for the statement's own slice and lines.
- * @param {import("typescript/unstable/ast").SourceFile} sourceFile
+ * @param {import("typescript/ast").SourceFile} sourceFile
  * @returns {ImportStatement}
  */
 function describeImport(statement, text, sourceFile) {
@@ -461,7 +461,7 @@ function layoutViolations(descs, path) {
 /**
  * All violations in one file, ordered by line then rule id.
  *
- * @param {import("typescript/unstable/ast").SourceFile} sourceFile
+ * @param {import("typescript/ast").SourceFile} sourceFile
  * @param {string} text
  * @param {string} path
  * @returns {Violation[]}

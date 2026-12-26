@@ -1,6 +1,6 @@
 // Direct repro of the tsgo ("@typescript/typescript-linux-x64/lib/tsc") stderr noise.
 // Mirrors scripts/ts-ast.mjs parseTexts: create API (spawns tsgo --api), then api.close() (kills it).
-import { API } from "typescript/unstable/sync";
+import { API } from "typescript/sync";
 import { resolve } from "node:path";
 
 const CONFIG_PATH = resolve(process.cwd(), ".ts-ast-virtual-project-repro.json");
