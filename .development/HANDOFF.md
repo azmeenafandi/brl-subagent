@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 12e3277 (2026-12-26)
-In flight: nothing — v3.1.1 tagged at 382a879 (PR #725 merged); draft release awaits publish; checkpoint open
+In flight: nothing — v3.1.1 published; running install npm:brl-subagent 3.1.1; /reload pending
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
