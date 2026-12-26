@@ -28,18 +28,22 @@
 #   (e), (f) retired by #655 / ADR 0030 (Jev removed from the dev process).
 #   (g) TWO HALVES, both run on EVERY PR.
 #
-#       (i) THE TEST-BUDGET FLOW (policy v2). `check-test-budget.mjs --flow --base dev --head <sha>`
+#       (i) THE TEST-BUDGET FLOW (policy v2). `check-test-budget.mjs --flow --base <flow-base> --head <sha>`
 #       measures THIS PR's net test:source delta, so the gate judges what the PR spends rather than
-#       the tree's stock ratio. The tool is ALWAYS the cockpit's copy (`$REPO_ROOT/scripts/…`),
+#       the tree's stock ratio. On `release/* -> main` PRs, `<flow-base>` stays `dev` — never
+#       cumulatively against `main` (which would re-judge the entire cycle's already-gated PRs) — so
+#       bump-branch edits stay flow-gated without blocking legitimate releases; all other PRs measure
+#       against their resolved `baseRefName`. The tool is ALWAYS the cockpit's copy (`$REPO_ROOT/scripts/…`),
 #       never the PR tree's: a PR must not be able to change the rule that judges it. A `within`
 #       flow passes; an `over` flow needs a line-start `Test budget: <reason>` in the body outside
 #       fences, blockquotes and the `<!-- pr-evidence:begin -->` block — absent is
 #       `test-flow-undeclared` (blocked), present is `test-flow-override` (passed, with the line
-#       echoed). An unanswerable flow (exit 2: `unknown-head`, `already-merged`, `diff-failed`)
-#       blocks with that named reason — "cannot measure" is never a pass.
+#       echoed). An unanswerable flow (exit 2: `unknown-head`, `unknown-base`, `already-merged`,
+#       `diff-failed`) blocks with that named reason — "cannot measure" is never a pass.
 #
-#       (ii) THE PR BODY'S NUMBERS are recomputed (#500): `pr-evidence --check --pr <n>` runs here,
-#       not in the conductor's head, against a checkout whose HEAD is the PR head. The block half
+#       (ii) THE PR BODY'S NUMBERS are recomputed (#500, #727): `pr-evidence --check --pr <n> --base <baseRefName>`
+#       runs here, not in the conductor's head, against a checkout whose HEAD is the PR head and against
+#       the PR's resolved target branch (`main` for `release/* -> main`, `dev` for task PRs). The block half
 #       is only applicable when the body carries a `<!-- pr-evidence:begin -->` block or states a
 #       count (the tool's own predicate — its fenced block and blockquote exemptions stay);
 #       otherwise it says there is nothing to recompute. A drift blocks with the tool's named code,
@@ -297,7 +301,7 @@ read_pr_body() {
 # the whole point of the seam: `scripts/check-test-budget.mjs` is the rule, and a PR cannot ship a
 # changed rule that judges itself. `--flow` reads git only, so the head need not be checked out.
 check_test_flow() {
-    local pr="$1" out rc=0 line reason rc_decl=0 declaration=""
+    local pr="$1" out rc=0 line reason rc_decl=0 declaration="" flow_base=""
     local tool="${REPO_ROOT}/scripts/check-test-budget.mjs"
     local -a cmd=(node "${tool}")
     if [[ ${#TEST_FLOW_CMD[@]} -gt 0 ]]; then cmd=("${TEST_FLOW_CMD[@]}"); fi
@@ -305,29 +309,37 @@ check_test_flow() {
         fail_line "(g) test-flow: unknown-head — the PR head could not be resolved${HEAD_ERROR:+ (${HEAD_ERROR})}; the flow cannot be measured"
         return
     fi
+    flow_base="${FLOW_BASE}"
+    if [[ -z "${flow_base}" && -n "${BASE_REF}" ]]; then
+        flow_base="$(resolve_flow_base "${BASE_REF}" "${HEAD_REF}")" || flow_base=""
+    fi
+    if [[ -z "${flow_base}" ]]; then
+        fail_line "(g) test-flow: unknown-base — the PR base branch could not be resolved${BASE_ERROR:+ (${BASE_ERROR})}; the flow cannot be measured"
+        return
+    fi
 
-    out="$( cd "${REPO_ROOT}" && "${cmd[@]}" --flow --base dev --head "${HEAD_SHA}" 2>&1 )" || rc=$?
+    out="$( cd "${REPO_ROOT}" && "${cmd[@]}" --flow --base "${flow_base}" --head "${HEAD_SHA}" 2>&1 )" || rc=$?
     # The contract line (or the named refusal) is the LAST line the tool printed: a usage error
     # prefixes the USAGE block, and every other path prints exactly one `test-flow: …` line.
     line="${out##*$'\n'}"
     line="${line#test-flow: }"
     case "${rc}" in
         0)
-            pass_line "(g) test-flow: ${line} — measured by the cockpit copy" ;;
+            pass_line "(g) test-flow: ${line} (flow base: ${flow_base}) — measured by the cockpit copy" ;;
         1)
             # Over-allowance: the body must CARRY the decision, judged by the same fence/blockquote/
             # pr-evidence-aware scanner the tool ships (a fenced or quoted "Test budget:" is how a
             # body DOCUMENTS the format, not how it authorises a spend).
             declaration="$(read_pr_body "${pr}" | node "${tool}" --declaration 2>/dev/null)" || rc_decl=$?
             if [[ ${rc_decl} -eq 0 && -n "${declaration}" ]]; then
-                pass_line "(g) test-flow: test-flow-override — ${line}; declared: ${declaration}"
+                pass_line "(g) test-flow: test-flow-override — ${line} (flow base: ${flow_base}); declared: ${declaration}"
             else
-                fail_line "(g) test-flow: test-flow-undeclared — ${line}; add a line-start 'Test budget: <reason>' outside fences, blockquotes and the pr-evidence block to accept it"
+                fail_line "(g) test-flow: test-flow-undeclared — ${line} (flow base: ${flow_base}); add a line-start 'Test budget: <reason>' outside fences, blockquotes and the pr-evidence block to accept it"
             fi ;;
         *)
             reason="${line}"
             [[ -n "${reason}" ]] || reason="the tool exited ${rc} with no output"
-            fail_line "(g) test-flow: ${reason} (the flow could not be measured; fail closed)" ;;
+            fail_line "(g) test-flow: ${reason} (flow base: ${flow_base}; the flow could not be measured; fail closed)" ;;
     esac
 }
 
@@ -415,6 +427,11 @@ check_pr_evidence_block() {
             return ;;
     esac
 
+    if [[ -z "${BASE_REF}" ]]; then
+        fail_line "(g) pr-evidence: unknown-base — the PR base branch could not be resolved${BASE_ERROR:+ (${BASE_ERROR})}; refusing to check against a guessed base"
+        return
+    fi
+
     local -a cmd=()
     if [[ ${#PR_EVIDENCE_CMD[@]} -gt 0 ]]; then
         cmd=("${PR_EVIDENCE_CMD[@]}")
@@ -428,13 +445,13 @@ check_pr_evidence_block() {
         tree_label="${PR_TREE}"
     fi
 
-    out="$("${cmd[@]}" --check --pr "${pr}" 2>&1)" || rc=$?
+    out="$("${cmd[@]}" --check --pr "${pr}" --base "${BASE_REF}" 2>&1)" || rc=$?
     case "${rc}" in
         0)
-            pass_line "(g) pr-evidence: the body's block recomputes clean at PR #${pr}'s head (${tree_label})" ;;
+            pass_line "(g) pr-evidence: the body's block recomputes clean at PR #${pr}'s head against base ${BASE_REF} (${tree_label})" ;;
         *)
             codes="$(printf '%s\n' "${out}" | pr_evidence_codes)"
-            fail_line "(g) pr-evidence: --check --pr ${pr} exited ${rc}${codes:+ — ${codes}} (${tree_label}); the body's numbers are stale or unattributed"
+            fail_line "(g) pr-evidence: --check --pr ${pr} --base ${BASE_REF} exited ${rc}${codes:+ — ${codes}} (${tree_label}); the body's numbers are stale or unattributed"
             printf '%s\n' "${out}" | sed 's/^/      /' ;;
     esac
 }
@@ -568,31 +585,87 @@ check_record() {
     fi
 }
 
-# Set HEAD_SHA (the PR's current head) or HEAD_ERROR. Sets globals rather than printing so the
-# failure detail survives for the reason list (a command substitution would swallow it).
+# Set HEAD_SHA, BASE_REF, HEAD_REF, and FLOW_BASE (or HEAD_ERROR / BASE_ERROR). Sets globals rather
+# than printing so the failure detail survives for the reason list (a command substitution would
+# swallow it).
 HEAD_SHA=""
 HEAD_ERROR=""
-resolve_head_sha() {
-    local pr="$1" out rc=0
+BASE_REF=""
+HEAD_REF=""
+FLOW_BASE=""
+BASE_ERROR=""
+
+# Release-PR flow policy (#727): on `release/* -> main` PRs, measure test-budget flow against `dev`
+# (never cumulatively against `main`, which would re-judge the entire cycle's already-gated PRs), so
+# bump-branch edits stay flow-gated without blocking legitimate releases.
+resolve_flow_base() {
+    local base_ref="$1" head_ref="$2"
+    if [[ -z "${base_ref}" ]]; then
+        return 1
+    fi
+    if [[ "${base_ref}" == "main" && "${head_ref}" == release/* ]]; then
+        printf 'dev'
+    else
+        printf '%s' "${base_ref}"
+    fi
+}
+
+PR_META_PARSER='
+import { readFileSync } from "node:fs";
+const raw = readFileSync(0, "utf8");
+let parsed = null;
+try {
+    parsed = JSON.parse(raw);
+} catch {
+    const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+        try {
+            parsed = JSON.parse(lines[i]);
+            break;
+        } catch {
+            // ignore leading polling chatter
+        }
+    }
+}
+if (!parsed || typeof parsed !== "object") process.exit(1);
+const head = typeof parsed.headRefOid === "string" ? parsed.headRefOid.trim() : "";
+const base = typeof parsed.baseRefName === "string" ? parsed.baseRefName.trim() : "";
+const headRef = typeof parsed.headRefName === "string" ? parsed.headRefName.trim() : "";
+if (!/^[0-9a-f]{40}$/.test(head) || base === "" || /\s/.test(base) || /\s/.test(headRef)) process.exit(2);
+console.log(`${head}\t${base}\t${headRef}`);
+'
+
+resolve_pr_meta() {
+    local pr="$1" out rc=0 parsed=""
     HEAD_SHA=""
     HEAD_ERROR=""
+    BASE_REF=""
+    HEAD_REF=""
+    FLOW_BASE=""
+    BASE_ERROR=""
     if ! command -v gh >/dev/null 2>&1; then
         HEAD_ERROR="gh is not installed"
+        BASE_ERROR="gh is not installed"
         return 1
     fi
-    out="$(gh pr view "${pr}" --json headRefOid -q .headRefOid 2>&1)" || rc=$?
+    if ! command -v node >/dev/null 2>&1; then
+        HEAD_ERROR="node is not installed"
+        BASE_ERROR="node is not installed"
+        return 1
+    fi
+    out="$(gh pr view "${pr}" --json headRefOid,baseRefName,headRefName 2>&1)" || rc=$?
     if [[ ${rc} -ne 0 ]]; then
-        HEAD_ERROR="'gh pr view ${pr} --json headRefOid' failed: ${out//$'\n'/ }"
+        HEAD_ERROR="'gh pr view ${pr} --json headRefOid,baseRefName,headRefName' failed: ${out//$'\n'/ }"
+        BASE_ERROR="${HEAD_ERROR}"
         return 1
     fi
-    # gh builds may print a polling-hint block on stdout before the value, so take the last
-    # non-empty line and fail closed unless it is a full object id.
-    out="$(printf '%s\n' "${out}" | awk 'NF { last = $0 } END { print last }')"
-    if ! [[ "${out}" =~ ^[0-9a-f]{40}$ ]]; then
-        HEAD_ERROR="'gh pr view ${pr} --json headRefOid' returned no commit sha: ${out}"
+    if ! parsed="$(printf '%s' "${out}" | node --input-type=module -e "${PR_META_PARSER}" 2>/dev/null)"; then
+        HEAD_ERROR="'gh pr view ${pr} --json headRefOid,baseRefName,headRefName' returned invalid metadata: ${out//$'\n'/ }"
+        BASE_ERROR="${HEAD_ERROR}"
         return 1
     fi
-    HEAD_SHA="${out}"
+    IFS=$'\t' read -r HEAD_SHA BASE_REF HEAD_REF <<< "${parsed}"
+    FLOW_BASE="$(resolve_flow_base "${BASE_REF}" "${HEAD_REF}")" || FLOW_BASE=""
     return 0
 }
 
@@ -618,13 +691,14 @@ run_guard() {
         return 2
     fi
 
+    local head
+    resolve_pr_meta "${pr}" || true
+    head="${HEAD_SHA}"
+
     echo "merge-guard: pr #${pr}"
     echo "             record ${record}"
     echo "             record sha256: ${hash}"
-
-    local head
-    resolve_head_sha "${pr}" || true
-    head="${HEAD_SHA}"
+    echo "             base: ${BASE_REF:-<unresolved>} (flow base: ${FLOW_BASE:-<unresolved>}${HEAD_REF:+, head ref: ${HEAD_REF}})"
 
     check_ci "${pr}"
     check_record "${pr}" "${record}" "${head}"
@@ -644,7 +718,7 @@ run_guard() {
     fi
 
     echo ""
-    echo "MERGE OK — PR #${pr} is clear to merge (merge commit to dev, never squash)."
+    echo "MERGE OK — PR #${pr} is clear to merge (merge commit to ${BASE_REF}, never squash)."
     return 0
 }
 
@@ -1175,17 +1249,23 @@ EOF
     # pass, but it cannot block), a block adds exactly one. Every case stubs the flow half so no git
     # range is needed; HEAD_SHA is the fixture head the block cases already use.
     g_case() {
-        local label="$1" body="$2" stub="$3" want_line="$4" want_fails="$5" flow_stub="${6:-${dir}/stubs/flow-within.sh}" out saved_head="${HEAD_SHA}"
+        local label="$1" body="$2" stub="$3" want_line="$4" want_fails="$5" flow_stub="${6:-${dir}/stubs/flow-within.sh}" base_ref="${7:-dev}" head_ref="${8:-feat/example}" out saved_head="${HEAD_SHA}" saved_base="${BASE_REF}" saved_head_ref="${HEAD_REF}" saved_flow_base="${FLOW_BASE}"
         PR_EVIDENCE_BODY_FILE="${body}"
         PR_EVIDENCE_CMD=("${stub}")
         TEST_FLOW_CMD=("${flow_stub}")
         HEAD_SHA="77338bfc929098cdcdf750a40933660edae6ed8"
+        BASE_REF="${base_ref}"
+        HEAD_REF="${head_ref}"
+        FLOW_BASE="$(resolve_flow_base "${BASE_REF}" "${HEAD_REF}")" || FLOW_BASE=""
         local before=${#FAIL_REASONS[@]}
         out="$(check_pr_evidence 412 2>&1; printf 'fails=%s' "$((${#FAIL_REASONS[@]} - before))")"
         PR_EVIDENCE_BODY_FILE=""
         PR_EVIDENCE_CMD=()
         TEST_FLOW_CMD=()
         HEAD_SHA="${saved_head}"
+        BASE_REF="${saved_base}"
+        HEAD_REF="${saved_head_ref}"
+        FLOW_BASE="${saved_flow_base}"
         if [[ ${before} -gt 0 ]]; then
             FAIL_REASONS=("${FAIL_REASONS[@]:0:${before}}")
         else
@@ -1242,12 +1322,15 @@ EOF
         >"${dir}/pr-tree/scripts/pr-evidence.mjs"
     chmod +x "${dir}/clean-tree/scripts/pr-evidence.mjs" "${dir}/pr-tree/scripts/pr-evidence.mjs"
     tree_run() {
-        local tree="$1" saved_tree="${PR_TREE_OVERRIDE}" saved_head="${HEAD_SHA}" before out
+        local tree="$1" saved_tree="${PR_TREE_OVERRIDE}" saved_head="${HEAD_SHA}" saved_base="${BASE_REF}" saved_head_ref="${HEAD_REF}" saved_flow_base="${FLOW_BASE}" before out
         PR_EVIDENCE_BODY_FILE="${dir}/body-count.md"
         PR_EVIDENCE_CMD=()
         PR_TREE_OVERRIDE="${tree}"
         TEST_FLOW_CMD=("${dir}/stubs/flow-over.sh")
         HEAD_SHA="77338bfc929098cdcdf750a40933660edae6ed8"
+        BASE_REF="dev"
+        HEAD_REF="feat/example"
+        FLOW_BASE="dev"
         before=${#FAIL_REASONS[@]}
         out="$(check_pr_evidence 412 2>&1)"
         PR_EVIDENCE_BODY_FILE=""
@@ -1255,6 +1338,9 @@ EOF
         PR_TREE_OVERRIDE="${saved_tree}"
         TEST_FLOW_CMD=()
         HEAD_SHA="${saved_head}"
+        BASE_REF="${saved_base}"
+        HEAD_REF="${saved_head_ref}"
+        FLOW_BASE="${saved_flow_base}"
         if [[ ${before} -gt 0 ]]; then
             FAIL_REASONS=("${FAIL_REASONS[@]:0:${before}}")
         else
@@ -1300,6 +1386,218 @@ EOF
         printf '  ✗ (g) an unknown head must fail with a named reason (got: %s)\n' "${PR_TREE_ERROR}"
         SELFTEST_FAIL=$((SELFTEST_FAIL + 1))
     fi
+
+    # --- #727: base-aware release-PR gate (`release/vX.Y.Z -> main`) -------------------------
+    echo "merge-guard --selftest: release/* -> main base-awareness (#727)"
+    expect_that "(g) resolve_flow_base maps release/* -> main to dev" test "$(resolve_flow_base "main" "release/v3.2.0")" = "dev"
+    expect_that "(g) resolve_flow_base keeps dev for task PRs targeting dev" test "$(resolve_flow_base "dev" "feat/example")" = "dev"
+    expect_that "(g) resolve_flow_base keeps main for non-release PRs targeting main" test "$(resolve_flow_base "main" "hotfix/example")" = "main"
+
+    # Real git fixture proving the falsifier:
+    #   - `dev` adds +200 test-only lines over `main` (so cumulative `--flow --base main` would FAIL
+    #     as `over`, because 200 > 120 allowance).
+    #   - `release/v3.2.0` cut from `dev` adds only a bump commit (`README.md`), so `--flow --base dev`
+    #     is `within` while `pr-evidence` checks against `main`.
+    #   - A second commit on `release/v3.2.0` adding +200 test lines MUST fail `--flow --base dev`
+    #     (non-bypassable flow failure on bump-branch bloat).
+    #   - A drifted evidence block against `main` MUST fail `pr-evidence` (non-bypassable drift).
+    local rel_repo="${dir}/release-repo" rel_bin="${dir}/release-bin"
+    mkdir -p "${rel_repo}/src/__tests__" "${rel_repo}/.pi/skills/worktree" "${rel_bin}"
+    git -C "${rel_repo}" init -q -b main
+    printf 'v3.1.0\n' >"${rel_repo}/README.md"
+    printf 'export const a = 1;\n' >"${rel_repo}/src/a.ts"
+    printf 'echo ok\n' >"${rel_repo}/.pi/skills/worktree/guard.sh"
+    git -C "${rel_repo}" -c user.name=t -c user.email=t@example.com add .
+    git -C "${rel_repo}" -c user.name=t -c user.email=t@example.com commit -q -m "main baseline"
+
+    git -C "${rel_repo}" checkout -q -b dev
+    # 200 net test lines with 0 source lines: over the 120-line allowance if measured from `main`.
+    awk 'BEGIN { for (i = 1; i <= 200; i++) print "export const cycleTest" i " = " i ";" }' >"${rel_repo}/src/__tests__/cycle.test.ts"
+    git -C "${rel_repo}" -c user.name=t -c user.email=t@example.com add .
+    git -C "${rel_repo}" -c user.name=t -c user.email=t@example.com commit -q -m "cycle tests on dev"
+
+    git -C "${rel_repo}" checkout -q -b release/v3.2.0
+    printf 'v3.2.0\n' >"${rel_repo}/README.md"
+    git -C "${rel_repo}" -c user.name=t -c user.email=t@example.com add .
+    git -C "${rel_repo}" -c user.name=t -c user.email=t@example.com commit -q -m "chore: bump version to 3.2.0"
+    local rel_clean_head
+    rel_clean_head="$(git -C "${rel_repo}" rev-parse HEAD)"
+
+    # Copy the cockpit's scripts/ untracked inside rel_repo (never symlink — ESM's import.meta.url
+    # resolves symlinks, which would skip the CLI entry guard) so `check_test_flow` runs the REAL
+    # `check-test-budget.mjs --flow` against `rel_repo`'s git history.
+    cp -R "${REPO_ROOT}/scripts" "${rel_repo}/scripts"
+
+    # Build real evidence blocks against `main` (clean) and `dev` (stale) for `rel_clean_head`:
+    #   main...rel_clean_head: README.md + src/__tests__/cycle.test.ts = 2 files, 200 src diff lines
+    #   dev...rel_clean_head:  README.md = 1 file, 0 src diff lines
+    local rel_main_body="${dir}/rel-body-main.md" rel_dev_body="${dir}/rel-body-dev.md"
+    local rel_changed_main rel_src_main rel_changed_dev
+    rel_changed_main="$(git -C "${rel_repo}" diff --name-only "main...${rel_clean_head}" | wc -l | tr -d ' ')"
+    rel_src_main="$(git -C "${rel_repo}" diff --numstat "main...${rel_clean_head}" -- src | awk '{s+=$1+$2} END {print s+0}')"
+    rel_changed_dev="$(git -C "${rel_repo}" diff --name-only "dev...${rel_clean_head}" | wc -l | tr -d ' ')"
+
+    cat >"${rel_main_body}" <<EOF
+## Release v3.2.0
+
+<!-- pr-evidence:begin -->
+head: ${rel_clean_head} ← git rev-parse HEAD
+changed-files: ${rel_changed_main} ← git diff --name-only main...${rel_clean_head} | wc -l
+src-diff-lines: ${rel_src_main} ← git diff --numstat main...${rel_clean_head} -- src | awk '{s+=\$1+\$2} END {print s+0}'
+suite: 1 files / 2 tests ← node scripts/suite-report.mjs --capture
+budget: src 1.00 · scripts 0.50 · skills 0.10 ← node scripts/check-test-budget.mjs --report vitest-report.json
+<!-- pr-evidence:end -->
+EOF
+
+    cat >"${rel_dev_body}" <<EOF
+## Release v3.2.0 (stale dev-based block)
+
+<!-- pr-evidence:begin -->
+head: ${rel_clean_head} ← git rev-parse HEAD
+changed-files: ${rel_changed_dev} ← git diff --name-only dev...${rel_clean_head} | wc -l
+src-diff-lines: 0 ← git diff --numstat dev...${rel_clean_head} -- src | awk '{s+=\$1+\$2} END {print s+0}'
+suite: 1 files / 2 tests ← node scripts/suite-report.mjs --capture
+budget: src 1.00 · scripts 0.50 · skills 0.10 ← node scripts/check-test-budget.mjs --report vitest-report.json
+<!-- pr-evidence:end -->
+EOF
+
+    cat >"${dir}/rel-review.md" <<EOF
+# Review — PR #722
+
+Reviewed head: ${rel_clean_head}
+Risk class: C2
+
+**Verdict: approve** — release PR reviewed.
+EOF
+
+    # Stub `gh` for the offline release-PR run_guard scenarios: serves checks, metadata, and body.
+    cat >"${rel_bin}/gh" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == "pr" && "$2" == "checks" ]]; then
+    printf 'test\tpass\t10s\thttps://example.invalid\n'
+    exit 0
+fi
+if [[ "$1" == "pr" && "$2" == "view" ]]; then
+    if [[ "$*" == *"headRefOid,baseRefName,headRefName"* ]]; then
+        printf '{"headRefOid":"%s","baseRefName":"%s","headRefName":"%s"}\n' \
+            "${REL_HEAD_OID}" "${REL_BASE_REF}" "${REL_HEAD_REF}"
+        exit 0
+    fi
+    if [[ "$*" == *"--json body"* ]]; then
+        cat "${REL_BODY_FILE}"
+        exit 0
+    fi
+fi
+echo "unexpected gh invocation: $*" >&2
+exit 1
+EOF
+    chmod +x "${rel_bin}/gh"
+
+    # Evidence stub that enforces the `--base` argument matches the PR's real base AND compares
+    # `changed-files:` against `git diff --name-only <base>...<head>` in `rel_repo`.
+    cat >"${dir}/stubs/release-evidence.sh" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+base=""
+while [[ \$# -gt 0 ]]; do
+    case "\$1" in
+        --base) base="\$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+printf '%s\n' "\${base}" >"${dir}/seen-evidence-base.txt"
+if [[ -z "\${base}" ]]; then
+    echo "pr-evidence: missing-base: no --base passed"
+    exit 2
+fi
+expected_files="\$(git -C "${rel_repo}" diff --name-only "\${base}...\${REL_HEAD_OID}" | wc -l | tr -d ' ')"
+claimed_files="\$(sed -nE 's/^changed-files: ([0-9]+).*/\1/p' "\${REL_BODY_FILE}" | head -n 1)"
+if [[ "\${claimed_files}" != "\${expected_files}" ]]; then
+    echo "pr-evidence: stale-changed-files (line 5): block \${claimed_files} · repo \${expected_files}"
+    exit 1
+fi
+exit 0
+EOF
+    chmod +x "${dir}/stubs/release-evidence.sh"
+
+    local rel_out rel_rc=0
+    rel_out="$(
+        (
+            cd "${dir}" || exit 1
+            PATH="${rel_bin}:${PATH}"
+            REPO_ROOT="${rel_repo}"
+            REL_HEAD_OID="${rel_clean_head}"
+            REL_BASE_REF="main"
+            REL_HEAD_REF="release/v3.2.0"
+            REL_BODY_FILE="${rel_main_body}"
+            export REL_HEAD_OID REL_BASE_REF REL_HEAD_REF REL_BODY_FILE
+            PR_EVIDENCE_CMD=("${dir}/stubs/release-evidence.sh")
+            run_guard 722 "rel-review.md"
+        ) 2>&1
+    )" || rel_rc=$?
+    expect_that "(g) release/v3.2.0 -> main clears run_guard (exit 0) even with +200 cycle test lines on dev" test "${rel_rc}" -eq 0
+    expect_that "(g) release/v3.2.0 -> main passed --base main to pr-evidence" test "$(cat "${dir}/seen-evidence-base.txt")" = "main"
+    for want in "base: main (flow base: dev, head ref: release/v3.2.0)" "no source or test change — within" "(flow base: dev)" "against base main" "MERGE OK — PR #722 is clear to merge (merge commit to main, never squash)."; do
+        if [[ "${rel_out}" == *"${want}"* ]]; then
+            printf '  ✓ release/v3.2.0 -> main output carries %s\n' "${want}"
+            SELFTEST_PASS=$((SELFTEST_PASS + 1))
+        else
+            printf '  ✗ release/v3.2.0 -> main output must carry %s (got: %s)\n' "${want}" "${rel_out//$'\n'/ }"
+            SELFTEST_FAIL=$((SELFTEST_FAIL + 1))
+        fi
+    done
+
+    # Negative control 1: evidence computed against `dev` drifts against `main` and MUST block.
+    local rel_drift_out rel_drift_rc=0
+    rel_drift_out="$(
+        (
+            cd "${dir}" || exit 1
+            PATH="${rel_bin}:${PATH}"
+            REPO_ROOT="${rel_repo}"
+            REL_HEAD_OID="${rel_clean_head}"
+            REL_BASE_REF="main"
+            REL_HEAD_REF="release/v3.2.0"
+            REL_BODY_FILE="${rel_dev_body}"
+            export REL_HEAD_OID REL_BASE_REF REL_HEAD_REF REL_BODY_FILE
+            PR_EVIDENCE_CMD=("${dir}/stubs/release-evidence.sh")
+            run_guard 722 "rel-review.md"
+        ) 2>&1
+    )" || rel_drift_rc=$?
+    expect_that "(g) release/v3.2.0 -> main blocks when evidence block drifts against main (exit 1)" test "${rel_drift_rc}" -eq 1
+    expect_that "(g) release/v3.2.0 -> main drift names stale-changed-files" grep -q "stale-changed-files" <<<"${rel_drift_out}"
+
+    # Negative control 2: bump commit violates test flow (+200 test lines on release/v3.2.0 vs dev) -> MUST block.
+    awk 'BEGIN { for (i = 1; i <= 200; i++) print "export const bumpBloat" i " = " i ";" }' >"${rel_repo}/src/__tests__/bump-bloat.test.ts"
+    git -C "${rel_repo}" -c user.name=t -c user.email=t@example.com add src/__tests__/bump-bloat.test.ts
+    git -C "${rel_repo}" -c user.name=t -c user.email=t@example.com commit -q -m "bump branch test bloat"
+    local rel_bloat_head
+    rel_bloat_head="$(git -C "${rel_repo}" rev-parse HEAD)"
+    cat >"${dir}/rel-review-bloat.md" <<EOF
+# Review — PR #722
+
+Reviewed head: ${rel_bloat_head}
+Risk class: C2
+
+**Verdict: approve** — release PR reviewed.
+EOF
+    local rel_bloat_out rel_bloat_rc=0
+    rel_bloat_out="$(
+        (
+            cd "${dir}" || exit 1
+            PATH="${rel_bin}:${PATH}"
+            REPO_ROOT="${rel_repo}"
+            REL_HEAD_OID="${rel_bloat_head}"
+            REL_BASE_REF="main"
+            REL_HEAD_REF="release/v3.2.0"
+            REL_BODY_FILE="${rel_main_body}"
+            export REL_HEAD_OID REL_BASE_REF REL_HEAD_REF REL_BODY_FILE
+            PR_EVIDENCE_CMD=("${dir}/stubs/clean.sh")
+            run_guard 722 "rel-review-bloat.md"
+        ) 2>&1
+    )" || rel_bloat_rc=$?
+    expect_that "(g) release/v3.2.0 -> main blocks when bump commit violates dev...HEAD flow (exit 1)" test "${rel_bloat_rc}" -eq 1
+    expect_that "(g) release/v3.2.0 -> main flow refusal names test-flow-undeclared and flow base dev" \
+        grep -q "test-flow-undeclared.*(flow base: dev)" <<<"${rel_bloat_out}"
 
     # The whole run, offline: a stub `gh` on PATH (no network) and a stubbed (g). It proves the
     # header echoes BOTH resolved arguments and the record's sha256, that (a)/(b)/(c)/(d)/(g)

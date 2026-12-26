@@ -11,7 +11,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { checkChangelog, compareSemver, parseSections } from "../lib/changelog.mjs";
+import {
+	checkChangelog,
+	checkReleasedImmutability,
+	compareSemver,
+	parseSections,
+	selectNewestReleaseTag,
+} from "../lib/changelog.mjs";
 import { main, parseArgs } from "../check-changelog.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -326,8 +332,144 @@ describe("check-changelog CLI (subprocess + direct main)", () => {
 		expect(emptyBranch.stderr).toContain("--branch");
 
 		expect(parseArgs(["--unknown"]).ok).toBe(false);
+		expect(parseArgs(["--since-tag", "v2.9.2", "--no-immutability"]).ok).toBe(false);
+		expect(parseArgs(["--since-tag", ""]).ok).toBe(false);
 		const errs: string[] = [];
 		expect(main(["--unknown"], { root: dir, log: () => {}, error: (m) => errs.push(m) })).toBe(2);
 		expect(errs.join("\n")).toContain("unknown flag");
+	});
+});
+
+describe("released-changelog immutability guard (#727)", () => {
+	it("selectNewestReleaseTag orders numeric semver and ignores prereleases/non-version tags", () => {
+		expect(selectNewestReleaseTag(["v2.9.2", "v2.10.0", "v3.0.0-rc.1", "not-a-tag", "v2.9.10"])).toBe("v2.10.0");
+		expect(selectNewestReleaseTag(["v1.0.0-beta.1", "latest"])).toBeNull();
+		expect(selectNewestReleaseTag([])).toBeNull();
+	});
+
+	it("allows unchanged history (with ## Unreleased edits) and new release sections above the latest tag", () => {
+		expect(checkReleasedImmutability(DEV_VALID, MAIN_VALID, { tag: "v2.9.2" }).problems).toEqual([]);
+
+		const withNewRelease = [
+			"# Changelog",
+			"",
+			"## [2.10.0] - 2026-12-27",
+			"",
+			"- Brand new release.",
+			"",
+			"## [2.9.2] - 2026-12-02",
+			"",
+			"- Shipped change.",
+			"",
+			"## [2.9.1] - 2026-11-21",
+			"",
+			"- Earlier shipped change.",
+			"",
+		].join("\n");
+		expect(checkReleasedImmutability(withNewRelease, MAIN_VALID, { tag: "v2.9.2" }).problems).toEqual([]);
+	});
+
+	it("rejects single-line edits, appended bullets, or deleted anchor sections in already-released history", () => {
+		const mutatedOlder = DEV_VALID.replace("- Earlier shipped change.", "- Quietly rewritten history.");
+		const mutatedRes = checkReleasedImmutability(mutatedOlder, MAIN_VALID, { tag: "v2.9.2" });
+		expect(mutatedRes.problems.map((p) => p.code)).toEqual(["released-section-mutated"]);
+		expect(mutatedRes.problems[0].message).toContain("v2.9.2");
+		expect(mutatedRes.problems[0].message).toContain("## [2.9.1] - 2026-11-21");
+
+		const appended = DEV_VALID.replace("- Shipped change.\n", "- Shipped change.\n- Snuck into 2.9.2.\n");
+		const appendedRes = checkReleasedImmutability(appended, MAIN_VALID, { tag: "v2.9.2" });
+		expect(appendedRes.problems.map((p) => p.code)).toEqual(["released-section-mutated"]);
+		expect(appendedRes.problems[0].message).toContain("## [2.9.2] - 2026-12-02");
+
+		const missingAnchor = DEV_VALID.replace("## [2.9.2] - 2026-12-02", "## [2.9.3] - 2026-12-02");
+		const missingRes = checkReleasedImmutability(missingAnchor, MAIN_VALID, { tag: "v2.9.2" });
+		expect(missingRes.problems.map((p) => p.code)).toEqual(["released-section-missing"]);
+		expect(missingRes.problems[0].message).toContain("2.9.2");
+	});
+
+	it("enforces immutability against real git tags in a scratch repo and fails closed on tag read errors", () => {
+		const repo = mkdtempSync(join(tmpdir(), "check-changelog-git-"));
+		const git = (...args: string[]) =>
+			spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+				encoding: "utf8",
+			});
+		try {
+			expect(git("init", "-q", "-b", "main").status).toBe(0);
+			writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "pkg", version: "2.9.2" }));
+			writeFileSync(join(repo, "CHANGELOG.md"), MAIN_VALID);
+			expect(git("add", ".").status).toBe(0);
+			expect(git("commit", "-q", "-m", "release v2.9.2").status).toBe(0);
+			expect(git("tag", "v2.9.2").status).toBe(0);
+
+			// Unchanged history with Unreleased section on dev -> exit 0.
+			writeFileSync(join(repo, "CHANGELOG.md"), DEV_VALID);
+			const okDev = spawnSync(process.execPath, [CLI, "--branch", "dev"], { cwd: repo, encoding: "utf8" });
+			expect(okDev.status).toBe(0);
+			expect(okDev.stdout).toContain("immutable since v2.9.2");
+
+			// Cutting a new release section above latest tag v2.9.2 -> exit 0.
+			const releaseCut = [
+				"# Changelog",
+				"",
+				"## [2.9.3] - 2026-12-27",
+				"",
+				"- Next release.",
+				"",
+				"## [2.9.2] - 2026-12-02",
+				"",
+				"- Shipped change.",
+				"",
+				"## [2.9.1] - 2026-11-21",
+				"",
+				"- Earlier shipped change.",
+				"",
+			].join("\n");
+			writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "pkg", version: "2.9.3" }));
+			writeFileSync(join(repo, "CHANGELOG.md"), releaseCut);
+			const okCut = spawnSync(process.execPath, [CLI, "--branch", "main"], { cwd: repo, encoding: "utf8" });
+			expect(okCut.status).toBe(0);
+			expect(okCut.stdout).toContain("immutable since v2.9.2");
+
+			// Mutating a single line inside an already-released section -> exit 1.
+			writeFileSync(join(repo, "CHANGELOG.md"), releaseCut.replace("- Earlier shipped change.", "- Edited past entry."));
+			const mutated = spawnSync(process.execPath, [CLI, "--branch", "main"], { cwd: repo, encoding: "utf8" });
+			expect(mutated.status).toBe(1);
+			expect(mutated.stderr).toContain("released-section-mutated");
+			expect(mutated.stderr).toContain("v2.9.2");
+
+			// Explicit --no-immutability skips the tag comparison; explicit bogus --since-tag fails closed (exit 2).
+			const skipped = spawnSync(process.execPath, [CLI, "--branch", "main", "--no-immutability"], {
+				cwd: repo,
+				encoding: "utf8",
+			});
+			expect(skipped.status).toBe(0);
+			expect(skipped.stdout).toContain("immutability: skipped");
+
+			const badTag = spawnSync(process.execPath, [CLI, "--branch", "main", "--since-tag", "v9.9.9"], {
+				cwd: repo,
+				encoding: "utf8",
+			});
+			expect(badTag.status).toBe(2);
+			expect(badTag.stderr).toContain("v9.9.9");
+
+			// Injectable gitProbe failure fails closed (exit 2).
+			const probeErrs: string[] = [];
+			const rc = main(["--branch", "main"], {
+				root: repo,
+				log: () => {},
+				error: (m) => probeErrs.push(m),
+				gitProbe: {
+					isGitRepo: () => true,
+					listReleaseTags: () => {
+						throw new Error("corrupt refs");
+					},
+					readFileAtTag: () => "",
+				},
+			});
+			expect(rc).toBe(2);
+			expect(probeErrs.join("\n")).toContain("corrupt refs");
+		} finally {
+			rmSync(repo, { recursive: true, force: true });
+		}
 	});
 });

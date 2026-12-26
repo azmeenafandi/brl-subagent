@@ -20,8 +20,9 @@
  *
  * The §9 evidence probes are executable here, not described: the CLI cases spawn the real script, the
  * `gh` boundary cases put a stub `gh` on PATH (five variants, one per discriminator), and the seed case
- * reads the real `.development/FRICTION_DISPOSITIONS.md` against the real `.development/FRICTION_LOG.md`
- * — so the seed cannot rot away from the gate that is supposed to keep it honest.
+ * reads self-contained frozen fixtures under `scripts/__tests__/fixtures/friction-disposition/` (plus
+ * the immutable pre-2026-12-01 archive pair) — so closing real GitHub issues or reconciling the live
+ * `.development/FRICTION_DISPOSITIONS.md` ledger never breaks offline unit tests (#727).
  *
  * COVERAGE — what these probes do NOT cover, stated rather than implied: a ledger MUTATED between the
  * read that validated it and the read that renders it (the CLI re-reads and refuses, but the test does
@@ -54,8 +55,10 @@ import {
 } from "../friction-disposition.mjs";
 
 const SCRIPT = join(ROOT, "scripts", "friction-disposition.mjs");
-const REAL_LEDGER = join(ROOT, ".development", "FRICTION_DISPOSITIONS.md");
-const REAL_LOG = join(ROOT, ".development", "FRICTION_LOG.md");
+const FROZEN_FIXTURES = join(ROOT, "scripts", "__tests__", "fixtures", "friction-disposition");
+const FROZEN_LEDGER = join(FROZEN_FIXTURES, "ledger.md");
+const FROZEN_LOG = join(FROZEN_FIXTURES, "log.md");
+const FROZEN_STATES = join(FROZEN_FIXTURES, "states.json");
 const ARCHIVE_LEDGER = join(ROOT, ".development", "FRICTION_DISPOSITIONS_ARCHIVE-2026-12-01.md");
 const ARCHIVE_LOG = join(ROOT, ".development", "FRICTION_LOG_ARCHIVE-2026-12-01.md");
 const DATE = "2026-11-20T13:25Z";
@@ -826,14 +829,8 @@ function runCli(argv: string[], env: Record<string, string> = {}): RunResult {
 	return { code: result.status ?? -1, out: String(result.stdout ?? ""), err: String(result.stderr ?? "") };
 }
 
-/** The universe the real ledger references, offline. #562 left it when its three receipt rows became
- * `accepted`/`fixed` (#562), because those forms name no issue — a states entry the cycle does not
- * reference is exit 2, not a spare. */
+/** The universe the immutable pre-2026-12-01 archive references, offline. */
 const SEED_STATES = { 548: "OPEN", 550: "OPEN", 556: "OPEN", 557: "OPEN", 558: "OPEN", 561: "OPEN" };
-/** The live log starts at the 2026-12-05 entries: its first window is proof-and-resume, and
- * dispatch-proof (the last window) references only #658 and #665. The pre-2026-12-01 rows live in
- * the paired archive files, whose first window is settle-handlers with the original SEED_STATES. */
-const LIVE_SEED_STATES = { 658: "CLOSED", 665: "CLOSED" };
 
 function statesFile(dir: string, states: Record<string, string> = SEED_STATES): string {
 	const path = join(dir, "states.json");
@@ -841,22 +838,25 @@ function statesFile(dir: string, states: Record<string, string> = SEED_STATES): 
 	return path;
 }
 
-describe("friction-disposition — case 15: the seed against the real log, through the CLI", () => {
+describe("friction-disposition — case 15: frozen fixtures and immutable archive, through the CLI", () => {
 	let dir: string;
 	let ledger: string;
 	let log: string;
 	let states: string;
+	let frozenStatesObj: Record<string, string>;
 	let archiveLedger: string;
 	let archiveLog: string;
 	let archiveStates: string;
 
 	beforeAll(() => {
 		dir = mkdtempSync(join(tmpdir(), "fd-seed-"));
-		ledger = join(dir, "FRICTION_DISPOSITIONS.md");
-		log = join(dir, "FRICTION_LOG.md");
-		copyFileSync(REAL_LEDGER, ledger);
-		copyFileSync(REAL_LOG, log);
-		states = statesFile(dir, LIVE_SEED_STATES);
+		ledger = join(dir, "ledger.md");
+		log = join(dir, "log.md");
+		states = join(dir, "states.json");
+		copyFileSync(FROZEN_LEDGER, ledger);
+		copyFileSync(FROZEN_LOG, log);
+		copyFileSync(FROZEN_STATES, states);
+		frozenStatesObj = (JSON.parse(readFileSync(FROZEN_STATES, "utf8")) as { states: Record<string, string> }).states;
 		const archiveDir = join(dir, "archive");
 		mkdirSync(archiveDir);
 		archiveLedger = join(archiveDir, "FRICTION_DISPOSITIONS_ARCHIVE-2026-12-01.md");
@@ -870,32 +870,47 @@ describe("friction-disposition — case 15: the seed against the real log, throu
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	const argv = () => ["--check", "--cycle", "dispatch-proof", "--ledger", ledger, "--log", log, "--states", states];
+	const argv = (extra: string[] = []) => [
+		"--check",
+		"--cycle",
+		"cycle-two",
+		...extra,
+		"--ledger",
+		ledger,
+		"--log",
+		log,
+		"--states",
+		states,
+	];
 
-	it("exits 0 on the live seed", () => {
+	it("exits 0 on the frozen fixture seed (plain and --close)", () => {
 		const result = runCli(argv());
 		expect(result.code).toBe(EXIT.OK);
 		expect(result.out).toContain("coverage: 8/8 friction rows assigned");
 		expect(result.out).toContain("legacy: 0");
+
+		const closed = runCli(argv(["--close"]));
+		expect(closed.code).toBe(EXIT.OK);
+		expect(closed.out).toContain("coverage: 8/8 friction rows assigned");
 	});
 
-	it("exits 1 naming row 20 when the class covering it is deleted, and 0 again when restored", () => {
+	it("exits 1 naming row 4 when the class covering it is deleted, and 0 again when restored", () => {
 		const original = readFileSync(ledger, "utf8");
 		const without = original
 			.split("\n")
-			.filter((line) => !line.startsWith("| dispatch-proof | `test-isolation`"))
+			.filter((line) => !line.startsWith("| cycle-two | `test-isolation`"))
 			.join("\n");
 		writeFileSync(ledger, without);
-		// The deleted class was the only reference to #665, so the fact set shrinks with the ledger.
-		const { 665: _dropped, ...reduced } = LIVE_SEED_STATES;
+		// The deleted class was the only reference to #1002, so the fact set shrinks with the ledger.
+		const { 1002: _dropped, ...reduced } = frozenStatesObj;
 		writeFileSync(states, JSON.stringify({ version: 1, states: reduced }));
 		const deleted = runCli(argv());
 		expect(deleted.code).toBe(EXIT.LEDGER);
-		expect(deleted.err).toContain("row 20");
+		expect(deleted.err).toContain("row 4");
 		expect(deleted.err).toContain("no class");
 
 		writeFileSync(ledger, original);
-		writeFileSync(states, JSON.stringify({ version: 1, states: LIVE_SEED_STATES }));
+		writeFileSync(states, JSON.stringify({ version: 1, states: frozenStatesObj }));
 		expect(runCli(argv()).code).toBe(EXIT.OK);
 	});
 
