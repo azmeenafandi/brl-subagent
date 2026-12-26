@@ -97,4 +97,7 @@ depends on it.
 ## Reporting issues
 
 Small, precise reproductions are gold: expected vs. actual behaviour, the `delegate_task` parameters if
-relevant, and the run's status. `Fixes #N` in a PR body closes the issue when the change reaches a release.
+relevant, and the run's status. Task PRs target `dev` and include `Fixes #N` for traceability, but GitHub
+only auto-closes on `main` — our policy is to **close issues on `dev` merge** (with a comment naming the
+merge commit), let release preflight (`scripts/release-preflight.mjs`) flag any still-open stragglers, and
+carry `Fixes #N` on the `release/vX.Y.Z` → `main` release PR **only** for genuinely still-open cycle issues.
