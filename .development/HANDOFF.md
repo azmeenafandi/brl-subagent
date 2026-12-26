@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: bc4cc4e (2026-12-26)
-In flight: nothing — PR #715 merged (bc4cc4e, #714); #714 (closed); #713 (open); release checkpoint open for merged src changes
-Next action: none
+In flight: #713 — implementer dispatched (worktree brl-subagent-wt-713, branch fix/713-ts-712-migration)
+Next action: #713 (open) — review implementer PR for TypeScript 7.1.2 AST migration
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
