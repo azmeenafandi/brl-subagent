@@ -2,7 +2,9 @@
 
 Release history for brl-subagent. Newest first. The full narrative for each release lives in the GitHub release notes.
 
-## Unreleased
+## [3.1.0] - 2026-12-26
+
+- **For contributors — pre-release documentation freshness pass (PR #721):** the streamlined docs were audited and reconciled before v3.1.0 — ARCHITECTURE gained the durable workflow/policy/persistence paths; README bumped the test floor to 4000+ and documented `resumeWorkflowId` plus the backgroundGuard exception; ADR 0012 and ADR 0034 received append-only dated updates; the release ritual now orders branch → bump → shipping docs → release PR merge/re-seat/handoff → tag and pins the draft release to the merge; PR/worktree/CONTRIBUTING branch-model wording aligned to `release/vX.Y.Z` → `main`; missing changelog entries for #702/#708/#713 and closed-cycle friction dispositions were recorded. Docs/process only; no runtime change.
 
 - **For contributors — retired development docs archived and release doc ritual simplified (issue #719):** `ROADMAP.md`, `TASKS.md`, `AUDIT.md`, `GLOSSARY.md`, `WORKTREE_FRAMEWORK.md`, and the four loose historical `.development/` investigations/proposals move to `.development/archive/` via `git mv` with a prepended historical header, leaving one owner per fact (shipped history in `CHANGELOG.md` + git, backlog in GitHub issues, current structure in `.development/ARCHITECTURE.md`, durable decisions in `.development/decisions/`, live state in `.development/HANDOFF.md` + `.development/handoff/`, naming in `.development/VOCABULARY.md`, process in `.pi/skills/**`). Living references in `CONTRIBUTING.md`, `README.md`, `.development/ARCHITECTURE.md`, `.pi/skills/worktree/**`, and `.pi/skills/pr/SKILL.md` now point only at live owners, and the release ritual no longer edits retired `.development/` docs — release-facing doc edits are `CHANGELOG.md` and the `README.md` version and test-count steps. Docs/process only; no runtime change.
 

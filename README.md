@@ -2,7 +2,7 @@
 
 > Multi-agent orchestration extension for [pi](https://github.com/earendil-works/pi), enabling single, chain, parallel, and dependency-graph delegation to isolated subagents with per-step model routing, tool scoping, sandboxing, and background execution.
 
-**Version:** 3.0.0 · **Author:** Azmeen Afandi / [Beeroo Labs](https://beeroolabs.com) · **Licence:** MIT
+**Version:** 3.1.0 · **Author:** Azmeen Afandi / [Beeroo Labs](https://beeroolabs.com) · **Licence:** MIT
 
 ## Table of Contents
 
