@@ -31,6 +31,7 @@ import {
 	showCostLimitInput,
 	showDashboard,
 	showDepthInput,
+	showEffectivePolicy,
 	showHistoryEntriesInput,
 	showModelSelector,
 	showMonitor,
@@ -88,7 +89,7 @@ export function createCommands(
 		description: "Configure subagent model and thinking level",
 		getArgumentCompletions: (prefix: string) => {
 			const options = [
-				"history", "historyentries", "monitor", "dashboard", "preset", "templates", "retry", "sandbox", "completionnotify", "recovery",
+				"history", "historyentries", "monitor", "dashboard", "preset", "templates", "retry", "sandbox", "completionnotify", "recovery", "policy",
 			];
 			const filtered = options.filter((o) => o.startsWith(prefix));
 			return filtered.length > 0
@@ -123,6 +124,7 @@ export function createCommands(
 			// `/brl-subagent compliance` fell through to the config menu and the
 			// feature was unreachable (broken wiring, not dead code).
 			compliance: () => showComplianceMenu(ctx, state),
+			policy: () => showEffectivePolicy(ctx),
 			};
 
 			if (trimmed && trimmed in handlers) {

@@ -26,6 +26,7 @@
 
 import type { SessionState } from "./state";
 import type { DelegateTaskParams } from "./types";
+import type { WorkflowRunner } from "./workflow-runner";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import * as path from "node:path";
 import { KNOWN_DELEGATE_KEYS, type ResolveInputParams } from "./params";
@@ -44,6 +45,7 @@ import { clearProgressLinger, repaintStatus, stopProgressTicker } from "./concur
 import { setLogCwd } from "./logging";
 import { createGuardStartNotice } from "./background-guard";
 import { createTerminalNotifier } from "./terminal-notifier";
+
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -111,6 +113,7 @@ type _NonResolutionDelegateKey =
 	| "graph"
 	| "params"
 	| "retryRunId"
+	| "resumeWorkflowId"
 	| "retryOnTimeout"
 	| "model"
 	| "priority"
@@ -138,12 +141,33 @@ export default function (pi: ExtensionAPI) {
 		resolveStepModel,
 		applyUnitShapeGuard,
 	});
-	const { runBackgroundFanOut, spawnBackgroundRun } = backgroundPipeline;
+	const { runBackgroundFanOut, spawnBackgroundRun, startBackgroundAgent } = backgroundPipeline;
 
 	// Issue #147: the completion-push subscriber needs the session context to
 	// resolve the run entry (state.getLogicalRunEntries(ctx)). The event-bus listener
 	// receives no ctx, so capture it in session_start where it is available.
 	let sessionCtx: ExtensionContext | undefined;
+
+	// Issue #705 M2: durable background chain/graph workflow orchestrator, loaded
+	// lazily so non-workflow dispatches and extension boots skip parsing it.
+	let workflowRunnerInstance: WorkflowRunner | undefined;
+	let workflowRunnerPromise: Promise<WorkflowRunner> | undefined;
+	const getWorkflowRunner = (): Promise<WorkflowRunner> => {
+		if (!workflowRunnerPromise) {
+			workflowRunnerPromise = import("./workflow-runner").then(({ createWorkflowRunner }) => {
+				const runner = createWorkflowRunner(rt, {
+					loadSessionManager: () => import("./session-manager"),
+					startBackgroundAgent,
+					resolveStepModel,
+					applyUnitShapeGuard,
+					getSession: () => sessionCtx,
+				});
+				workflowRunnerInstance = runner;
+				return runner;
+			});
+		}
+		return workflowRunnerPromise;
+	};
 
 	// ADR 0027 (S4): the boot recovery cluster — the interrupted-run scan, the
 	// head-state reconcile, the two boot notices and the abandon action, built
@@ -225,6 +249,10 @@ export default function (pi: ExtensionAPI) {
 			runBackgroundFanOut,
 			spawnBackgroundRun,
 			visibleRunsFor,
+			startBackgroundWorkflow: async (piArg, ctx, params, guard) =>
+				(await getWorkflowRunner()).startBackgroundWorkflow(piArg, ctx, params, guard),
+			resumeWorkflow: async (piArg, ctx, rawId, overrideParams, guard) =>
+				(await getWorkflowRunner()).resumeWorkflow(piArg, ctx, rawId, overrideParams, guard),
 		}),
 	);
 
@@ -233,7 +261,11 @@ export default function (pi: ExtensionAPI) {
 	// Registered here, one `pi.registerTool` call per definition returned.
 	// -------------------------------------------------------------------
 
-	for (const tool of createAgentTools()) pi.registerTool(tool);
+	for (const tool of createAgentTools({
+		stopWorkflow: async (rawId) => (await getWorkflowRunner()).stopWorkflow(rawId),
+	})) {
+		pi.registerTool(tool);
+	}
 
 	// -------------------------------------------------------------------
 	// Session lifecycle — F7: Session-bound state initialization
@@ -344,6 +376,11 @@ export default function (pi: ExtensionAPI) {
 		// `release` (ADR 0027 D5), built below at the position the subscription
 		// block used to occupy — this handler body runs after init completes.
 		releaseTerminalSubscriptions();
+		if (workflowRunnerInstance) {
+			workflowRunnerInstance.release();
+		} else {
+			workflowRunnerPromise?.then((r) => r.release()).catch(() => {});
+		}
 
 		log.info("Session shutting down", {
 			activeSubagents: state.activeSubagents,

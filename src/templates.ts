@@ -317,8 +317,9 @@ function templateFromFrontmatter(
 	meta: Record<string, unknown>,
 	body: string,
 	name: string,
+	filePath?: string,
 ): TaskTemplate {
-	const ctx: FrontmatterMapContext = { name, body };
+	const ctx: FrontmatterMapContext = { name, body, filePath };
 	return applyFrontmatterMappers<TaskTemplate>(TEMPLATE_FIELD_MAPPERS, meta, ctx);
 }
 

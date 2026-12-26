@@ -6,6 +6,7 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { SessionState } from "../state";
 import {
 	showConfigMenu,
+	showEffectivePolicy,
 	showFileAccessReport,
 	showFullComplianceSummary,
 	showSecretsExposureReport,
@@ -43,7 +44,11 @@ function makeTheme(colorCalls: Array<[string, string]>): Theme {
 	} as unknown as Theme;
 }
 
-function makeCtx(runs: SubagentRun[], customResult: string | null = null): Capture {
+function makeCtx(
+	runs: SubagentRun[],
+	customResult: string | null = null,
+	deferred = false,
+): Capture {
 	const screens: CapturedScreen[] = [];
 	const colorCalls: Array<[string, string]> = [];
 	const theme = makeTheme(colorCalls);
@@ -55,11 +60,18 @@ function makeCtx(runs: SubagentRun[], customResult: string | null = null): Captu
 			input: vi.fn(async () => null),
 			custom: vi.fn((factory: (...args: unknown[]) => { render: (w: number) => string[] }) => {
 				const doneCalls: unknown[] = [];
+				let resolveCustom: ((value: unknown) => void) | undefined;
+				const promise = deferred
+					? new Promise<unknown>((resolve) => { resolveCustom = resolve; })
+					: Promise.resolve(customResult);
 				const component = factory(
 					{ requestRender: () => {} },
 					theme,
 					{},
-					(value: unknown) => doneCalls.push(value),
+					(value: unknown) => {
+						doneCalls.push(value);
+						if (deferred) resolveCustom?.(value);
+					},
 				) as {
 					render: (w: number) => string[];
 					handleInput?: (data: string) => void;
@@ -70,7 +82,7 @@ function makeCtx(runs: SubagentRun[], customResult: string | null = null): Captu
 					handleInput: component.handleInput,
 					doneCalls,
 				});
-				return Promise.resolve(customResult);
+				return promise;
 			}),
 		},
 		sessionManager: {
@@ -151,8 +163,19 @@ function snapshotScreen(screen: CapturedScreen): { lines: string[]; colorCalls: 
 	return { lines: screen.lines, colorCalls: screen.colorCalls };
 }
 
+const LINES_MODAL_OPENERS: Array<[
+	string,
+	(ctx: ExtensionContext, state: SessionState) => Promise<void>,
+]> = [
+	["SLA Statistics", (ctx, state) => showSLAStats(ctx, state)],
+	["File Access Report", (ctx, state) => showFileAccessReport(ctx, state)],
+	["Secrets Exposure Report", (ctx, state) => showSecretsExposureReport(ctx, state)],
+	["Compliance Summary", (ctx, state) => showFullComplianceSummary(ctx, state)],
+	["Effective Policy", (ctx) => showEffectivePolicy(ctx)],
+];
+
 // ---------------------------------------------------------------------------
-// D9 — the four report screens (lines modal)
+// D9 — the four report screens + Effective Policy (lines modal)
 // ---------------------------------------------------------------------------
 
 describe("report lines-modal goldens (D9)", () => {
@@ -184,19 +207,10 @@ describe("report lines-modal goldens (D9)", () => {
 		expect(snapshotScreen(screens[0])).toMatchSnapshot();
 	});
 
-	it("every report closes on q and Escape, and ignores other keys", async () => {
-		const openers: Array<[
-			string,
-			(ctx: ExtensionContext, state: SessionState) => Promise<void>,
-		]> = [
-			["SLA Statistics", (ctx, state) => showSLAStats(ctx, state)],
-			["File Access Report", (ctx, state) => showFileAccessReport(ctx, state)],
-			["Secrets Exposure Report", (ctx, state) => showSecretsExposureReport(ctx, state)],
-			["Compliance Summary", (ctx, state) => showFullComplianceSummary(ctx, state)],
-		];
-
-		for (const [name, open] of openers) {
-			for (const key of ["q", "\x1b"]) {
+	it("every report closes on legacy and Kitty keys, and ignores other keys", async () => {
+		const closeKeys = ["q", "\x1b", "\x03", "\x1b[27u", "\x1b[113u", "\x1b[99;5u"];
+		for (const [name, open] of LINES_MODAL_OPENERS) {
+			for (const key of closeKeys) {
 				const capture = makeCtx(reportRuns());
 				await open(capture.ctx, configuredState());
 				capture.screens[0].handleInput?.(key);
@@ -211,6 +225,25 @@ describe("report lines-modal goldens (D9)", () => {
 			expect(capture.screens[0].doneCalls, `${name} ignores other keys`).toEqual([]);
 		}
 	});
+
+	it("stays pending on a deferred Promise until the close key calls done", async () => {
+		for (const [name, open] of LINES_MODAL_OPENERS) {
+			const capture = makeCtx(reportRuns(), null, true);
+			let settled = false;
+			const pending = open(capture.ctx, configuredState()).then(() => {
+				settled = true;
+			});
+			await vi.waitFor(() => expect(capture.screens, `${name} opens`).toHaveLength(1));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(settled, `${name} still pending`).toBe(false);
+			capture.screens[0].handleInput?.("x");
+			expect(capture.screens[0].doneCalls, `${name} ignores x`).toEqual([]);
+			expect(settled, `${name} still pending after x`).toBe(false);
+			capture.screens[0].handleInput?.("q");
+			await pending;
+			expect(capture.screens[0].doneCalls, `${name} resolves once on q`).toEqual([undefined]);
+		}
+	});
 });
 
 // ---------------------------------------------------------------------------
@@ -223,5 +256,44 @@ describe("config-menu golden (D11)", () => {
 		await showConfigMenu(ctx, configuredState(), {});
 		expect(screens).toHaveLength(1);
 		expect(snapshotScreen(screens[0])).toMatchSnapshot();
+	});
+
+	it("does not re-enter the select list while the policy modal is open", async () => {
+		const calls: string[] = [];
+		let modal: { handleInput?: (data: string) => void } | undefined;
+		let resolveModal: ((value: unknown) => void) | undefined;
+		const theme = makeTheme([]);
+		const ctx = {
+			ui: {
+				theme,
+				notify: vi.fn(),
+				setStatus: vi.fn(),
+				custom: vi.fn((factory: (...args: unknown[]) => { handleInput?: (data: string) => void }) => {
+					const index = calls.length;
+					if (index === 0) {
+						calls.push("select-list");
+						return Promise.resolve("policy");
+					}
+					if (index === 1) {
+						calls.push("policy-modal");
+						const promise = new Promise<unknown>((resolve) => { resolveModal = resolve; });
+						modal = factory({ requestRender: () => {} }, theme, {}, (value: unknown) => resolveModal?.(value));
+						return promise;
+					}
+					calls.push("select-list-2");
+					return Promise.resolve("__done__");
+				}),
+			},
+			sessionManager: { getEntries: () => [] },
+			cwd: "/tmp/project",
+		} as unknown as ExtensionContext;
+
+		const menu = showConfigMenu(ctx, configuredState(), { policy: () => showEffectivePolicy(ctx) });
+		await vi.waitFor(() => expect(calls).toEqual(["select-list", "policy-modal"]));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(calls).toEqual(["select-list", "policy-modal"]);
+		modal?.handleInput?.("q");
+		await menu;
+		expect(calls).toEqual(["select-list", "policy-modal", "select-list-2"]);
 	});
 });

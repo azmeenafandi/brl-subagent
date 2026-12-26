@@ -44,10 +44,17 @@ const SRC = join(ROOT, "src");
  * (issue #684, Unit 2), 71 after `sandbox-policy.ts` + `sandbox-fs.ts` +
  * `sandbox-os.ts` (issue #684, Milestone 2 Unit 1), 72 after
  * `sandbox-extension.ts` (issue #684, Milestone 2 Unit 2), 73 after
- * `sandbox-docker.ts` (issue #684, Milestone 3). Re-point it with the
- * commit that adds or removes a module — never to match a scan that silently
- * stopped matching. */
-const SRC_FILE_COUNT = 73;
+ * `sandbox-docker.ts` (issue #684, Milestone 3), 74 after `policy.ts`
+ * (issue #704, Milestone 1 Unit 1), 79 after PR #706 review round 1 split
+ * `policy.ts` into `policy-schema.ts` + `policy-merge.ts` + `policy-loader.ts` +
+ * `policy-eval.ts` + `policy-snapshot.ts` (+5 modules), 81 after
+ * `output-contract.ts` + `output-contract-extension.ts` (issue #705 Milestone 1),
+ * 84 after `workflow-store.ts` + `workflow-interpolate.ts` + `workflow-runner.ts`
+ * (issue #705 Milestone 2), 85 after `policy-isolation.ts` (test-only policy
+ * checkout isolation).
+ * Re-point it with the commit that adds or removes a module — never to match a
+ * scan that silently stopped matching. */
+const SRC_FILE_COUNT = 85;
 
 const scratch = mkdtempSync(join(tmpdir(), "brl-476-imports-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));

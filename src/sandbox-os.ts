@@ -35,6 +35,7 @@ import {
 	createSandboxWriteOperations,
 	parseFdGlobOutput,
 } from "./sandbox-fs";
+import { OUTPUT_CONTRACT_ENV_KEY } from "./output-contract";
 import {
 	SANDBOX_POLICY_ENV_KEY,
 	type SandboxBackend,
@@ -218,6 +219,7 @@ export function buildSandboxedEnv(
 		}
 	}
 	delete env[SANDBOX_POLICY_ENV_KEY];
+	delete env[OUTPUT_CONTRACT_ENV_KEY];
 	return env;
 }
 
@@ -287,7 +289,7 @@ export function buildBwrapArgs(
 
 	args.push("--chdir", cwd, "--clearenv");
 	for (const key of Object.keys(env).sort()) {
-		if (key === SANDBOX_POLICY_ENV_KEY) continue;
+		if (key === SANDBOX_POLICY_ENV_KEY || key === OUTPUT_CONTRACT_ENV_KEY) continue;
 		const val = env[key];
 		if (typeof val === "string") {
 			args.push("--setenv", key, val);

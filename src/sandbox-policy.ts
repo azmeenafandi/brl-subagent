@@ -28,6 +28,7 @@ import { readSandboxReadOnlyPaths } from "./project-flags";
 import { getSafeEnv } from "./sanitize";
 import { FILE_MODE } from "./scratch-root";
 import { SCRATCH_ENV_KEY, prepareSandboxManifestParent, type PrepareScratchOptions } from "./scratch-spawn";
+import { OUTPUT_CONTRACT_ENV_KEY } from "./output-contract";
 
 /** Supported execution sandbox backend tiers (Tier 1 OS + Tier 2 Docker). */
 export type SandboxTier = "os" | "docker";
@@ -417,8 +418,9 @@ export function resolveSandboxPolicy(input: ResolveSandboxPolicyInput): ResolveS
 		...input.envOverrides,
 		[SCRATCH_ENV_KEY]: canonScratch,
 	});
-	// Never expose the foreground policy manifest path inside sandboxed commands.
+	// Never expose the foreground manifest paths inside sandboxed commands.
 	delete env[SANDBOX_POLICY_ENV_KEY];
+	delete env[OUTPUT_CONTRACT_ENV_KEY];
 
 	let dockerImage: string | undefined;
 	if (input.tier === "docker") {

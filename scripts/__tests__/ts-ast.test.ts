@@ -1,6 +1,6 @@
 /**
  * Tests for the TypeScript AST adapter (ADRs 0013, 0014) — the single entry point every guard parses
- * through, so the unstable API stays contained in one file.
+ * through, so the TypeScript AST API stays contained in one file.
  *
  * Thin on purpose: five src guards already walk real programs through `parseTexts` and would fail if
  * the adapter broke (`architecture-rules`, `dispatch-line-enforcement`, `prose-duplication`,

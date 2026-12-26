@@ -1,3 +1,5 @@
+> Historical — archived 2026-12-26; not current state.
+
 # brl-subagent — Audit: Strengths & Weaknesses
 
 > Generated: 2026-08-03 | Version: 3.0.0 (released 2026-12-23). Content reflects the post-2.1.2 changes shipped in v2.1.3 through v3.0.0 (see the follow-up sections below).

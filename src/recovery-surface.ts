@@ -277,33 +277,99 @@ function taskExcerpt(task: string | undefined): string {
 	return trimmed.length > 60 ? `${trimmed.slice(0, 57)}...` : trimmed;
 }
 
+export interface InterruptedWorkflowView {
+	id: string;
+	kind: "chain" | "graph";
+	label?: string;
+	nodeCount: number;
+	completedCount: number;
+	interruptedAt: string;
+	recoveryPosture: RecoveryMode;
+}
+
+/** Project durable workflow records with `status === "interrupted"` into display views. */
+export function collectInterruptedWorkflows(
+	records: readonly {
+		id: string;
+		kind: "chain" | "graph";
+		status: string;
+		label?: string;
+		interruptedAt?: string;
+		updatedAt: string;
+		dispatch: { recoveryPosture?: RecoveryMode };
+		nodes: readonly { status: string }[];
+	}[],
+): InterruptedWorkflowView[] {
+	const views: InterruptedWorkflowView[] = [];
+	for (const rec of records) {
+		if (rec.status !== "interrupted") continue;
+		views.push({
+			id: rec.id,
+			kind: rec.kind,
+			...(rec.label ? { label: rec.label } : {}),
+			nodeCount: rec.nodes.length,
+			completedCount: rec.nodes.filter((n) => n.status === "completed").length,
+			interruptedAt: rec.interruptedAt ?? rec.updatedAt,
+			recoveryPosture: rec.dispatch.recoveryPosture === "off" ? "off" : "offer",
+		});
+	}
+	return views;
+}
+
+/** Keep only interrupted workflows whose snapshotted posture is "offer". */
+export function offeredInterruptedWorkflows(
+	views: InterruptedWorkflowView[],
+): InterruptedWorkflowView[] {
+	return views.filter((v) => v.recoveryPosture === "offer");
+}
+
 /**
  * PURE builder — the ONE turn-boundary boot notice for a non-empty list of
- * interrupted runs. `now` is injected for deterministic tests; the age is
- * measured from the recorded `interruptedAt` (how long the run has been
- * interrupted). The caller must never invoke this with an empty list.
+ * interrupted runs and/or interrupted workflows. `now` is injected for
+ * deterministic tests; output stays byte-identical when `workflows` is empty.
  */
 export function buildRecoveryNotice(
 	items: InterruptedRunView[],
 	now: Date = new Date(),
+	workflows: InterruptedWorkflowView[] = [],
 ): RecoveryNoticePayload {
 	const nowMs = now.getTime();
-	const lines = items.map((item) => {
-		const label = item.label?.trim() || "(unlabeled)";
-		const age = formatRecoveryAge(nowMs - Date.parse(item.interruptedAt));
-		return `  \u2022 ${shortId(item.id)} \u00b7 ${label} \u00b7 ${taskExcerpt(item.task)} \u00b7 interrupted ${age} ago`;
-	});
-	const content =
-		`Interrupted subagent run${items.length === 1 ? "" : "s"} detected (${items.length}):\n\n` +
-		`${lines.join("\n")}\n\n` +
-		`Review with /brl-subagent history, re-dispatch with retryRunId, or abandon via /brl-subagent retry. ` +
-		`A row showing "(task unavailable)" is a registry entry written before durable task capture — ` +
-		`pass \`task\` explicitly on the retryRunId call.`;
+	const parts: string[] = [];
+	if (items.length > 0) {
+		const lines = items.map((item) => {
+			const label = item.label?.trim() || "(unlabeled)";
+			const age = formatRecoveryAge(nowMs - Date.parse(item.interruptedAt));
+			return `  \u2022 ${shortId(item.id)} \u00b7 ${label} \u00b7 ${taskExcerpt(item.task)} \u00b7 interrupted ${age} ago`;
+		});
+		parts.push(
+			`Interrupted subagent run${items.length === 1 ? "" : "s"} detected (${items.length}):\n\n` +
+				`${lines.join("\n")}\n\n` +
+				`Review with /brl-subagent history, re-dispatch with retryRunId, or abandon via /brl-subagent retry. ` +
+				`A row showing "(task unavailable)" is a registry entry written before durable task capture — ` +
+				`pass \`task\` explicitly on the retryRunId call.`,
+		);
+	}
+	if (workflows.length > 0) {
+		const wfLines = workflows.map((wf) => {
+			const label = wf.label?.trim() || wf.kind;
+			const age = formatRecoveryAge(nowMs - Date.parse(wf.interruptedAt));
+			return `  \u2022 ${wf.id} \u00b7 ${wf.kind} (${label}) \u00b7 ${wf.completedCount}/${wf.nodeCount} completed \u00b7 interrupted ${age} ago`;
+		});
+		parts.push(
+			`Interrupted background workflow${workflows.length === 1 ? "" : "s"} detected (${workflows.length}):\n\n` +
+				`${wfLines.join("\n")}\n\n` +
+				`Resume with delegate_task({ resumeWorkflowId: "<workflowId>" }) to skip completed nodes, ` +
+				`or abandon via /brl-subagent retry.`,
+		);
+	}
 	return {
 		customType: RECOVERY_NOTICE_CUSTOM_TYPE,
-		content,
+		content: parts.join("\n\n"),
 		display: true,
-		details: { count: items.length, ids: items.map((i) => i.id) },
+		details: {
+			count: items.length + workflows.length,
+			ids: [...items.map((i) => i.id), ...workflows.map((w) => w.id)],
+		},
 	};
 }
 

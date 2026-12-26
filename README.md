@@ -2,7 +2,7 @@
 
 > Multi-agent orchestration extension for [pi](https://github.com/earendil-works/pi), enabling single, chain, parallel, and dependency-graph delegation to isolated subagents with per-step model routing, tool scoping, sandboxing, and background execution.
 
-**Version:** 3.0.0 · **Author:** Azmeen Afandi / [Beeroo Labs](https://beeroolabs.com) · **Licence:** MIT
+**Version:** 3.1.0 · **Author:** Azmeen Afandi / [Beeroo Labs](https://beeroolabs.com) · **Licence:** MIT
 
 ## Table of Contents
 
@@ -27,7 +27,7 @@ Key capabilities include:
 - **Background execution with live control:** Launch long-running subagents without blocking your session, monitor them in real time, steer them mid-run, or abort live sessions cleanly with `stop_subagent`.
 - **Presets and file-backed templates:** Scope tool access through reusable personas and parameterised Markdown task templates that live alongside your repository.
 - **Layered safety boundaries:** Combine git worktree isolation, dry-run diff previews, OS or Docker sandboxes, capability pre-flight checks, session cost limits, and per-agent timeouts.
-- **Verified behaviour:** Every dispatch contract is pinned against the real pi SDK by a 3800+ test suite, alongside owner-only persistence (`0o700` directories and `0o600` files) and sanitised error paths.
+- **Verified behaviour:** Every dispatch contract is pinned against the real pi SDK by a 4000+ test suite, alongside owner-only persistence (`0o700` directories and `0o600` files) and sanitised error paths.
 
 ## Install
 
@@ -73,11 +73,11 @@ delegate_task({
 
 ### Multi-Step Modes
 
-Beyond single tasks, `delegate_task` supports three multi-step shapes. Per-step overrides are accepted for `model`, `thinkingLevel`, `tools`, `excludeTools`, `noBuiltinTools`, `systemPrompt`, `inheritSystemPrompt`, `outputFile`, `timeout`, and `cwd`.
+Beyond single tasks, `delegate_task` supports three multi-step shapes. Per-step overrides are accepted for `model`, `thinkingLevel`, `tools`, `excludeTools`, `noBuiltinTools`, `systemPrompt`, `inheritSystemPrompt`, `outputFile`, `outputSchema`, `timeout`, and `cwd`.
 
-- **`chain` (sequential):** Steps execute in order, and `{previous}` injects the prior step's output into the next prompt. Chains always run in the foreground.
+- **`chain` (sequential):** Steps execute in order, and `{previous}` (or dot-paths like `{previous.verdict}`) injects the prior step's output into the next prompt — pretty-printed `structuredOutput` JSON when present, else final text. Chains stay foreground by default; pass explicit `background: true` to run as a durable background workflow.
 - **`tasks` (parallel):** Independent tasks execute concurrently, up to 8 at a time. Under an effective `approvalMode` of `auto`, `tasks` fans out into one background subagent per item (returning one ID per task and waking the conductor once per agent). Pass `background: false` to run the batch in the foreground.
-- **`graph` (dependency-ordered):** Nodes declare `dependsOn` edges and run in waves. Output from a node is referenced using `{<nodeId>}`, where `nodeId` consists strictly of word characters (letters, digits, and underscores). Graphs always run in the foreground.
+- **`graph` (dependency-ordered):** Nodes declare `dependsOn` edges and run in waves. Output from a node is referenced using `{<nodeId>}` or dot-paths like `{<nodeId>.findings.0.file}` (missing dot-paths fail closed pre-spawn). Graphs stay foreground by default; pass explicit `background: true` to run as a durable background workflow. Failing nodes skip transitive dependents while independent sibling branches finish.
 
 ```typescript
 // Parallel worktree fan-out with per-step model routing
@@ -105,15 +105,15 @@ Per-step `model` overrides are validated against your model catalog and provider
 
 ### Companion Background Tools
 
-Three companion tools manage active background subagents:
+Three companion tools manage active background subagents and durable workflows:
 
 | Tool | Purpose |
 |---|---|
-| `get_subagent_result` | Poll status and retrieve output, diffs, or final metadata for a background run. |
+| `get_subagent_result` | Poll status and retrieve output, diffs, or final metadata for a background run or durable workflow (`workflowId`). |
 | `steer_subagent` | Queue a steering message for delivery after the agent's current tool call completes. |
-| `stop_subagent` | Abort a live background dispatch (and any automatic transport retry tied to it) cleanly. |
+| `stop_subagent` | Abort a live background dispatch (and any automatic transport retry tied to it) or durable workflow (`workflowId`) cleanly. |
 
-`stop_subagent` accepts either a full `agent_id` or a unique 8-character prefix. Calling it aborts the live session where one exists rather than merely flipping a status flag; records on disk with no live session behind them are settled by status alone. Partial worktree edits are committed before the worktree directory is removed (unless `worktreePolicy: "diff-and-discard"` is set), and the persisted run record is re-read to confirm a terminal state. Scope is automatic `transport` retries only: manual retries started through `retryRunId` are left untouched unless you stop their own IDs directly. Already-terminal dispatches succeed as an idempotent no-op.
+`stop_subagent` accepts either a full `agent_id` / `workflowId` or a unique 8-character hex prefix (failing closed on ambiguity). Calling it aborts the live session where one exists (or each live node session for a workflow) rather than merely flipping a status flag; records on disk with no live session behind them are settled by status alone. Partial worktree edits are committed before the worktree directory is removed (unless `worktreePolicy: "diff-and-discard"` is set), and the persisted run record is re-read to confirm a terminal state. Scope is automatic `transport` retries only: manual retries started through `retryRunId` are left untouched unless you stop their own IDs directly. Already-terminal dispatches succeed as an idempotent no-op.
 
 ## Presets and Task Templates
 
@@ -138,11 +138,15 @@ tools:
   - bash
 # Optional: capture findings to a file (requires the write tool)
 outputFile: findings.md
+# Optional: validate typed structured output inline (single-line JSON) ...
+# outputSchema: {"type":"object","properties":{"verdict":{"type":"string"}},"required":["verdict"]}
+# ... or load a sibling JSON Schema file contained in this preset directory
+# outputSchemaFile: reviewer.schema.json
 thinkingLevel: high
 ---
 ```
 
-A preset `outputFile` requires the `write` tool, so excluding `write` causes a hard pre-dispatch error. Timeouts are intentionally excluded from presets because deadlines belong to the call or template rather than the persona.
+A preset `outputFile` requires the `write` tool, so excluding `write` causes a hard pre-dispatch error. Timeouts are intentionally excluded from presets because deadlines belong to the call or template rather than the persona. A preset may declare either inline `outputSchema` or a contained sibling `outputSchemaFile` (not both); an invalid custom schema warns and skips the preset at load time.
 
 ### Custom and Built-in Templates
 
@@ -222,22 +226,22 @@ Leaving `background` omitted resolves the execution mode from the effective `app
 |---|---|---|
 | Single task or `tasks` | `auto` | Background |
 | Single task or `tasks` | `writes` or `always` | Foreground |
-| `chain` or `graph` | Any | Foreground (`background: true` is rejected) |
+| `chain` or `graph` | Any | Foreground (pass explicit `background: true` for a durable workflow) |
 | Explicit `true` or `false` | Any | Honoured as given |
 
-Background sessions have no interactive approval prompt, so `approvalMode: "always"` is rejected up front and `"writes"` auto-approves with a logged warning. For security, background sessions never load extensions, project skills, or global skills from disk. Tasks that depend on installed skills or extension tools should run in the foreground instead.
+Background sessions have no interactive approval prompt, so `approvalMode: "always"` is rejected up front and `"writes"` auto-approves with a logged warning. For security, background sessions disable extension discovery, project skills, and global skills from disk — the only exceptions are an explicitly configured `brl-subagent.backgroundGuard` project extension and hidden internal extensions registered by the runtime. Tasks that depend on installed skills or third-party extension tools should run in the foreground instead.
 
-Session cost limits are enforced before spawning in both modes. For a background `tasks` fan-out, the entire batch is validated and cost-checked up front before any subagent starts.
+Session cost limits are enforced before spawning in both modes. For a background `tasks` fan-out or workflow, the entire batch is validated and cost-checked up front before any subagent starts.
 
 ### Git Isolation and Dry-Run Previews
 
 Three `gitMode` options control how file edits touch your repository:
 
-- **`worktree`:** Runs each subagent inside a linked git worktree under the scratch root on a dedicated `brl-subagent-*` branch. Your host checkout and uncommitted edits stay untouched, making this mode safe for concurrent `tasks` fan-out. Teardown follows `worktreePolicy`: `keep-branch` (default for background and `tasks`), `diff-and-discard`, or `auto-merge` (a three-way merge onto the base branch that falls back safely to `keep-branch` on conflicts or a dirty host tree). Repositories can opt into zero-hook dependency symlinks (such as `node_modules`) by setting `"brl-subagent": { "worktreeShare": ["node_modules"] }` in `package.json`; symlinks are unlinked before committing or diffing.
+- **`worktree`:** Runs each subagent inside a linked git worktree under the scratch root on a dedicated `brl-subagent-*` branch. Your host checkout and uncommitted edits stay untouched, making this mode safe for concurrent `tasks` fan-out, `chain`, and `graph` (each node branches from its upstream commit SHA; multi-parent DAG joins merge in deterministic ID order and fail closed on conflict). Teardown follows `worktreePolicy`: `keep-branch` (default for background and `tasks`), `diff-and-discard`, or `auto-merge` (a three-way merge onto the base branch that falls back safely to `keep-branch` on conflicts or a dirty host tree). Intermediate non-leaf workflow branches are pruned after clean terminal settlement. Repositories can opt into zero-hook dependency symlinks (such as `node_modules`) by setting `"brl-subagent": { "worktreeShare": ["node_modules"] }` in `package.json`; symlinks are unlinked before committing or diffing.
 - **`branch`:** Creates an in-place work branch, captures the diff on completion, and switches back. This mode requires a clean working tree and is rejected for background fan-out.
 - **`none`:** Runs directly in the target directory without git branch management.
 
-Setting `dryRun: true` runs the task in a disposable worktree with `diff-and-discard` enforced unconditionally, returning structured diffs in `details.diffFiles` and discarding the branch afterwards even on failure or abort.
+Setting `dryRun: true` runs single, `tasks`, `chain`, or `graph` dispatches in disposable worktrees with `diff-and-discard` enforced unconditionally, returning structured diffs in `details.diffFiles` and discarding all intermediate and leaf branches afterwards even on failure, abort, stop, or crash-abandon.
 
 ### Execution Sandboxes
 
@@ -248,6 +252,27 @@ Set `sandbox` via `delegate_task`, a preset, or `/brl-subagent sandbox` to confi
 - **`none`:** Runs unsandboxed (default).
 
 Both sandbox tiers fail closed before spawning if the required runtime, daemon, or local image is unavailable. Additional read-only host mounts can be declared via `sandboxReadOnlyPaths` (per call or preset) or in `package.json` under `brl-subagent.sandboxReadOnlyPaths`.
+
+### Declarative Policy-as-Code
+
+Operators and repositories can enforce pre-spawn governance with two canonical JSON policy files (no JS evaluation, no external dependencies):
+
+- **Host/operator tier:** `<agentDir>/brl-subagent/policy.json` (respecting `PI_CODING_AGENT_DIR`; default `~/.pi/agent/brl-subagent/policy.json`).
+- **Repo tier:** `<repoRoot>/.pi/brl-subagent/policy.json` (anchored at the repository root so a subdirectory cannot bypass it; works in non-Node repositories and stays separate from fail-open `package.json` project flags).
+
+Schema v1 is a flat ceiling document with `"version": 1` and strict validation (unknown top-level keys fail closed): `minSandbox`, `minSandboxForWrites` (`none`/`os`/`docker`), `allowSandboxNetwork`, `requiredGitModeForWrites` (`branch`/`worktree`), `allowedGitModes`/`deniedGitModes`, `allowedModels`/`deniedModels` (`provider/id` or `provider/*`, case-insensitive), `allowedTools`/`deniedTools`, `maxTimeoutMs`, `maxCostUsd`, `maxConcurrency`, and `maxDepth`.
+
+Two-tier merge is strictly monotonic — the repo tier may only tighten the host ceiling, never loosen it: sandbox floors take the stronger tier, `allowSandboxNetwork` is `host && repo`, `requiredGitModeForWrites` prefers `worktree`, numeric ceilings take the minimum, allowlists intersect, denylists union, and every effective rule keeps `[host]`/`[repo]` provenance. Omitted call/preset fields adopt the effective floors/ceilings transparently; explicit conflicts (call parameter or preset) refuse pre-spawn with the tier and violated rule named before any run record, worktree, or scratch directory exists. Write-capability qualifiers (`minSandboxForWrites`, `requiredGitModeForWrites`) apply only to tasks whose resolved effective toolset contains `write`, `edit`, or `bash`; strictly read-only tasks stay lightweight. Absent policy files are unconstrained; present unreadable, symlink-escaping, untrusted, unknown-version, or schema-invalid policy files fail closed pre-spawn. Policy is re-read fresh on every dispatch, including `retryRunId` and transport auto-retry.
+
+Use `/brl-subagent policy` (or the config menu's **View Effective Policy** row) to inspect the loaded host/repo paths, the effective merged ceilings, and the owning tier for each active rule. When no policy files exist, behavior is unchanged.
+
+### Typed Output Contracts
+
+Pass `outputSchema` on a single, `tasks`, `chain`, or `graph` dispatch (or on a preset) to require validated structured output. The schema must be a JSON Schema object with top-level `type: "object"`; boolean/non-object schemas and remote `$ref` URLs are rejected pre-spawn. Precedence is per-unit `outputSchema` > call-level `outputSchema` > preset `outputSchema`/`outputSchemaFile`, and the resolved schema is snapshotted for retries.
+
+While a contract is active, the subagent receives a deterministic schema instruction section and may call the internal `submit_output` tool. The last valid call wins; validation failures are returned live with exact JSON-path errors so the subagent can correct itself. If `submit_output` is never validly called (for example with `tools: []`), the run falls back to `outputFile` when set and readable, or to the final assistant text, accepting only a single raw JSON value or one fenced ```json block. Clean-exit validation failure settles the run as `failed` with `errorCategory: "schema_violation"` (never transport-retried), JSON-path diagnostics, standard worktree teardown, and no `structuredOutput`.
+
+Accepted `structuredOutput` is capped at 256 KB serialized JSON and appears in full on `SubagentResult`, `SubTaskResult`, `get_subagent_result` details, and completion wake details; inline wake/result text renders a bounded 8 KB summary. `outputSchema` and `outputFile` may be combined independently: a successful `submit_output` supplies `structuredOutput` without overwriting `outputFile`. Dispatches without `outputSchema` remain byte-identical.
 
 ### Capability Pre-Flight and Empty Tool Lists
 
@@ -260,7 +285,7 @@ Passing an empty allowlist (`tools: []`) explicitly requests zero tools (`--no-t
 - **Deadlines:** Foreground runs enforce explicit `timeout` values with `SIGTERM` (5-second grace period) followed by `SIGKILL`. Background runs default to a 30-minute deadline unless an explicit `timeout` is provided; expiry aborts the session and records the run as `failed` with `errorCategory: "timeout"`.
 - **Manual retries (`retryRunId`):** Pass a failed or interrupted run's ID to re-run it with its recorded parameters and execution shape (including `background`, `gitMode`, `worktreePolicy`, `dryRun`, `approvalMode`, `force`, and sandbox settings). Explicit parameters on the retry call override the recorded values. Multi-step `chain`, `tasks`, and `graph` shapes are not replayed as batches; individual unit runs retry as single foreground tasks unless `background: true` is passed.
 - **Automatic transport retry:** A background run that fails due to a transient connection or network error is re-dispatched once automatically with a bounded `<resume-context>` block in its system prompt, pointing the subagent to surviving files, its progress bank, and the prior session log so finished work is not repeated.
-- **Interrupted runs:** Runs whose conductor exited unexpectedly are surfaced as **Interrupted** in `/brl-subagent history` and `/brl-subagent retry`, where you can either re-run them via `retryRunId` or abandon them cleanly. Boot notices can be toggled with `/brl-subagent recovery` (`offer` or `off`).
+- **Interrupted runs:** Runs whose conductor exited unexpectedly are surfaced as **Interrupted** in `/brl-subagent history` and `/brl-subagent retry`, where you can either re-run them via `retryRunId` or abandon them cleanly. Interrupted or failed durable `chain`/`graph` workflows appear in `/brl-subagent retry` (interrupted ones also in the boot recovery notice) and resume via `delegate_task({ resumeWorkflowId })`, skipping completed checkpoints and re-evaluating live policy; `stopped` and `completed` workflows cannot be resumed. Boot notices can be toggled with `/brl-subagent recovery` (`offer` or `off`).
 
 ## Reference
 
@@ -277,6 +302,7 @@ All settings configured through slash commands persist across sessions.
 | `/brl-subagent depth` | Set the maximum recursion depth |
 | `/brl-subagent approval` | Set the default change approval mode |
 | `/brl-subagent sandbox` | Set the default execution sandbox (`none` / `os` / `docker`) |
+| `/brl-subagent policy` | View effective merged policy, loaded paths, and tier attribution |
 | `/brl-subagent completionnotify` | Set completion-push wake behaviour (`all` / `failed` / `off`) |
 | `/brl-subagent recovery` | Set recovery notice posture for interrupted runs (`offer` / `off`) |
 | `/brl-subagent costlimit` | Set the session cost limit |
@@ -298,6 +324,7 @@ All settings configured through slash commands persist across sessions.
 |---|---|
 | `BRL_LOG_LEVEL` | Minimum log level written to the log file: `debug`, `info` (default), `warn`, or `error`. Read once at module load; unrecognised values fall back to `info`. |
 | `BRL_SANDBOX_DOCKER_IMAGE` | Explicit Docker image for `sandbox: "docker"`, overriding `package.json`'s `brl-subagent.sandboxDockerImage`. No default image or implicit pull is used. |
+| `BRL_OUTPUT_CONTRACT` | Internal per-run manifest path set by the extension for foreground `outputSchema` runs; stripped before child `bash` execution. Do not set manually. |
 
 ### `delegate_task` Parameters
 
@@ -315,6 +342,7 @@ All settings configured through slash commands persist across sessions.
 | `inheritSystemPrompt` | boolean | `true` | Inherit the main session's system prompt; set `false` to reduce token usage. |
 | `thinkingLevel` | string | Config max | `off` / `minimal` / `low` / `medium` / `high` / `xhigh` (matched exactly; capped at configured max; pi's `max` is not accepted). |
 | `outputFile` | string | None | Path where the subagent writes full findings while returning a summary. |
+| `outputSchema` | object | None | JSON Schema object (top-level `type: "object"`) validating `structuredOutput`; per-unit value overrides call/preset. |
 | `timeout` | number | 30m (bg) | Maximum duration in milliseconds (no default cap for foreground runs). |
 | `cwd` | string | Conductor cwd | Working directory for the delegated subagent. |
 | `background` | boolean | Conditional | Run asynchronously; defaults to `true` for single/`tasks` under `approvalMode: "auto"`. |
@@ -336,6 +364,7 @@ All settings configured through slash commands persist across sessions.
 | `approvalMode` | string | Config | Change approval mode: `"auto"`, `"writes"`, or `"always"` (`"always"` rejected in background). |
 | `force` | boolean | `false` | Downgrade capability pre-flight blocks to warnings (`outputFile` write conflicts remain errors). |
 | `retryRunId` | string | None | Re-run a failed or interrupted run using its recorded task and execution shape. |
+| `resumeWorkflowId` | string | None | Resume an interrupted or failed durable background `chain`/`graph` workflow by exact `workflowId` or unique 8+ hex prefix; completed checkpoints are skipped and live policy is re-evaluated for remaining nodes. |
 | `retryOnTimeout` | boolean | `false` | Retry a foreground run once on timeout (explicit per call; not restored on retries). |
 
 ### Further Documentation
@@ -343,7 +372,7 @@ All settings configured through slash commands persist across sessions.
 - [AGENT.md](AGENT.md): Authoritative conductor capability reference, completion wake contracts, and runtime edge cases.
 - [CHANGELOG.md](CHANGELOG.md): Release history and version notes.
 - [CONTRIBUTING.md](CONTRIBUTING.md): Development setup, branch model, worktree workflow, and test gates.
-- [`.development/`](.development/): Architecture overview, ADRs, roadmap, and design investigations.
+- [`.development/`](.development/): Architecture overview, ADRs, and design investigations.
 
 ## Contributing
 

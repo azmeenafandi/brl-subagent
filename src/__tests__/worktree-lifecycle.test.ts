@@ -740,9 +740,9 @@ describe("prelude, params, state restore & retry snapshot for gitMode: 'worktree
 		});
 	});
 
-	it("rejects worktree mode in chain/graph and validates worktreePolicy", () => {
+	it("allows worktree mode in chain/graph (M2) and validates worktreePolicy", () => {
 		for (const mode of ["chain", "graph"] as const) {
-			expect(rejectWorktreeInUnsupportedMode(mode, "worktree")?.isError).toBe(true);
+			expect(rejectWorktreeInUnsupportedMode(mode, "worktree")).toBeUndefined();
 			expect(rejectWorktreeInUnsupportedMode(mode, "none")).toBeUndefined();
 		}
 		expect(invalidWorktreePolicyRejection(undefined)).toBeUndefined();

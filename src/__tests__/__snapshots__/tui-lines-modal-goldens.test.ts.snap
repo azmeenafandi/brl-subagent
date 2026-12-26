@@ -73,7 +73,7 @@ exports[`config-menu golden (D11) > renders identically with current values popu
     ],
     [
       "dim",
-      "  (1/21)",
+      "  (1/22)",
     ],
     [
       "accent",
@@ -98,7 +98,7 @@ exports[`config-menu golden (D11) > renders identically with current values popu
     "  View Run History                Browse past subagent runs",
     "  View Live Monitor               Watch running subagents in real-time",
     "  View Observability Dashboard    Real-time metrics, SLA, errors, and cost trends",
-    "  (1/21)",
+    "  (1/22)",
     " ↑↓ navigate • enter select • esc cancel                                                            ",
     "────────────────────────────────────────────────────────────────────────────────────────────────────",
   ],
@@ -173,6 +173,10 @@ exports[`report lines-modal goldens (D9) > Compliance Summary renders identicall
       "  High Severity:     2",
     ],
     [
+      "dim",
+      "Esc / q to close",
+    ],
+    [
       "accent",
       "────────────────────────────────────────────────────────────────────────────────────────────────────",
     ],
@@ -196,6 +200,7 @@ exports[`report lines-modal goldens (D9) > Compliance Summary renders identicall
     "   File Access:       3 files                                                                       ",
     "   Sensitive Files:   3                                                                             ",
     "   High Severity:     2                                                                             ",
+    " Esc / q to close                                                                                   ",
     "────────────────────────────────────────────────────────────────────────────────────────────────────",
   ],
 }
@@ -241,6 +246,10 @@ exports[`report lines-modal goldens (D9) > File Access Report renders identicall
       "    Runs: run-1",
     ],
     [
+      "dim",
+      "Esc / q to close",
+    ],
+    [
       "accent",
       "────────────────────────────────────────────────────────────────────────────────────────────────────",
     ],
@@ -259,6 +268,7 @@ exports[`report lines-modal goldens (D9) > File Access Report renders identicall
     "     Runs: run-2                                                                                    ",
     "   src/index.ts                                                                                     ",
     "     Runs: run-1                                                                                    ",
+    " Esc / q to close                                                                                   ",
     "────────────────────────────────────────────────────────────────────────────────────────────────────",
   ],
 }
@@ -340,6 +350,10 @@ exports[`report lines-modal goldens (D9) > SLA Statistics renders identically 1`
       "    timeout: 1",
     ],
     [
+      "dim",
+      "Esc / q to close",
+    ],
+    [
       "accent",
       "────────────────────────────────────────────────────────────────────────────────────────────────────",
     ],
@@ -364,6 +378,7 @@ exports[`report lines-modal goldens (D9) > SLA Statistics renders identically 1`
     "     Average:         $0.0082                                                                       ",
     "   Errors by category:                                                                              ",
     "     timeout: 1                                                                                     ",
+    " Esc / q to close                                                                                   ",
     "────────────────────────────────────────────────────────────────────────────────────────────────────",
   ],
 }
@@ -425,6 +440,10 @@ exports[`report lines-modal goldens (D9) > Secrets Exposure Report renders ident
       "",
     ],
     [
+      "dim",
+      "Esc / q to close",
+    ],
+    [
       "accent",
       "────────────────────────────────────────────────────────────────────────────────────────────────────",
     ],
@@ -445,6 +464,7 @@ exports[`report lines-modal goldens (D9) > Secrets Exposure Report renders ident
     "   MEDIUM SEVERITY:                                                                                 ",
     "     task:secret                                                                                    ",
     "       Run: run-2                                                                                   ",
+    " Esc / q to close                                                                                   ",
     "────────────────────────────────────────────────────────────────────────────────────────────────────",
   ],
 }

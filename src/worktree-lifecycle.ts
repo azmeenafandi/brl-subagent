@@ -19,9 +19,11 @@ import {
 	captureWorkingDiff,
 	commitAll,
 	deleteBranch,
+	getCommitSha,
 	getHeadState,
 	hasUncommittedChanges,
 	mergeBranchIntoRepo,
+	mergeRefIntoWorktree,
 	newWorkBranchName,
 	pruneWorktrees,
 	removeWorktree,
@@ -54,6 +56,8 @@ export interface WorktreeHandle {
 	relativeCwd: string;
 	workBranch: string;
 	base: HeadState;
+	/** Optional upstream commit SHA/branch this worktree branched from (chain/graph worktree chaining). */
+	baseRef?: string;
 	sharedLinks: string[];
 	worktreePolicy?: WorktreePolicy;
 	dryRun?: boolean;
@@ -65,6 +69,7 @@ export interface WorktreeLifecycleDeps extends WorktreeCleanupDeps {
 	prepareWorktreeParent(runId: string, options?: PrepareScratchOptions): WorktreeParent;
 	newWorkBranchName(): string;
 	getHeadState(cwd: string): HeadState;
+	getCommitSha(cwd: string, ref?: string): string | undefined;
 	addWorktree(
 		repoRoot: string,
 		worktreePath: string,
@@ -78,6 +83,10 @@ export interface WorktreeLifecycleDeps extends WorktreeCleanupDeps {
 		repoRoot: string,
 		branch: string,
 	): { ok: true } | { ok: false; error: string; conflicted?: boolean };
+	mergeRefIntoWorktree(
+		worktreePath: string,
+		ref: string,
+	): { ok: true; sha?: string } | { ok: false; error: string; conflicted?: boolean };
 	readWorktreeShare(cwd: string | undefined): string[];
 	provisionWorktreeShares(
 		repoRoot: string,
@@ -107,11 +116,13 @@ function resolveLifecycleDeps(overrides?: Partial<WorktreeLifecycleDeps>): Workt
 		prepareWorktreeParent,
 		newWorkBranchName,
 		getHeadState,
+		getCommitSha,
 		addWorktree,
 		captureDiff,
 		captureWorkingDiff,
 		deleteBranch,
 		mergeBranchIntoRepo,
+		mergeRefIntoWorktree,
 		readWorktreeShare,
 		provisionWorktreeShares,
 		writeWorktreeState,
@@ -277,6 +288,8 @@ export interface PrepareWorktreeInput {
 	worktreePolicy?: WorktreePolicy;
 	/** #684 M3: preview mode — record carries dryRun so crash cleanup deletes the branch too. */
 	dryRun?: boolean;
+	/** #705 M2: optional upstream commit SHA/branch to branch from instead of host HEAD. */
+	baseRef?: string;
 	owner: ProcessOwner;
 	log?: Logger;
 }
@@ -295,7 +308,7 @@ export function prepareWorktreeRun(
 	deps?: Partial<WorktreeLifecycleDeps>,
 ): WorktreeHandle {
 	const d = resolveLifecycleDeps(deps);
-	const { runId, repoRoot, hostCwd, kind, worktreePolicy, dryRun, owner, log } = input;
+	const { runId, repoRoot, hostCwd, kind, worktreePolicy, dryRun, baseRef, owner, log } = input;
 
 	const rawRel = relative(canonicalOrResolve(repoRoot), canonicalOrResolve(hostCwd));
 	const relativeCwd = rawRel === "." ? "" : rawRel;
@@ -310,6 +323,7 @@ export function prepareWorktreeRun(
 
 	const workBranch = d.newWorkBranchName();
 	const base = d.getHeadState(repoRoot);
+	const startRef = baseRef ?? base.sha;
 	const record: WorktreeRecord = {
 		version: WORKTREE_STATE_VERSION,
 		runId,
@@ -359,7 +373,7 @@ export function prepareWorktreeRun(
 
 	let added: { ok: true; path: string; branch: string } | { ok: false; error: string };
 	try {
-		added = d.addWorktree(repoRoot, parent.worktreePath, workBranch, base.sha);
+		added = d.addWorktree(repoRoot, parent.worktreePath, workBranch, startRef);
 	} catch (err) {
 		rollback();
 		throw err;
@@ -402,6 +416,7 @@ export function prepareWorktreeRun(
 		relativeCwd,
 		workBranch,
 		base,
+		...(baseRef ? { baseRef } : {}),
 		sharedLinks,
 		worktreePolicy,
 		...(dryRun ? { dryRun: true } : {}),
@@ -492,6 +507,8 @@ export interface SettleWorktreeOptions {
 export interface SettleWorktreeResult {
 	gitBranch?: string;
 	gitDiff?: string;
+	/** Commit SHA of the work branch HEAD at settlement (used by chain/graph worktree chaining). */
+	commitSha?: string;
 	worktreeOutcome: string;
 	reusedForRetry?: boolean;
 	merged?: boolean;
@@ -514,6 +531,7 @@ type PreparedSettle =
 			commitFailed: boolean;
 			gitDiff: string | undefined;
 			hasChanges: boolean;
+			commitSha: string | undefined;
 	  };
 
 /** Steps 1–4 shared by both sync and async settlement. */
@@ -572,6 +590,7 @@ function prepareSettle(
 	// Step 3: Commit dirty edits, falling back to captureWorkingDiff on failure.
 	let workingDiff: string | undefined;
 	let commitFailed = false;
+	let commitSha: string | undefined;
 	if (worktreeExists) {
 		try {
 			if (d.hasUncommittedChanges(handle.worktreePath)) {
@@ -579,7 +598,9 @@ function prepareSettle(
 					handle.worktreePath,
 					opts.commitMessage ?? `brl-subagent ${handle.runId}: worktree work`,
 				);
-				if (!commitResult.ok) {
+				if (commitResult.ok) {
+					commitSha = commitResult.sha;
+				} else {
 					commitFailed = true;
 					opts.log?.warn("Worktree commitAll failed — falling back to captureWorkingDiff", {
 						runId: handle.runId,
@@ -598,6 +619,13 @@ function prepareSettle(
 				workingDiff = d.captureWorkingDiff(handle.worktreePath);
 			} catch {
 				// Best-effort working diff.
+			}
+		}
+		if (!commitSha && !commitFailed) {
+			try {
+				commitSha = d.getCommitSha(handle.worktreePath, "HEAD");
+			} catch {
+				commitSha = undefined;
 			}
 		}
 	}
@@ -624,7 +652,7 @@ function prepareSettle(
 			: (workingDiff ?? committedDiff);
 	const hasChanges = Boolean(gitDiff && gitDiff.trim().length > 0);
 
-	return { done: false, worktreeExists, commitFailed, gitDiff, hasChanges };
+	return { done: false, worktreeExists, commitFailed, gitDiff, hasChanges, commitSha };
 }
 
 function removeWorktreeAndPrune(
@@ -709,6 +737,7 @@ function finishNonMergeTeardown(
 		d.clearWorktreeState(handle.runId);
 		return recordResult(handle, {
 			gitBranch: handle.workBranch,
+			...(prep.commitSha ? { commitSha: prep.commitSha } : {}),
 			worktreeOutcome: "discarded (no changes)",
 			discarded: true,
 		});
@@ -725,6 +754,7 @@ function finishNonMergeTeardown(
 		return recordResult(handle, {
 			gitBranch: handle.workBranch,
 			gitDiff: prep.gitDiff,
+			...(prep.commitSha ? { commitSha: prep.commitSha } : {}),
 			worktreeOutcome: "discarded",
 			discarded: true,
 		});
@@ -735,6 +765,7 @@ function finishNonMergeTeardown(
 	return recordResult(handle, {
 		gitBranch: handle.workBranch,
 		gitDiff: prep.gitDiff,
+		...(prep.commitSha ? { commitSha: prep.commitSha } : {}),
 		worktreeOutcome: keepBranchReason ? `kept-branch (${keepBranchReason})` : "kept-branch",
 	});
 }
@@ -755,6 +786,7 @@ function finishAutoMergeCriticalSection(
 		return recordResult(handle, {
 			gitBranch: handle.workBranch,
 			gitDiff: prep.gitDiff,
+			...(prep.commitSha ? { commitSha: prep.commitSha } : {}),
 			worktreeOutcome: `cleanup-failed (${removed.error})`,
 		});
 	}
@@ -769,6 +801,7 @@ function finishAutoMergeCriticalSection(
 		return recordResult(handle, {
 			gitBranch: handle.workBranch,
 			gitDiff: prep.gitDiff,
+			...(prep.commitSha ? { commitSha: prep.commitSha } : {}),
 			worktreeOutcome: `kept-branch (${reason})`,
 		});
 	};
@@ -811,6 +844,7 @@ function finishAutoMergeCriticalSection(
 		return recordResult(handle, {
 			gitBranch: handle.workBranch,
 			gitDiff: prep.gitDiff,
+			...(prep.commitSha ? { commitSha: prep.commitSha } : {}),
 			worktreeOutcome: "merged",
 			merged: true,
 		});
@@ -962,4 +996,117 @@ export function formatWorktreeTeardownSummary(info: {
 	const outcome = info.worktreeOutcome ?? "unknown";
 	const branchLine = info.gitBranch ? `\n  branch: ${info.gitBranch}` : "";
 	return `Worktree teardown:\n  outcome: ${outcome}${branchLine}`;
+}
+
+// ---------------------------------------------------------------------------
+// Multi-parent DAG join & intermediate branch pruning (#705 M2)
+// ---------------------------------------------------------------------------
+
+/** Parent commit/branch reference merged into a multi-parent DAG join worktree. */
+export interface WorktreeParentRef {
+	id: string;
+	ref: string;
+}
+
+export type MergeParentsResult =
+	| { ok: true; mergedSha: string }
+	| { ok: false; error: string; conflictedParentId?: string; conflicted?: boolean };
+
+/**
+ * Merge additional upstream parent refs into a freshly prepared join worktree in
+ * deterministic parent-ID order (D3). Fails closed on any conflict or error:
+ * `git merge --abort` is run inside `mergeRefIntoWorktree`, shared symlinks are
+ * unlinked, the join worktree and branch are removed, and its worktree-state
+ * record is cleared while leaving every parent branch intact.
+ */
+export function mergeParentsIntoWorktree(
+	handle: WorktreeHandle,
+	additionalParents: readonly WorktreeParentRef[],
+	deps?: Partial<WorktreeLifecycleDeps>,
+	log?: Logger,
+): MergeParentsResult {
+	const d = resolveLifecycleDeps(deps);
+	const ordered = [...additionalParents].sort((a, b) => a.id.localeCompare(b.id));
+	let mergedSha = d.getCommitSha(handle.worktreePath, "HEAD") ?? handle.baseRef ?? handle.base.sha;
+
+	for (const parent of ordered) {
+		const res = d.mergeRefIntoWorktree(handle.worktreePath, parent.ref);
+		if (!res.ok) {
+			log?.warn("Multi-parent worktree merge failed — rolling back join worktree", {
+				runId: handle.runId,
+				parentId: parent.id,
+				ref: parent.ref,
+				conflicted: res.conflicted,
+				error: res.error,
+			});
+			// Fail closed: remove the empty join worktree & branch, leaving all parent branches intact.
+			handle.settled = true;
+			try {
+				if (handle.sharedLinks.length > 0 && d.pathExists(handle.worktreePath)) {
+					d.unlinkSharedLinks(handle.worktreePath, handle.sharedLinks);
+				}
+			} catch {
+				// Best-effort rollback.
+			}
+			try {
+				if (d.pathExists(handle.worktreePath)) {
+					d.removeWorktree(handle.repoRoot, handle.worktreePath);
+				}
+			} catch {
+				// Best-effort rollback.
+			}
+			try {
+				d.pruneWorktrees(handle.repoRoot);
+			} catch {
+				// Best-effort rollback.
+			}
+			try {
+				d.deleteBranch(handle.repoRoot, handle.workBranch);
+			} catch {
+				// Best-effort rollback.
+			}
+			d.clearWorktreeState(handle.runId);
+			return {
+				ok: false,
+				error: `Failed to merge parent "${parent.id}" (${parent.ref}): ${res.error}`,
+				conflictedParentId: parent.id,
+				...(res.conflicted ? { conflicted: true } : {}),
+			};
+		}
+		mergedSha = res.sha ?? d.getCommitSha(handle.worktreePath, "HEAD") ?? mergedSha;
+	}
+
+	return { ok: true, mergedSha };
+}
+
+/**
+ * Clean up intermediate (non-leaf) workflow branches once terminal leaf(s) settle cleanly (D4).
+ * Deduplicates branch names and deletes each best-effort, reporting deleted and failed entries.
+ */
+export function pruneIntermediateBranches(
+	repoRoot: string,
+	branches: readonly string[],
+	deps?: Partial<Pick<WorktreeLifecycleDeps, "deleteBranch">>,
+	log?: Logger,
+): { deleted: string[]; failed: Array<{ branch: string; error: string }> } {
+	const del = deps?.deleteBranch ?? deleteBranch;
+	const unique = [...new Set(branches.filter((b) => b.length > 0))];
+	const deleted: string[] = [];
+	const failed: Array<{ branch: string; error: string }> = [];
+	for (const branch of unique) {
+		try {
+			const res = del(repoRoot, branch);
+			if (res.ok) {
+				deleted.push(branch);
+			} else {
+				failed.push({ branch, error: res.error });
+				log?.debug("Intermediate workflow branch delete failed", { repoRoot, branch, error: res.error });
+			}
+		} catch (err) {
+			const error = err instanceof Error ? err.message : String(err);
+			failed.push({ branch, error });
+			log?.debug("Intermediate workflow branch delete threw", { repoRoot, branch, error });
+		}
+	}
+	return { deleted, failed };
 }

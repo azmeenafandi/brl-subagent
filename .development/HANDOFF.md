@@ -4,8 +4,8 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: ccffbf1 (2026-12-23)
-In flight: nothing — v3.0.0 release prepared (docs step 2, ccffbf1); no worktrees open
+Verified: dfecd44 (2026-12-26)
+In flight: nothing — PR #721 merged (dfecd44, pre-release docs freshness); release checkpoint open for unreleased src changes awaiting v3.1.0
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
@@ -13,7 +13,7 @@ Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 ## Invariants
 - private paths (owner channel, local `.pi/` state) are gitignored — never copy them into the repo; `check-repo.sh` guards leaks
 - code changes go through a worktree; merge commits, never squash
-- bank every dispatch to `.pi/bank/<cycle>/<label>.md`; push the handoff commit in the same turn
+- bank every dispatch to `<root>/bank/<label>.md` (private scratch root); push the handoff commit in the same turn
 - a count lives in a page, never in this index — the suite total is the claim that ages
 - `handoff-verify` is the authority, not the extension banner: reconcile on drift, capture on exit 2
 - the gate reads the PR body, so a merged claim names an artifact (sha · record · report), never a promise

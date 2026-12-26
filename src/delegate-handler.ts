@@ -42,6 +42,7 @@ import type { createBootRecovery } from "./boot-recovery";
 import type { Logger } from "./logging";
 import type { BatchGuardContext, createModeRunners } from "./mode-runners";
 import type { RuntimeContext } from "./runtime";
+import type { createWorkflowRunner } from "./workflow-runner";
 import type { AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, Theme, ToolDefinition, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
 import * as path from "node:path";
@@ -85,18 +86,25 @@ import {
 } from "./git";
 import { preflightCheck } from "./preflight";
 import {
+	checkPolicyModelForDispatch,
 	depthLimitRejection,
+	evaluatePolicyForDispatch,
+	formatPolicyNotesFor,
 	formatValidationWarnings,
 	gateSessionCost,
 	invalidDryRunRejection,
+	invalidOutputSchemaRejection,
 	invalidSandboxRejection,
 	invalidThinkingLevelRejection,
 	invalidWorktreePolicyRejection,
+	loadDispatchPolicy,
 	modelNotConfiguredRejection,
+	policyCwdForDispatch,
 	resolveSubagentModelPrecedence,
 	validateSandboxPreflight,
 	validateWorktreePreflight,
 } from "./prelude";
+import { buildRunPolicySnapshot, effectiveMaxDepth, type EffectivePolicy, type EvaluatedDispatch, type RunPolicySnapshot } from "./policy";
 import { loadBuiltinPresets, formatPresetRestriction, formatToolRestriction } from "./presets";
 import { resolveTerminalRunEntry, type SessionState } from "./state";
 import { makeLiveOnUpdate, pruneHistoryIfNeeded, registerLiveRun } from "./unit-run";
@@ -138,6 +146,7 @@ import {
 } from "./worktree-lifecycle";
 import { appendWorktreeState } from "./worktree-report";
 import { formatStructuredDiffSummary, parseDiff } from "./diff";
+import { formatStructuredOutputSummary } from "./output-contract";
 
 // ---------------------------------------------------------------------------
 // Registration-time inventory summaries (moved with the guidance they feed)
@@ -200,6 +209,10 @@ export interface DelegateHandlerDeps {
 	spawnBackgroundRun: ReturnType<typeof createBackgroundPipeline>["spawnBackgroundRun"];
 	/** S4: the run-visibility bridge the retry restore resolves through. */
 	visibleRunsFor: ReturnType<typeof createBootRecovery>["visibleRunsFor"];
+	/** #705 M2: durable background chain/graph workflow launcher. */
+	startBackgroundWorkflow?: ReturnType<typeof createWorkflowRunner>["startBackgroundWorkflow"];
+	/** #705 M2: resume an interrupted or failed durable background workflow. */
+	resumeWorkflow?: ReturnType<typeof createWorkflowRunner>["resumeWorkflow"];
 }
 
 /**
@@ -813,7 +826,7 @@ function prepareShape(
 		// the legitimate budget); every other batch handler runs its units
 		// foreground. Chain/graph can never be background: an explicit
 		// `background: true` batch was rejected above.
-		unitShape: isParallel && useBackground ? "background" : "foreground",
+		unitShape: (isParallel || dispatchShape === "chain" || dispatchShape === "graph") && useBackground ? "background" : "foreground",
 		noticeEmitted: thinkingSwitch === "switch" || thinkingSwitch === "drop-timeout",
 	};
 
@@ -823,7 +836,12 @@ function prepareShape(
 /** The injected entry points seam D routes to (the composition root's instances). */
 type RouteRunners = Pick<
 	DelegateHandlerDeps,
-	"runChainMode" | "runParallelMode" | "runGraphMode" | "runBackgroundFanOut" | "spawnBackgroundRun"
+	| "runChainMode"
+	| "runParallelMode"
+	| "runGraphMode"
+	| "runBackgroundFanOut"
+	| "spawnBackgroundRun"
+	| "startBackgroundWorkflow"
 >;
 
 /** What seam D reads: the tool call's live arguments and the injected runners. */
@@ -887,6 +905,9 @@ function routeDispatch(
 				},
 			};
 		}
+		if (useBackground && runners.startBackgroundWorkflow) {
+			return { kind: "returned", result: runners.startBackgroundWorkflow(pi, ctx, params, batchGuard) };
+		}
 		return { kind: "returned", result: runners.runChainMode(params, signal, onUpdate, ctx, batchGuard) };
 	}
 
@@ -913,6 +934,9 @@ function routeDispatch(
 	}
 
 	if (isGraph) {
+		if (useBackground && runners.startBackgroundWorkflow) {
+			return { kind: "returned", result: runners.startBackgroundWorkflow(pi, ctx, params, batchGuard) };
+		}
 		return { kind: "returned", result: runners.runGraphMode(params, signal, onUpdate, ctx, batchGuard) };
 	}
 
@@ -981,12 +1005,21 @@ interface ForegroundPrepared {
 	resolvedCwd: string;
 	/** The validated output file, or undefined when the caller set none. */
 	resolvedOutputFile: string | undefined;
+	/** Issue #705 M1: validated output schema (call-level > preset), if any. */
+	resolvedOutputSchema: Record<string, unknown> | undefined;
 	/** The H1 warnings note appended to the returned text (empty when clean). */
 	warningsNote: string;
 	/** The resolved model — provider/id, precedence already applied. */
 	subagentModel: { provider: string; id: string };
 	/** The depth THIS dispatch sits at; the child runs at `currentDepth + 1`. */
 	currentDepth: number;
+	/** #704: loaded effective policy and its evaluated dispatch values. */
+	policy: EffectivePolicy;
+	policyEffective: EvaluatedDispatch;
+	/** Policy-tightened snapshot recorded on the run (absent when inactive). */
+	policySnapshot?: RunPolicySnapshot;
+	/** Adoption note appended to the result (empty when nothing applied). */
+	policyNote: string;
 }
 
 /**
@@ -1014,6 +1047,11 @@ function prepareForeground(
 ): Outcome<ForegroundPrepared> {
 	const { state, ctx, log } = deps;
 
+	// #704: load policy fresh for this dispatch before cost/depth gates.
+	const loadedPolicy = loadDispatchPolicy(policyCwdForDispatch(params.cwd, ctx.cwd));
+	if (!loadedPolicy.ok) return { ok: false, result: loadedPolicy.error };
+	const policy = loadedPolicy.policy;
+
 	// R5: Check session cost limit before spawning
 	// Use a default per-task estimate of $0.05 if no perTaskCostEstimate is set
 	const costError = gateSessionCost({
@@ -1022,6 +1060,7 @@ function prepareForeground(
 		log,
 		units: 1,
 		label: "Subagent delegation",
+		policy,
 	});
 	if (costError) return { ok: false, result: costError };
 
@@ -1029,12 +1068,13 @@ function prepareForeground(
 	// This prevents subagents from spawning infinite sub-subagents while
 	// still allowing other extensions to function normally in subprocesses.
 	const currentDepth = getCurrentDepth();
-	if (currentDepth >= state.config.maxSubagentDepth) {
+	const effectiveDepth = effectiveMaxDepth(state.config.maxSubagentDepth, policy).value;
+	if (currentDepth >= effectiveDepth) {
 		log.warn("Subagent delegation rejected: max depth reached", {
 			currentDepth,
-			maxDepth: state.config.maxSubagentDepth,
+			maxDepth: effectiveDepth,
 		});
-		return { ok: false, result: depthLimitRejection(currentDepth, state.config.maxSubagentDepth) };
+		return { ok: false, result: depthLimitRejection(currentDepth, effectiveDepth) };
 	}
 
 	const policyError = invalidWorktreePolicyRejection(params.worktreePolicy);
@@ -1043,7 +1083,7 @@ function prepareForeground(
 	const sandboxError = invalidSandboxRejection(params.sandbox);
 	if (sandboxError) return { ok: false, result: sandboxError };
 
-	const {
+	let {
 		task,
 		label,
 		inheritSP,
@@ -1064,7 +1104,11 @@ function prepareForeground(
 		resolvedPreset,
 		autoRoutedPreset,
 		autoRouteKeyword,
+		outputSchema: resolvedOutputSchema,
 	} = resolveSubagentParams({ ...params, task: singleTask }, state, ctx, log);
+
+	const outputSchemaError = invalidOutputSchemaRejection(resolvedOutputSchema);
+	if (outputSchemaError) return { ok: false, result: outputSchemaError };
 
 	// F1: Validate CWD
 	const cwdResult = validateCwd(effectiveCwd, ctx.cwd);
@@ -1112,6 +1156,31 @@ function prepareForeground(
 			},
 		};
 	}
+
+	// #704: policy evaluation runs before worktree/sandbox preflight so an
+	// upgraded sandbox/gitMode flows through fail-closed preflight.
+	const evaluatedPolicy = evaluatePolicyForDispatch(policy, {
+		params,
+		preset: resolvedPreset,
+		resolvedDryRun,
+		shape: "single",
+		isBackground: false,
+		sandbox: resolvedSandbox,
+		sandboxNetwork: resolvedSandboxNetwork,
+		gitMode: resolvedGitMode,
+		gitModeExplicit,
+		timeout,
+		toolOptions,
+		outputSchema: resolvedOutputSchema,
+	});
+	if (!evaluatedPolicy.ok) return { ok: false, result: evaluatedPolicy.error };
+	const policyEffective = evaluatedPolicy.effective;
+	timeout = policyEffective.timeout;
+	toolOptions = policyEffective.toolOptions;
+	resolvedSandbox = policyEffective.sandbox;
+	resolvedSandboxNetwork = policyEffective.sandboxNetwork;
+	resolvedGitMode = policyEffective.gitMode;
+	gitModeExplicit = policyEffective.gitModeExplicit;
 
 	// Managed worktree preflight (Seam E, before Seam F run registration so
 	// explicit non-git / unborn-HEAD rejections leave zero dangling run rows).
@@ -1181,6 +1250,12 @@ function prepareForeground(
 		log.warn("Model string is empty after resolution", { model: subagentModel });
 		return { ok: false, result: modelNotConfiguredRejection() };
 	}
+	const modelPolicyError = checkPolicyModelForDispatch(policy, modelStr);
+	if (modelPolicyError) return { ok: false, result: modelPolicyError };
+	const policySnapshot = policy.active
+		? buildRunPolicySnapshot({ model: modelStr, effective: policyEffective })
+		: undefined;
+	const policyNote = formatPolicyNotesFor([policyEffective.applied]);
 
 	return {
 		ok: true,
@@ -1205,9 +1280,14 @@ function prepareForeground(
 			autoRouteKeyword,
 			resolvedCwd,
 			resolvedOutputFile,
+			resolvedOutputSchema,
 			warningsNote,
 			subagentModel,
 			currentDepth,
+			policy,
+			policyEffective,
+			...(policySnapshot ? { policySnapshot } : {}),
+			policyNote,
 		},
 	};
 }
@@ -1282,7 +1362,7 @@ async function runForeground(
 	}
 
 	// Acquire concurrency slot
-	const acquired = await acquireSlot(state, ctx, signal, resolveSinglePriority(params));
+	const acquired = await acquireSlot(state, ctx, signal, resolveSinglePriority(params), prepared.policy);
 	if (!acquired) {
 		terminalizePreStartRejection(run, SLOT_CANCEL_MESSAGE, { state, pi });
 		branch.cleanup();
@@ -1393,6 +1473,14 @@ async function runForeground(
 			// Issue #511 (U2): the run record's id names the scratch directory.
 			run.id,
 			fgSandboxOptions,
+			effectivePrepared.resolvedOutputSchema
+				? {
+						schema: effectivePrepared.resolvedOutputSchema,
+						...(effectivePrepared.resolvedOutputFile
+							? { outputFile: effectivePrepared.resolvedOutputFile }
+							: {}),
+					}
+				: undefined,
 		);
 
 		// Auto-retry on timeout
@@ -1446,6 +1534,14 @@ async function runForeground(
 				// Issue #511 (U2): the run record's id names the scratch directory.
 				run.id,
 				fgSandboxOptions,
+				effectivePrepared.resolvedOutputSchema
+					? {
+							schema: effectivePrepared.resolvedOutputSchema,
+							...(effectivePrepared.resolvedOutputFile
+								? { outputFile: effectivePrepared.resolvedOutputFile }
+								: {}),
+						}
+					: undefined,
 			);
 		}
 
@@ -1628,6 +1724,7 @@ async function runForeground(
 				resolvedGitMode,
 				timeout,
 				warningsNote,
+				policyNote: prepared.policyNote,
 				resolvedCwd,
 				finalOutput,
 			});
@@ -1777,7 +1874,12 @@ function registerForegroundRun(
 		// when the caller left it to the default).
 		priority: params.priority,
 		startedAt: new Date().toISOString(),
-		originalParams: snapshotOriginalParams(params),
+		originalParams: snapshotOriginalParams({
+			...params,
+			...(prepared.resolvedOutputSchema !== undefined
+				? { outputSchema: prepared.resolvedOutputSchema }
+				: {}),
+		}),
 		dispatchId: identity.dispatchId,
 		resumeOf: identity.resumeOf,
 		attempt: identity.attempt,
@@ -1791,6 +1893,7 @@ function registerForegroundRun(
 		scratchDir: scratch.ok ? scratch.runDir : undefined,
 		...(prepared.resolvedSandbox !== "none" ? { sandbox: prepared.resolvedSandbox } : {}),
 		...(prepared.resolvedDryRun ? { dryRun: true } : {}),
+		...(prepared.policySnapshot ? { policy: prepared.policySnapshot } : {}),
 	};
 	state.persistRun(pi, run, "foreground");
 
@@ -2055,11 +2158,17 @@ interface ForegroundRunInput {
 function buildForegroundRunInput(
 	prepared: Pick<
 		ForegroundPrepared,
-		"inheritSP" | "customSP" | "resolvedOutputFile" | "toolOptions" | "resolvedPreset" | "currentDepth"
+		| "inheritSP"
+		| "customSP"
+		| "resolvedOutputFile"
+		| "resolvedOutputSchema"
+		| "toolOptions"
+		| "resolvedPreset"
+		| "currentDepth"
 	>,
 	ctx: ExtensionContext,
 ): ForegroundRunInput {
-	const { inheritSP, customSP, resolvedOutputFile, toolOptions, resolvedPreset, currentDepth } = prepared;
+	const { inheritSP, customSP, resolvedOutputFile, resolvedOutputSchema, toolOptions, resolvedPreset, currentDepth } = prepared;
 	// Build system prompt
 	const basePrompt = ctx.getSystemPrompt();
 	const subagentPrompt = buildSubagentPrompt(
@@ -2069,6 +2178,8 @@ function buildForegroundRunInput(
 		resolvedOutputFile,
 		toolOptions?.tools,
 		resolvedPreset?.promptGuideline,
+		resolvedOutputSchema,
+		toolOptions?.tools !== undefined && toolOptions.tools.length === 0,
 	);
 	return {
 		subagentPrompt,
@@ -2207,6 +2318,8 @@ interface FailureReportDeps {
 	resolvedCwd: string;
 	/** The sanitized child output — the last-resort failure message. */
 	finalOutput: string;
+	/** #704: policy adoption note appended to the failure result. */
+	policyNote: string;
 }
 
 /**
@@ -2219,7 +2332,7 @@ interface FailureReportDeps {
  * result stay at the call site so their order cannot drift.
  */
 function buildFailureReport(result: SubagentResult, deps: FailureReportDeps): string {
-	const { state, log, runId, task, toolOptions, thinkingLevel, resolvedGitMode, timeout, warningsNote, resolvedCwd, finalOutput } = deps;
+	const { state, log, runId, task, toolOptions, thinkingLevel, resolvedGitMode, timeout, warningsNote, policyNote, resolvedCwd, finalOutput } = deps;
 	const errorMsg =
 		result.errorMessage ||
 		result.stderr ||
@@ -2253,6 +2366,7 @@ function buildFailureReport(result: SubagentResult, deps: FailureReportDeps): st
 	// C: warnings ride the returned result too — a failed run is
 	// exactly when the conductor most needs the mismatch signal.
 	finalMsg += warningsNote;
+	finalMsg += policyNote;
 	// Issue #474: the failure path reports the tree it may have left
 	// behind. For worktree runs, replace the live-cwd probe (which would
 	// inspect either a deleted worktree or an unrelated host tree) with the
@@ -2272,7 +2386,7 @@ function successResult(
 	finalOutput: string,
 	prepared: Pick<
 		ForegroundPrepared,
-		"autoRoutedPreset" | "autoRouteKeyword" | "toolOptions" | "warningsNote"
+		"autoRoutedPreset" | "autoRouteKeyword" | "toolOptions" | "warningsNote" | "policyNote"
 	>,
 ): ToolResult {
 	// B2: Surface auto-route decisions in the tool result so the conductor
@@ -2280,7 +2394,7 @@ function successResult(
 	// and what it restricts. Derive the restriction from the RESOLVED
 	// toolOptions (reflects per-call overrides) rather than the preset's
 	// declared values.
-	const { autoRoutedPreset, autoRouteKeyword, toolOptions, warningsNote } = prepared;
+	const { autoRoutedPreset, autoRouteKeyword, toolOptions, warningsNote, policyNote } = prepared;
 	const autoRouteNote = autoRoutedPreset
 		? `\n\n[auto-routed to preset '${autoRoutedPreset.name}'${autoRouteKeyword ? ` (matched keyword '${autoRouteKeyword}')` : ""} — ${toolOptions ? formatToolRestriction(toolOptions) : formatPresetRestriction(autoRoutedPreset)}]`
 		: "";
@@ -2290,12 +2404,23 @@ function successResult(
 	const dryRunDiffNote = result.dryRun && result.diffFiles?.length
 		? `\n\n${formatStructuredDiffSummary(result.diffFiles)}`
 		: "";
+	const structuredNote =
+		result.structuredOutput !== undefined
+			? `\n\n${formatStructuredOutputSummary(result.structuredOutput)}`
+			: "";
 
 	return {
 		content: [
 			{
 				type: "text" as const,
-				text: (finalOutput || "(no output)") + worktreeNote + dryRunDiffNote + autoRouteNote + warningsNote,
+				text:
+					(finalOutput || "(no output)") +
+					worktreeNote +
+					dryRunDiffNote +
+					structuredNote +
+					autoRouteNote +
+					warningsNote +
+					policyNote,
 			},
 		],
 		details: result,
@@ -2366,6 +2491,8 @@ export function createDelegateHandler(
 		runBackgroundFanOut,
 		spawnBackgroundRun,
 		visibleRunsFor,
+		startBackgroundWorkflow,
+		resumeWorkflow,
 	} = deps;
 
 	// B1: Load built-in presets once at registration to expose their tool
@@ -2409,6 +2536,7 @@ export function createDelegateHandler(
 			"You can customize per-call via inheritSystemPrompt and systemPrompt: set inheritSystemPrompt: false to save context, provide a systemPrompt for custom instructions, or use both to add instructions on top of inheritance.",
 			"Set thinkingLevel per call to match task complexity. The level is capped at the user's configured maximum. Map tasks to levels using this heuristic: off = file listing, grep, simple read. minimal = file diff, syntax check, find-and-replace. low = refactoring, test generation, documentation. medium = default — code review, debugging, moderate analysis. high = security audit, architecture review, complex debugging. xhigh = multi-step causal reasoning, research, novel problem solving. Default to 'off' or 'minimal' for trivial tasks — do not waste the user's budget.",
 			"Use outputFile to have the subagent write full findings to disk and return only a structured summary — saves context tokens for large investigations.",
+			"Pass outputSchema (a JSON Schema object with top-level type \"object\") when you need validated structuredOutput on the result/wake. Per-unit outputSchema overrides the call-level value, which overrides a preset schema; invalid or missing output settles as failed with errorCategory schema_violation.",
 			"Set timeout (in ms) to limit how long a subagent can run. Useful for tasks that might hang or get stuck. Background runs default to a 30-minute deadline when no timeout is given; a foreground run has no default. An explicit positive timeout is honored as given — except a raw value ≥ 2³¹−1 ms or a nonpositive value (both normalize to no timeout; for a background run the 30-minute default then applies, a foreground run has none) and the opt-in high-thinking foreground switch that may drop it. 30 minutes is a background default, not a ceiling.",
 			"Set cwd to override the subagent's working directory. Defaults to the current project directory.",
 			"Set label to give the subagent a human-readable name (e.g., 'security-audit' or 'docs-review'). Labels appear in the status bar and tool call display.",
@@ -2416,7 +2544,7 @@ export function createDelegateHandler(
 			buildTemplateGuideline(templateSummary),
 			"To retry a failed subagent, pass its run ID as retryRunId. The retry restores the recorded params - including background, gitMode, approvalMode, force - with explicit values on this call winning. Multi-step runs degrade to a single task. See the retryRunId description for the full field list.",
 			"Set retryOnTimeout: true to automatically retry a FOREGROUND subagent that times out. Only retries once — the second timeout is treated as a final failure. A background run is not retried on its deadline, but it IS retried once automatically when it dies on a transport-class error (a transport death at any point before the run settles, not only before it starts work), recorded as attempt 2 and announced with a warning toast — do not re-dispatch it yourself. A second transport death is NOT retried again: that settle is an ordinary failure, and its completion notice says to change the shape (run it in the conductor, override the model, or split the brief). Any other background failure needs an explicit retryRunId.",
-			"Background is the CONDITIONAL default for delegate_task. With background omitted, a single task or a tasks fan-out runs in the BACKGROUND when the effective approvalMode is 'auto' (call param, else config): the tool returns an agent ID immediately, and with tasks it fans out — every task starts as its own background agent, one ID per task in task order, and the conductor is woken once per agent as each finishes. It stays FOREGROUND when the effective approvalMode is 'writes' or 'always' (a background run has no approval dialog, so a gate that needs the user must keep blocking), and for chain and graph (they block by definition; an explicit background: true with chain/graph is rejected). Pass background: false for a quick probe whose answer the next step needs inline; pass background: true to force a background run where the default would block. Background runs wake the conductor with a structured completion message when they finish — do not poll: polling is only correct when completion notifications are disabled (completionNotify \"off\"); one status check as a stall check is legitimate. A background run defaults to a 30-minute deadline when no timeout is given.",
+			"Background is the CONDITIONAL default for delegate_task. With background omitted, a single task or a tasks fan-out runs in the BACKGROUND when the effective approvalMode is 'auto' (call param, else config): the tool returns an agent ID immediately, and with tasks it fans out — every task starts as its own background agent, one ID per task in task order, and the conductor is woken once per agent as each finishes. It stays FOREGROUND when the effective approvalMode is 'writes' or 'always' (a background run has no approval dialog, so a gate that needs the user must keep blocking), and for chain and graph when background is omitted. Pass explicit background: true with chain or graph to launch a durable background workflow (returns a workflowId; single terminal wake when done; resume interrupted or failed workflows via resumeWorkflowId). Pass background: false for a quick probe whose answer the next step needs inline; pass background: true to force a background run where the default would block. Background runs wake the conductor with a structured completion message when they finish — do not poll: polling is only correct when completion notifications are disabled (completionNotify \"off\"); one status check as a stall check is legitimate. A background run defaults to a 30-minute deadline when no timeout is given.",
 			"",
 			"## Conductor Guardrails",
 			"",
@@ -2442,6 +2570,28 @@ export function createDelegateHandler(
 			onUpdate: AgentToolUpdateCallback<DelegateTaskDetails> | undefined,
 			ctx: ExtensionContext,
 		) {
+			// #705 M2 (D2/D7/D8): resumeWorkflowId routes directly to the durable workflow runner.
+			if (params.resumeWorkflowId) {
+				if (!resumeWorkflow) {
+					return {
+						content: [{ type: "text" as const, text: "Workflow resume is not available in this context." }],
+						details: undefined,
+						isError: true,
+					};
+				}
+				const resumeGuard: BatchGuardContext = {
+					processChecks: readProcessChecks(params.cwd ? path.resolve(ctx.cwd, params.cwd) : ctx.cwd),
+					dispatchDeclaredLevel: declaredThinkingLevel(
+						params.thinkingLevel,
+						resolveDispatchPreset(params, state).preset?.thinkingLevel,
+					) as ThinkingLevel | undefined,
+					force: params.force as boolean | undefined,
+					unitShape: "background",
+					noticeEmitted: false,
+				};
+				return resumeWorkflow(pi, ctx, params.resumeWorkflowId, params, resumeGuard);
+			}
+
 			// Seam A: unknown-param warning, template resolution, retry restore.
 			// Synchronous unless the retry falls back through the visibility bridge.
 			const normalized = normalizeInput(params, { state, ctx, pi, log, visibleRunsFor });
@@ -2478,6 +2628,7 @@ export function createDelegateHandler(
 					runGraphMode,
 					runBackgroundFanOut,
 					spawnBackgroundRun,
+					startBackgroundWorkflow,
 				},
 			});
 			if (route.kind === "returned") return route.result;

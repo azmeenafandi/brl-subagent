@@ -1,8 +1,8 @@
 # brl-subagent — Architecture
 
 > **Current-state reference for developers.** It is version-free by design: release history lives in
-> `ROADMAP.md` / `TASKS.md`, design decisions in the issues and PRs they shipped in, and git history below
-> that. The **module map** is generated from the source and checked in CI (`npm run docs:arch`), so it
+> `CHANGELOG.md` and git history, design decisions in `.development/decisions/` and the issues and PRs they
+> shipped in. The **module map** is generated from the source and checked in CI (`npm run docs:arch`), so it
 > cannot drift.
 >
 > User-facing usage: [`README.md`](../README.md) · conductor-facing capability contract: [`AGENT.md`](../AGENT.md) ·
@@ -34,32 +34,40 @@ conductor
 ```
 
 - **Foreground — subprocess.** `runner.ts` spawns a `pi` process with an allowlisted environment, parses its
-  JSON-line stream, folds usage, and returns the aggregate in the tool result. Covers single, `chain`,
-  foreground `tasks`, and `graph` runs.
+  JSON-line stream, folds usage, and returns the aggregate in the tool result. Covers single, foreground
+  `tasks`, and foreground `chain`/`graph` runs.
 - **Background — SDK session.** `session-manager.ts` creates an in-process session via `createAgentSession`,
   returns the agent id immediately, persists run records + transcripts, and `notify-completion.ts` pushes a
   structured wake on the terminal event. `tasks` + `background: true` fans out one agent per task, one wake
-  per agent.
+  per agent. Explicit `background: true` on `chain`/`graph` instead launches a durable background workflow
+  orchestrated by `workflow-runner.ts`, with `workflow-store.ts` checkpoints
+  (`<scratch-root>/workflows/<workflowId>.json`), wave throttling to effective `maxConcurrency`, and one
+  terminal wake (ADR 0036).
 
 *Why two:* foreground optimizes decision flows (the result is in the turn); background optimizes concurrent,
-unattended work (the conductor is woken instead of polling). `chain` and `graph` are foreground-only and
-reject `background: true` loudly; branch-mode fan-out is rejected up front because the per-repo git lock is
-awaited inside the spawn (issues #28, #147, #198).
+unattended work (the conductor is woken instead of polling). `chain` and `graph` default to foreground and
+run as durable background workflows when explicit `background: true` is passed; branch-mode fan-out is
+rejected up front because the per-repo git lock is awaited inside the spawn (issues #28, #147, #198).
 
 ## Dispatch pipeline
 
 `delegate_task` → sanitize (`sanitize.ts`) → resolve params (`params.ts`: preset merge, thinking caps, timeout
-normalization, model resolution, edit→write fix, auto-routing) → template / retry resolution → validate
-(`validate.ts` H1 + capability pre-flight) → shared gates (`prelude.ts`: cost, approval, targets, H1, the
-per-unit pre-pass) → handler (`mode-runners.ts` for chain/parallel/graph, `background-pipeline.ts` for the
-background fan-out and the single background spawn) → spawn (foreground `runner.ts`, background
-`session-manager.ts`) → run records + monitor → result or wake.
+normalization, model resolution, edit→write fix, auto-routing) → template / retry resolution → pre-spawn
+Policy-as-Code load and monotonic merge (`policy.ts`, #704: host/repo tiers re-read fresh per dispatch) →
+validate (`validate.ts` H1 + capability pre-flight) → shared gates (`prelude.ts`: cost, approval, targets,
+Policy-as-Code evaluation before worktree/sandbox preflight, H1, the per-unit pre-pass) → handler
+(`mode-runners.ts` for foreground chain/parallel/graph, `background-pipeline.ts` for the background fan-out
+and the single background spawn, `workflow-runner.ts` for durable `chain`/`graph` background workflows and
+`resumeWorkflowId`) → spawn (foreground `runner.ts`, background `session-manager.ts`) → run records + monitor
+→ result or wake.
 
 The three foreground batch handlers (chain, parallel, graph) run their prologue through one helper,
-`mode-prologue.ts` (`runModePrologue`: DAG hook → cost → depth → resolve → targets → preflight → H1) and
-afterwards the shared tail, `resolveModeModel` (`prelude.ts`: model resolution → empty-model rejection →
-circuit check). The per-unit pre-pass stays handler-called, at each mode's pinned position, and the single
-foreground and background paths keep their own sequences (#379).
+`mode-prologue.ts` (`runModePrologue`: DAG hook → policy load → cost → depth → resolve → targets → policy
+evaluation → preflight → H1) and afterwards the shared tail, `resolveModeModel` (`prelude.ts`: model
+resolution → empty-model rejection → circuit check). `workflow-runner.ts` runs the same prologue for durable
+background `chain`/`graph` workflows and re-evaluates live policy for remaining nodes on `resumeWorkflowId`.
+The per-unit pre-pass stays handler-called, at each mode's pinned position, and the single foreground and
+background paths keep their own sequences (#379).
 
 `schema.ts` is the single source of truth for the `delegate_task` parameter schema, and `DelegateTaskParams`
 is derived from it, so schema and type cannot drift (#239).
@@ -98,8 +106,17 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `mode-runners.ts` | The three foreground batch-mode runners (chain, parallel, graph) plus their per-unit helpers, built over one runtime context. |
 | `model-availability.ts` | Model identity + auth-aware availability: parse a provider/model-id string and check catalog presence plus configured provider auth. |
 | `notify-completion.ts` | Builds and sends the completion-push wake message for terminal background runs. |
+| `output-contract-extension.ts` | Hidden internal Pi extension registering the `submit_output` contract tool (foreground manifest entry + background in-memory factory). |
+| `output-contract.ts` | Typed output contract core — schema/payload validation, strict JSON fallback extraction, 0o600 manifest/result I/O, and bounded text rendering. |
 | `params.ts` | Param resolution: per-call + preset merge, thinking caps, timeout normalization, tool and git/approval resolution, auto-routing. |
 | `paths.ts` | Package-root path resolution (`pkgPath()`) so shipped assets resolve from the extension directory. |
+| `policy-eval.ts` | Pure pre-spawn policy evaluator: toolset semantics, model checks, floors/ceilings, and resource caps. |
+| `policy-isolation.ts` | Test-only redirect state for live host and repository policy discovery. |
+| `policy-loader.ts` | Two-tier filesystem policy loader with trust checks and fail-closed path resolution. |
+| `policy-merge.ts` | Monotonic two-tier policy merge (host ceilings; repo may only tighten) with provenance. |
+| `policy-schema.ts` | Policy schema types, constants, and strict v1 document validation. |
+| `policy-snapshot.ts` | Policy application audit snapshots, inspection formatting, and result-note formatting. |
+| `policy.ts` | Public facade for declarative policy-as-code: schema, two-tier loader, monotonic merge, evaluator, and audit snapshots. |
 | `preflight.ts` | Pre-spawn environment checks: pi binary, scratch-root writability, cwd readability. |
 | `prelude.ts` | Shared guard/validation prelude for delegation modes: the individual gates (cost, approval, targets, H1), the per-unit pre-pass, and the batch modes' model tail. |
 | `presets.ts` | Preset loading, parsing, validation, and the file-backed custom-preset tier. |
@@ -141,12 +158,15 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `unit-params.ts` | The per-unit param merge (SubTask over global) and the unit display name, shared by chain/parallel/graph and the background fan-out. |
 | `unit-run.ts` | Per-unit run-entry helpers shared by chain, parallel, and graph modes. |
 | `validate.ts` | H1 pre-task validation: deterministic tool/thinking/git checks and failure post-mortems. |
+| `workflow-interpolate.ts` | Structured output and fail-closed dot-path interpolation for chain and graph workflow task templates. |
+| `workflow-runner.ts` | Durable background chain/graph workflow orchestrator — wave throttling, checkpointing, worktree chaining, stop, and policy-revalidated resume. |
+| `workflow-store.ts` | Durable atomic 0o600 workflow checkpoint store under <scratch-root>/workflows/ with prefix resolution and temp sweeping. |
 | `worktree-lifecycle.ts` | Shared managed worktree lifecycle — outputFile re-anchoring, setup, retry handoff, policy settlement (with merge mutex), and superseded retirement. |
 | `worktree-provision.ts` | Pure-fs worktree dependency share provisioner — validates repo-contained relative paths, creates symlinks without clobbering tracked files, and unlinks them before commit/diff. |
 | `worktree-report.ts` | Formats the read-only worktree state a failed or stopped run may have left behind (issue #474). |
 | `worktree-state.ts` | Durable per-run worktree state store (ADR 0026 pattern): write-ahead WorktreeRecord persistence, guarded boot reconciliation, shared terminal/abandon cleanup, and 30-day age sweep. |
 
-**73 modules** — every one is listed because a new module without a purpose fails CI.
+**85 modules** — every one is listed because a new module without a purpose fails CI.
 
 <!-- END GENERATED: module-map -->
 
@@ -170,6 +190,7 @@ no gate, hook, or artifact for it.
 | `.pi/subagents/sessions/<id>/` | per-run SDK session dirs — live during a run; pruned at terminal settle, except interrupted runs and (bounded) transport-failed attempt-1 runs retained for the auto-retry (#404) |
 | `.pi/output/agent-<id>.jsonl` | transcripts — every run, enabling the drill-in view and the steering audit trail |
 | `.pi/subagent-logs/` | leveled structured logs with rotation |
+| `<scratch-root>/workflows/<workflowId>.json` | durable v1 `WorkflowRecord` checkpoints — owner-only `0o600` atomic records for background `chain`/`graph` workflows (`workflow-store.ts`) |
 | session state (`state.ts`) | concurrency counters, config, preset/template caches — session-bound, version-validated on restore |
 
 ## Invariants (do not regress)
@@ -253,6 +274,6 @@ Each rule below is enforced in code and pinned by tests; the pointer is where it
 
 - **Behaviour of a tool or parameter** → `AGENT.md` (the registered contract) and `README.md` (usage).
 - **Why a rule exists** → `.development/decisions/` (accepted ADRs).
-- **Why something is the way it is** → the issue / PR numbers cited above, the `ROADMAP.md` "Shipped" tables,
-  the `TASKS.md` changelog, and git history.
+- **Why something is the way it is** → the ADRs in `.development/decisions/`, the issue / PR numbers cited
+  above, `CHANGELOG.md`, and git history.
 - **How development works** → `.pi/skills/worktree/SKILL.md`; contributors start at `CONTRIBUTING.md`.

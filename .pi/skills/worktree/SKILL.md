@@ -13,8 +13,7 @@ description: >
 
 The conductor (not the subagent) owns the worktree lifecycle. This skill is the
 playbook; the scripts in this directory are the enforcement. Run the scripts —
-never re-type their logic by hand. Full design:
-`.development/WORKTREE_FRAMEWORK.md`; process rules 9-21 are in this skill.
+never re-type their logic by hand. Process rules 9-21 are in this skill.
 
 ## References
 
@@ -111,7 +110,7 @@ never re-type their logic by hand. Full design:
    issue stays open. "issue #N" or "part of #N" does not close either. Every
    commit/PR that fully resolves an issue still names it with `Fixes #N` (or
    `Closes #N`) in the body, but closure happens through one of:
-   - `Closes #N` in the `dev → main` release PR body, or in the release merge
+   - `Closes #N` in the `release/vX.Y.Z` → `main` release PR body, or in the release merge
      commit body pushed to `main`;
    - `Fixes #N` in a commit message that lands on `main`;
    - a manual `gh issue close <n> --reason completed` with a receipt naming the
@@ -570,7 +569,7 @@ ships as product documentation — see `CONTRIBUTING.md`).
                 failure blocks and lists every reason. The run echoes `pr #<n>`, the
                 RESOLVED record path and `record sha256: <hash>` first, so the conductor
                 can confirm the gate read the bytes the reviewer produced. Then merge commit to
-                `dev` (PRs target `dev`; `dev → main` is the release-time merge commit.
+                `dev` (task PRs target `dev`; `release/vX.Y.Z` → `main` is the release-time merge commit.
                 Never squash — per-issue commits must survive so release notes can read
                 them. Never merge a task PR straight to `main`.) Then run
                 `codegraph-refresh.sh` — the canonical structural index

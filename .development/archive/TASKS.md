@@ -1,3 +1,5 @@
+> Historical — archived 2026-12-26; not current state.
+
 # brl-subagent — Task Tracking
 
 > Living document — update status as tasks progress.

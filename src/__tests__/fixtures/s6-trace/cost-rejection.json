@@ -1,5 +1,11 @@
 [
   {
+    "effect": "git.getRepoRoot",
+    "payload": {
+      "cwd": "<cwd>"
+    }
+  },
+  {
     "effect": "log.warn",
     "payload": {
       "data": {

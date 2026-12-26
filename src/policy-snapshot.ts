@@ -1,0 +1,128 @@
+// Purpose: Policy application audit snapshots, inspection formatting, and result-note formatting.
+
+import type { LoadPolicyResult } from "./policy-loader";
+import type { EffectivePolicy, EvaluatedDispatch, PolicyApplication, PolicyRule, PolicyRuleKey, RunPolicySnapshot } from "./policy-schema";
+
+function formatRuleValue(value: unknown): string {
+	if (Array.isArray(value)) return value.join(", ");
+	return String(value);
+}
+
+function activeRuleLines(policy: EffectivePolicy): string[] {
+	const entries: Array<[PolicyRuleKey, PolicyRule<unknown> | undefined]> = [
+		["minSandbox", policy.minSandbox],
+		["minSandboxForWrites", policy.minSandboxForWrites],
+		["allowSandboxNetwork", policy.allowSandboxNetwork],
+		["requiredGitModeForWrites", policy.requiredGitModeForWrites],
+		["allowedGitModes", policy.allowedGitModes],
+		["deniedGitModes", policy.deniedGitModes],
+		["allowedModels", policy.allowedModels],
+		["deniedModels", policy.deniedModels],
+		["allowedTools", policy.allowedTools],
+		["deniedTools", policy.deniedTools],
+		["maxTimeoutMs", policy.maxTimeoutMs],
+		["maxCostUsd", policy.maxCostUsd],
+		["maxConcurrency", policy.maxConcurrency],
+		["maxDepth", policy.maxDepth],
+	];
+	const lines: string[] = [];
+	for (const [key, rule] of entries) {
+		if (!rule) continue;
+		lines.push(`  ${key}: ${formatRuleValue(rule.value)} [${rule.tier}]`);
+	}
+	return lines;
+}
+
+/** Build the additive audit snapshot recorded on a SubagentRun. */
+export function buildRunPolicySnapshot(input: {
+	model?: string;
+	effective: EvaluatedDispatch;
+}): RunPolicySnapshot {
+	const { effective } = input;
+	return {
+		applied: effective.applied.map((entry) => ({ ...entry })),
+		effective: {
+			sandbox: effective.sandbox,
+			sandboxNetwork: effective.sandboxNetwork,
+			gitMode: effective.gitMode,
+			...(effective.timeout !== undefined ? { timeout: effective.timeout } : {}),
+			...(effective.toolOptions?.tools !== undefined
+				? { tools: [...effective.toolOptions.tools] }
+				: {}),
+			...(input.model ? { model: input.model } : {}),
+			...(effective.limits.maxCostUsd ? { maxCostUsd: effective.limits.maxCostUsd.value } : {}),
+			...(effective.limits.maxConcurrency
+				? { maxConcurrency: effective.limits.maxConcurrency.value }
+				: {}),
+			...(effective.limits.maxDepth ? { maxDepth: effective.limits.maxDepth.value } : {}),
+			...(effective.limits.maxTimeoutMs ? { maxTimeoutMs: effective.limits.maxTimeoutMs.value } : {}),
+		},
+	};
+}
+
+function formatAppliedEntry(entry: PolicyApplication): string {
+	return `${entry.rule} (${entry.tier}): ${formatRuleValue(entry.value)}`;
+}
+
+/** Format adopted policy entries for result surfacing (empty when nothing was adopted). */
+export function formatPolicyApplicationNote(applied: readonly PolicyApplication[]): string {
+	if (applied.length === 0) return "";
+	const lines = applied.map((entry) => `- ${formatAppliedEntry(entry)}`);
+	return `\n\n[policy applied]\n${lines.join("\n")}`;
+}
+
+/** One-line summary of applied policy rules, or "" when none were applied. */
+export function formatPolicySummaryLine(applied: readonly PolicyApplication[]): string {
+	if (applied.length === 0) return "";
+	return `Policy applied: ${applied.map(formatAppliedEntry).join("; ")}`;
+}
+
+/** Compact live token for the config-menu row: None | Active (N rules) | Invalid. */
+export function formatPolicyMenuSummary(result: LoadPolicyResult): string {
+	if (!result.ok) return "Invalid";
+	const count = activeRuleLines(result.policy).length;
+	if (count === 0) return "None";
+	return `Active (${count} ${count === 1 ? "rule" : "rules"})`;
+}
+
+export interface PolicyInspectionPaths {
+	hostPath: string;
+	repoPath: string;
+}
+
+function tierPathLines(
+	present: { host: boolean; repo: boolean },
+	paths: PolicyInspectionPaths,
+): string[] {
+	return [
+		`Host policy: ${paths.hostPath} (${present.host ? "present" : "absent"})`,
+		`Repo policy: ${paths.repoPath} (${present.repo ? "present" : "absent"})`,
+	];
+}
+
+/** Render the /brl-subagent policy modal lines for one fresh load result. */
+export function formatPolicyInspection(
+	result: LoadPolicyResult,
+	paths: PolicyInspectionPaths,
+): string[] {
+	if (!result.ok) {
+		return [
+			...tierPathLines(result.present, paths),
+			"",
+			`Policy invalid — failed closed at the ${result.tier} tier`,
+			`Tier: ${result.tier}`,
+			`Path: ${result.path}`,
+			`Error: ${result.error}`,
+		];
+	}
+	const policy = result.policy;
+	const lines = [...tierPathLines(policy.present, paths), ""];
+	const rules = activeRuleLines(policy);
+	if (rules.length === 0) {
+		lines.push("Effective policy: unconstrained (no active rules)");
+	} else {
+		const label = rules.length === 1 ? "rule" : "rules";
+		lines.push(`Effective policy (${rules.length} active ${label}):`, ...rules);
+	}
+	return lines;
+}

@@ -20,7 +20,7 @@ _Generated from each `.development/decisions/NNNN-*.md` record by `npm run docs:
 | 0010 | [Distribution: npm-only installs, staged OIDC releases](./0010-distribution-npm-only.md) | Accepted | 2026-09-12 |
 | 0011 | [The cockpit: development lives in the dev checkout, main stays pristine](./0011-cockpit-dev-checkout.md) | Accepted | 2026-09-30 |
 | 0012 | [Documentation that cannot drift: generated module map + executable architecture rules](./0012-documentation-cannot-drift.md) | Accepted | 2026-09-30 |
-| 0013 | [TypeScript 7: the AST lives behind one unstable-API adapter](./0013-typescript-7-unstable-ast.md) | Accepted | 2026-10-03 |
+| 0013 | [TypeScript 7: the AST lives behind one adapter](./0013-typescript-7-unstable-ast.md) | Accepted | 2026-10-03 |
 | 0014 | [The TS7 AST adapter reuses one API client per worker](./0014-ts7-api-singleton.md) | Accepted | 2026-10-06 |
 | 0015 | [Two knowledge layers: CodeGraph for structure, graphify for semantics](./0015-codegraph-structural-index.md) | Accepted | 2026-10-10 |
 | 0016 | [Retire graphify: CodeGraph is the sole structural index](./0016-retire-graphify.md) | Accepted | 2026-10-10 |
@@ -41,8 +41,11 @@ _Generated from each `.development/decisions/NNNN-*.md` record by `npm run docs:
 | 0031 | [Managed ephemeral git worktrees (`gitMode: "worktree"`)](./0031-ephemeral-git-worktrees.md) | Accepted | 2026-12-19 |
 | 0032 | [Swapped-operations Tier 1 OS execution sandbox (`sandbox: "os"`)](./0032-os-execution-sandbox.md) | Accepted | 2026-12-20 |
 | 0033 | [Docker Tier 2 execution sandbox (`sandbox: "docker"`) and `dryRun` preview mode](./0033-docker-sandbox-and-dry-run.md) | Accepted | 2026-12-21 |
+| 0034 | [Declarative Policy-as-Code (Two-Tier Monotonic Pre-Spawn Governance)](./0034-declarative-policy-as-code.md) | Accepted | 2026-12-25 |
+| 0035 | [Typed Output Contracts (`outputSchema`)](./0035-typed-output-contracts.md) | Accepted | 2026-12-25 |
+| 0036 | [Durable Background Workflows & Worktree Chaining](./0036-durable-background-workflows.md) | Accepted | 2026-12-26 |
 
-**33 decisions** — every one is listed because a record without a heading/Status/Date fails CI.
+**36 decisions** — every one is listed because a record without a heading/Status/Date fails CI.
 
 <!-- END GENERATED: adr-index -->
 

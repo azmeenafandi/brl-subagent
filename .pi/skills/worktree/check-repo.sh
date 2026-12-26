@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # check-repo.sh — pre-flight: is the cockpit (dev) checkout healthy enough to build a worktree from?
-# Part of the worktree framework (see .development/WORKTREE_FRAMEWORK.md).
+# Part of the worktree framework (see .pi/skills/worktree/SKILL.md).
 # Usage: ./check-repo.sh [<repo-root>]   (defaults to the repo containing this script)
 set -euo pipefail
 

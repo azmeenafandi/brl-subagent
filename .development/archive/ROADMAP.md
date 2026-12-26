@@ -1,3 +1,5 @@
+> Historical — archived 2026-12-26; not current state.
+
 # brl-subagent — Development Roadmap
 
 > Updated: 2026-12-23 | Released: **v3.0.0** (2026-12-23) | Integration: `dev` @ `f57fbaf` (tag `v3.0.0` at the release commit); see "Shipped (2026-12-23, v3.0.0)" below. Development happens in the **cockpit** (`brl-subagent-dev` checkout); `main` is the pristine release checkout. The post-2.1.2 backlog items below shipped in v2.1.3 (2026-08-06), v2.1.4 (2026-08-07), v2.1.5 (2026-08-08), v2.1.6 (2026-08-09), v2.1.7 (2026-08-14), v2.2.0 (2026-08-16), v2.2.1 (2026-08-18), v2.3.0 (2026-08-23), v2.3.1 (2026-08-25), v2.3.2 (2026-08-27), v2.3.3 (2026-09-02), v2.3.4 (2026-09-04), v2.3.5, v2.3.6 (2026-09-12), v2.3.7 (2026-09-20), v2.3.8 (2026-09-22) and v2.3.9 (2026-09-27); the Open list reflects the current backlog.

@@ -56,9 +56,9 @@ import { normalizeTimeout } from "./validate";
  */
 export const KNOWN_DELEGATE_KEYS = new Set([
 	"task", "systemPrompt", "inheritSystemPrompt", "thinkingLevel",
-	"outputFile", "label", "model", "timeout", "cwd", "tools",
+	"outputFile", "outputSchema", "label", "model", "timeout", "cwd", "tools",
 	"excludeTools", "noBuiltinTools", "preset", "template", "params",
-	"retryRunId", "gitMode", "worktreePolicy", "sandbox", "sandboxNetwork",
+	"retryRunId", "resumeWorkflowId", "gitMode", "worktreePolicy", "sandbox", "sandboxNetwork",
 	"sandboxReadOnlyPaths", "dryRun", "retryOnTimeout", "approvalMode", "background",
 	"priority", "chain", "tasks", "graph", "force",
 ] as const);
@@ -105,6 +105,7 @@ export function snapshotOriginalParams(params: SnapshotParams): Record<string, u
 		thinkingLevel: params.thinkingLevel,
 		priority: params.priority,
 		outputFile: params.outputFile,
+		...(params.outputSchema !== undefined ? { outputSchema: params.outputSchema } : {}),
 		timeout: params.timeout,
 		cwd: params.cwd,
 		tools: params.tools,
@@ -156,17 +157,15 @@ export type DispatchShape = "single" | "parallel" | "chain" | "graph";
 
 /**
  * Whether an EXPLICIT `background` value must be rejected for the dispatch
- * shape. Only `chain`/`graph` reject, and only an explicit `true` — an omitted
- * `background` (`undefined`) is not an explicit request and falls through to
- * `defaultBackgroundFor`, while an explicit `false` is always honoured. Pure
- * and separate from dispatch so the guard's strictness and its position ahead
- * of default resolution can be pinned independently (issue #361 review).
+ * shape. Since #705 M2 (D1), explicit `background: true` launches a durable
+ * background workflow for `chain`/`graph`, while omitted `background` stays
+ * foreground via `defaultBackgroundFor`.
  */
 export function shouldRejectBackgroundForBatch(
-	shape: DispatchShape,
-	explicit: boolean | undefined,
+	_shape: DispatchShape,
+	_explicit: boolean | undefined,
 ): boolean {
-	return explicit === true && (shape === "chain" || shape === "graph");
+	return false;
 }
 
 /**
@@ -463,6 +462,7 @@ export type ResolveInputParams = Pick<
 	| "inheritSystemPrompt"
 	| "thinkingLevel"
 	| "outputFile"
+	| "outputSchema"
 	| "timeout"
 	| "cwd"
 	| "tools"
@@ -614,6 +614,7 @@ export function resolveSubagentParams(
 	const mergedSystemPrompt = params.systemPrompt ?? preset?.systemPrompt;
 	const mergedInheritSP = params.inheritSystemPrompt ?? preset?.inheritSystemPrompt;
 	const mergedOutputFile = params.outputFile ?? preset?.outputFile;
+	const mergedOutputSchema = params.outputSchema ?? preset?.outputSchema;
 	const mergedTimeout = normalizeTimeout(params.timeout ?? preset?.timeout);
 	const mergedTools = params.tools ?? preset?.tools;
 	// Fix: edit depends on write in pi's tool system.
@@ -667,6 +668,7 @@ export function resolveSubagentParams(
 		inheritSP: mergedInheritSP !== false,
 		customSP: mergedSystemPrompt,
 		outputFile: mergedOutputFile,
+		outputSchema: mergedOutputSchema,
 		timeout: mergedTimeout,
 		effectiveCwd: params.cwd || ctx.cwd,
 		thinkingLevel,

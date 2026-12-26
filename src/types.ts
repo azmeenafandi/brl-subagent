@@ -6,6 +6,7 @@
  */
 
 import type { DispatchKind } from "./dispatch-header";
+import type { RunPolicySnapshot } from "./policy";
 import type { delegateTaskParamsSchema } from "./schema";
 import type { TranscriptMessage } from "./transcript-tail";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
@@ -118,7 +119,10 @@ export type ErrorCategory =
 	// "toolUse"/"deferred"/"pending"). Existing consumers treat categories as
 	// string keys (metrics/SLA breakdown), so both are additive.
 	| "truncated"
-	| "incomplete";
+	| "incomplete"
+	// Issue #705 Milestone 1: outputSchema validation failed after a clean exit.
+	// Non-transport by construction; never triggers the automatic transport retry.
+	| "schema_violation";
 
 // Issue #120 (Review round): single source of truth for the user-abort stamp.
 // Used by the abort handler (runner.ts), the stopped/aborted settlement paths
@@ -162,6 +166,7 @@ export const CANCELLED_RETRY_MESSAGE =
  * stopReason, exitCode, and stderr content. Inspects patterns in priority order.
  */
 export function classifyError(result: SubagentResult): ErrorCategory {
+	if (result.errorCategory === "schema_violation") return "schema_violation";
 	if (result.stopReason === "aborted") return "aborted";
 	// Issue #179: a terminal stopReason with no terminal answer is a failure in
 	// its own right — classify it before the message/exitCode fallbacks so the
@@ -234,6 +239,10 @@ export interface SubagentPreset {
 	excludeTools?: string[];
 	noBuiltinTools?: boolean;
 	promptGuideline?: string;
+	/** Issue #705 M1: JSON Schema object for typed structured output. */
+	outputSchema?: Record<string, unknown>;
+	/** Preset frontmatter sibling file reference (resolved at load time into `outputSchema`). */
+	outputSchemaFile?: string;
 	sandbox?: SandboxMode;
 	sandboxNetwork?: boolean;
 	sandboxReadOnlyPaths?: string[];
@@ -429,6 +438,8 @@ export interface SnapshotParams {
 	approvalMode?: string;
 	force?: boolean;
 	dryRun?: boolean;
+	/** Issue #705 M1: typed output contract survives retries. */
+	outputSchema?: Record<string, unknown>;
 	/**
 	 * Issue #401: the original, un-prefixed task — recorded ONLY by the transport
 	 * auto-retry spawn site, whose child record's `task` also carries the resume
@@ -493,6 +504,8 @@ export interface SubagentRun {
 	 * is never treated as the stop-scoped cause (`transport`).
 	 */
 	retryCause?: RetryCause;
+	/** Issue #705 M2: owning background workflow ID when this run is a workflow node. */
+	workflowId?: string;
 	interruptedAt?: string;
 	owner?: ProcessOwner;
 	childMarker?: string;
@@ -539,6 +552,12 @@ export interface SubagentRun {
 	sandbox?: SandboxMode;
 	/** #684 M3: true when this run executed as a preview (worktree + unconditional discard). */
 	dryRun?: boolean;
+	/**
+	 * #704 Milestone 1: the policy-tightened effective dispatch values and the
+	 * rules that produced them. Additive: absent when no policy rules were active,
+	 * and `originalParams` keeps the caller's declared params for retries.
+	 */
+	policy?: RunPolicySnapshot;
 	originalParams?: SnapshotParams & {
 		/** Issue #179 (D1/D2): classification stamped by the failure paths. */
 		errorCategory?: ErrorCategory;
@@ -609,6 +628,8 @@ export interface SubagentResult {
 	stderr: string;
 	label?: string;
 	errorCategory?: ErrorCategory;
+	/** Issue #705 M1: validated structured output (omitted on schema violation). */
+	structuredOutput?: Record<string, unknown>;
 	/**
 	 * Issue #105: streaming transcript captured from the subprocess's
 	 * `message_update` JSONL events (foreground parity with the background
@@ -618,6 +639,8 @@ export interface SubagentResult {
 	liveTranscript?: TranscriptMessage[];
 	// P3: Git integration fields
 	gitBranch?: string;
+	/** Issue #705 M2: commit SHA of work branch HEAD at settlement (worktree chaining). */
+	commitSha?: string;
 	gitDiff?: string;
 	worktreeOutcome?: string;
 	// #684 M2: Execution sandbox mode active for this run
@@ -658,6 +681,8 @@ export interface SubTaskParams {
 	excludeTools?: string[];
 	noBuiltinTools?: boolean;
 	worktreePolicy?: WorktreePolicy;
+	/** Issue #705 M1: per-unit output schema (overrides call-level/preset). */
+	outputSchema?: Record<string, unknown>;
 }
 
 /** Result of a single subtask execution. */
@@ -673,6 +698,8 @@ export interface SubTaskResult {
 	stopReason?: string;
 	errorMessage?: string;
 	errorCategory?: ErrorCategory;
+	/** Issue #705 M1: validated structured output (omitted on schema violation). */
+	structuredOutput?: Record<string, unknown>;
 	gitBranch?: string;
 	gitDiff?: string;
 	worktreeOutcome?: string;
@@ -733,6 +760,8 @@ export interface GraphTask {
 	systemPrompt?: string;
 	inheritSystemPrompt?: boolean;
 	dependsOn?: string[];
+	/** Issue #705 M1: per-node output schema (overrides call-level/preset). */
+	outputSchema?: Record<string, unknown>;
 }
 
 /** One wave of tasks executed together in a graph. */
@@ -808,6 +837,7 @@ export interface ResolvedParams {
 	inheritSP: boolean;
 	customSP: string | undefined;
 	outputFile: string | undefined;
+	outputSchema: Record<string, unknown> | undefined;
 	timeout: number | undefined;
 	effectiveCwd: string;
 	thinkingLevel: ThinkingLevel;
@@ -940,7 +970,7 @@ export const RESERVED_COMMAND_NAMES = new Set([
 	"model", "thinking", "concurrency", "depth", "history", "monitor",
 	"preset", "retry", "reset", "priority", "templates", "dashboard", "approval",
 	"sandbox", "costlimit", "historyentries", "sla", "completionnotify", "recovery",
-	"graph", "sla-stats", "compliance",
+	"graph", "sla-stats", "compliance", "policy",
 ]);
 
 // ---------------------------------------------------------------------------
@@ -994,6 +1024,8 @@ export interface BackgroundAgent {
 	sandbox?: SandboxMode;
 	/** #684 M3: preview-run marker (worktree + unconditional discard). */
 	dryRun?: boolean;
+	/** #704: policy-tightened effective values + applied rules, mirrored from the run record. */
+	policy?: RunPolicySnapshot;
 	/** @internal — session reference for live monitor polling */
 	_sessionRef?: import('@earendil-works/pi-coding-agent').AgentSession;
 	/**
@@ -1022,6 +1054,8 @@ export interface BackgroundAgent {
 	// Persisted so the stop lineage can scope a dispatch-scoped stop to the
 	// automatic transport retries; absent means unknown, never "transport".
 	retryCause?: RetryCause;
+	/** Issue #705 M2: owning background workflow ID when this agent runs as a workflow node. */
+	workflowId?: string;
 	interruptedAt?: string;
 	owner?: ProcessOwner;
 	childMarker?: string;
@@ -1150,6 +1184,7 @@ export function getFinalOutput(messages: Array<Record<string, unknown>>): string
 
 export function isSubagentError(result: SubagentResult): boolean {
 	if (result.exitCode !== 0) return true;
+	if (result.errorCategory === "schema_violation") return true;
 	// Issue #179: a resolved-but-failed terminal reason is still an error. This
 	// is the foreground terminal-status derivation (finalizeRunRecord) — the
 	// background path classifies via classifyTerminalOutcome below.

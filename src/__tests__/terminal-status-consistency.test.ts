@@ -445,6 +445,20 @@ const STRUCTURAL_ALLOWLIST: readonly StructuralException[] = [
 			"picks human-readable prose. Unknown and aborted reasons fall through to the default " +
 			"message, so the copy cannot desync from isSubagentError().",
 	},
+	{
+		file: "src/boot-recovery.ts",
+		snippet: 'node.status === "pending"',
+		reason:
+			"WorkflowNodeStatus scheduling state ('pending' = not yet started), not a StopReason " +
+			"or terminal pass/fail verdict (#705 M2). Cannot desync from isSubagentError().",
+	},
+	{
+		file: "src/workflow-runner.ts",
+		snippet: 'status === "pending"',
+		reason:
+			"WorkflowNodeStatus scheduling state ('pending' = waiting for dependencies/slot), not " +
+			"a StopReason or terminal pass/fail verdict (#705 M2). Cannot desync from isSubagentError().",
+	},
 ];
 
 function isAllowed(hit: ReimplementationHit): boolean {

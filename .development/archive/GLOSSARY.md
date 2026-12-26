@@ -1,3 +1,5 @@
+> Historical — archived 2026-12-26; not current state.
+
 # Glossary
 
 Plain-language definitions for terms that come up in this project's work and docs. Started 2026-10-09 at

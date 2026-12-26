@@ -250,9 +250,13 @@ describe("architecture rules (issue #251)", () => {
 	it("every bare specifier is a node builtin or a declared peerDependency", () => {
 		const peers = new Set(Object.keys(JSON.parse(readFileSync("package.json", "utf8")).peerDependencies ?? {}));
 		const builtins = new Set(builtinModules);
+		const peerRoot = (specifier: string): string => {
+			const parts = specifier.split("/");
+			return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
+		};
 		const offenders = allEdges()
 			.filter((edge) => !edge.specifier.startsWith("."))
-			.filter((edge) => !builtins.has(edge.specifier) && !builtins.has(edge.specifier.replace(/^node:/, "")) && !peers.has(edge.specifier))
+			.filter((edge) => !builtins.has(edge.specifier) && !builtins.has(edge.specifier.replace(/^node:/, "")) && !peers.has(edge.specifier) && !peers.has(peerRoot(edge.specifier)))
 			.map((edge) => `${edge.from} → ${edge.specifier}`);
 		expect(
 			offenders,

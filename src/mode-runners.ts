@@ -31,17 +31,21 @@ import type { AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { acquireSlot, releaseSlot, repaintStatus } from "./concurrency";
 import { Intercom } from "./messaging";
-import { runModePrologue } from "./mode-prologue";
+import { runModePrologue, type ModeGlobalParams } from "./mode-prologue";
 import { modelIsAvailable, parseModelString } from "./model-availability";
-import { resolveGitMode, shouldDropUnitTimeout, THINKING_UNIT_TIMEOUT_DROP_NOTICE, type UnitShape } from "./params";
+import { shouldDropUnitTimeout, THINKING_UNIT_TIMEOUT_DROP_NOTICE, type UnitShape } from "./params";
 import {
+	checkPolicyModelForDispatch,
+	explicitOriginalParamsSandbox,
+	formatPolicyNotesFor,
 	formatValidationWarnings,
 	invalidWorktreePolicyRejection,
+	prefixPolicyError,
 	rejection,
-	rejectWorktreeInUnsupportedMode,
 	resolveModeModel,
 	validateUnitPrePass,
 } from "./prelude";
+import { buildRunPolicySnapshot, tightestConcurrencyPolicy, type EffectivePolicy } from "./policy";
 import { buildSubagentPrompt, describePromptMode } from "./prompt";
 import { currentProcessOwner } from "./recovery";
 import { runSubagent } from "./runner";
@@ -49,7 +53,9 @@ import { buildCrashResult, capOutput, sanitizeErrorMessage } from "./sanitize";
 import { topologicalSort, validateGraph } from "./scheduler";
 import {
 	formatWorktreeTeardownSummary,
+	mergeParentsIntoWorktree,
 	prepareWorktreeRun,
+	pruneIntermediateBranches,
 	reanchorOutputFile,
 	settleWorktreeRun,
 	settleWorktreeRunSync,
@@ -59,7 +65,6 @@ import { describeWorktreeState } from "./worktree-report";
 import {
 	EMPTY_USAGE,
 	DEFAULT_PRIORITY,
-	PREVIOUS_OUTPUT_PLACEHOLDER,
 	GRAPH_OUTPUT_PLACEHOLDER_RE,
 	getFinalOutput,
 	isAbortedRun,
@@ -75,6 +80,7 @@ import {
 	type GraphWave,
 	type ParallelDetails,
 	type Priority,
+	type SandboxMode,
 	type SubagentResult,
 	type SubagentRun,
 	type SubTaskParams,
@@ -83,9 +89,10 @@ import {
 	type ToolResult,
 	type WorktreePolicy,
 } from "./types";
-import { displayTaskName, mergeSubTaskParams, type MergedSubTaskParams } from "./unit-params";
+import { anyUnitHasOutputSchema, displayTaskName, mergeSubTaskParams, type MergedSubTaskParams } from "./unit-params";
 import { formatStructuredDiffSummary, parseDiff } from "./diff";
 import { createUnitRun, finalizeUnitRun, finalizeUnitRunCrash, makeLiveOnUpdate, pruneHistoryIfNeeded, registerLiveRun } from "./unit-run";
+import { interpolateChainTask, interpolateGraphTask, type UpstreamOutput } from "./workflow-interpolate";
 
 /**
  * Issue #434: what every unit of ONE dispatch needs from the dispatch-level
@@ -217,6 +224,7 @@ function toSubTaskResult(
 	| "worktreeState"
 	| "dryRun"
 	| "diffFiles"
+	| "structuredOutput"
 > {
 	return {
 		exitCode: result.exitCode,
@@ -234,6 +242,7 @@ function toSubTaskResult(
 		...(result.worktreeOutcome ? { worktreeOutcome: result.worktreeOutcome } : {}),
 		...(result.dryRun ? { dryRun: true } : {}),
 		...(result.diffFiles ? { diffFiles: result.diffFiles } : {}),
+		...(result.structuredOutput !== undefined ? { structuredOutput: result.structuredOutput } : {}),
 		...(isSubagentError(result)
 			? {
 					worktreeState: result.worktreeOutcome
@@ -323,6 +332,20 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 		return globalModel;
 	}
 
+	/** #704: enforce live policy model ceilings for one unit's effective model. */
+	function enforceUnitModelPolicy(
+		ctx: ExtensionContext,
+		policy: EffectivePolicy | undefined,
+		prefix: string | undefined,
+		stepOverride: string | undefined,
+		globalModel: { provider: string; id: string },
+	): ToolResult<undefined> | undefined {
+		if (!policy || (!policy.allowedModels && !policy.deniedModels)) return undefined;
+		const stepModel = resolveStepModel(ctx, stepOverride, globalModel);
+		const error = checkPolicyModelForDispatch(policy, `${stepModel.provider}/${stepModel.id}`);
+		return error ? prefixPolicyError(error, prefix) : undefined;
+	}
+
 	/**
 	 * Issue #434: apply the dispatch pre-flight's UNIT projection to one merged
 	 * unit — `merged.timeout = undefined` before the unit's run record exists, so
@@ -402,12 +425,6 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 		ctx: ExtensionContext,
 		guard: BatchGuardContext,
 	): Promise<ToolResult<SubagentResult | ChainDetails | undefined>> {
-		const worktreeUnsupported = rejectWorktreeInUnsupportedMode(
-			"chain",
-			resolveGitMode(params.gitMode, params.preset, state.config.gitMode),
-		);
-		if (worktreeUnsupported) return worktreeUnsupported;
-
 		const chainSteps: SubTaskParams[] = params.chain!;
 
 		// Issue #133: dispatch-start timestamp — the aggregate run entry's
@@ -427,9 +444,11 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			log,
 			label: "Chain",
 			units: chainSteps.length,
+			hasPerUnitOutputSchema: anyUnitHasOutputSchema(chainSteps),
 		});
 		if (!pro.ok) return pro.error;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
+		const originalSandboxForRetry = explicitOriginalParamsSandbox(params, globalParams);
 
 		// Per-step pre-pass (issue #222): resolve + validate EVERY step before
 		// any spawn, so a single bad step rejects the chain with nothing
@@ -443,9 +462,21 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			units: chainSteps,
 			label: "Chain",
 			gitMode: globalParams.resolvedGitMode,
+			gitModeExplicit: globalParams.gitModeExplicit,
 			ctx,
 			log,
 			force: params.force as boolean | undefined,
+			policyContext: {
+				params,
+				preset: globalParams.resolvedPreset,
+				shape: "chain",
+				isBackground: false,
+				resolvedDryRun: globalParams.resolvedDryRun,
+				sandbox: globalParams.resolvedSandbox,
+				sandboxNetwork: globalParams.resolvedSandboxNetwork,
+				gitMode: globalParams.resolvedGitMode,
+				gitModeExplicit: globalParams.gitModeExplicit,
+			},
 			// Issue #443: the DECLARED per-step level (the merged one is resolved).
 			declaredThinkingLevel: (step) => step.thinkingLevel,
 			merge: (step) =>
@@ -473,6 +504,16 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 		if (!tail.ok) return tail.error;
 		const subagentModel = tail.model;
 		const modelStr = tail.modelStr;
+		for (const unit of stepPass.units) {
+			const modelPolicyError = enforceUnitModelPolicy(
+				ctx,
+				unit.policy,
+				unit.prefix,
+				unit.merged.model,
+				subagentModel,
+			);
+			if (modelPolicyError) return modelPolicyError;
+		}
 
 		// Resolve priority (issue #114: no config knob — the call-level default)
 		const chainPriority: Priority = (
@@ -481,8 +522,13 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				: DEFAULT_PRIORITY
 		);
 
-		// Acquire concurrency slot for the chain
-		const acquired = await acquireSlot(state, ctx, signal, chainPriority);
+		// Acquire concurrency slot for the chain — it holds one slot across every
+		// unit, so the strictest dispatch/unit maxConcurrency policy applies.
+		const chainPolicy = tightestConcurrencyPolicy([
+			pro.policy,
+			...stepPass.units.map((u) => u.policy),
+		]);
+		const acquired = await acquireSlot(state, ctx, signal, chainPriority, chainPolicy);
 		if (!acquired) {
 			return {
 				content: [
@@ -497,42 +543,73 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 		}
 
 		let chainSuccess = false;
+		const intermediateBranches = new Map<string, string[]>();
+		const allTrackedBranches = new Map<string, string[]>();
+		const trackBranch = (map: Map<string, string[]>, repoRoot: string, branch: string | undefined): void => {
+			if (!branch) return;
+			const list = map.get(repoRoot) ?? [];
+			list.push(branch);
+			map.set(repoRoot, list);
+		};
 		try {
 			const basePrompt = ctx.getSystemPrompt();
-			let previousOutput = "";
+			let previousUpstream: UpstreamOutput | undefined;
+			let prevCommitSha: string | undefined;
+			let prevRepoRoot: string | undefined;
 			const chainResults: SubTaskResult[] = [];
 			let stoppedEarly = false;
 
 			for (let i = 0; i < chainSteps.length; i++) {
 				const step = chainSteps[i];
+				const unit = stepPass.units[i];
+				const isLeaf = i === chainSteps.length - 1;
 
 				// Merge params for this step
 				const merged = mergeSubTaskParams(globalParams, step, state.config.maxThinkingLevel);
+				const declaredTimeout = merged.timeout;
 
 				// Issue #434: the unit projection of the dispatch pre-flight (#412/#431).
 				// A chain holds its ONE mode-level slot across the whole loop, so the
 				// slot is already held here; the drop lands BEFORE `createUnitRun`
 				// below, or the retry snapshot would restore the deadline (ADR 0009).
 				applyUnitShapeGuard(ctx, guard, step, merged);
+				const timeoutDropped = declaredTimeout !== undefined && merged.timeout === undefined;
+				const unitTimeout = timeoutDropped
+					? unit.policy?.maxTimeoutMs?.value
+					: (unit.effectiveTimeout ?? merged.timeout);
+				const unitToolOptions = unit.effectiveToolOptions ?? merged.toolOptions;
+				const unitSandbox = unit.sandbox ?? globalParams.resolvedSandbox;
+				const unitSandboxNetwork = unit.sandboxNetwork ?? globalParams.resolvedSandboxNetwork;
 
 				// C3: Resolve this step's model override (step.model > global resolved model)
 				const stepModel = resolveStepModel(ctx, merged.model, subagentModel);
+				const policySnapshot =
+					unit.policy?.active && unit.policyEffective
+						? buildRunPolicySnapshot({
+							model: `${stepModel.provider}/${stepModel.id}`,
+							effective: unit.policyEffective,
+						})
+						: undefined;
 
-				// Substitute {previous} placeholder
-				merged.task = merged.task.replaceAll(
-					PREVIOUS_OUTPUT_PLACEHOLDER,
-					previousOutput,
-				);
-
-				// Build system prompt
-				const subagentPrompt = buildSubagentPrompt(
-					basePrompt,
-					merged.inheritSP,
-					merged.customSP,
-					merged.outputFile,
-					merged.toolOptions?.tools,
-					globalParams.resolvedPreset?.promptGuideline,
-				);
+				// Substitute {previous} and {previous.<dot.path>} (fail-closed on missing dot-path).
+				const interpolated = interpolateChainTask(merged.task, previousUpstream);
+				if (!interpolated.ok) {
+					const failedStep: SubTaskResult = {
+						step: i + 1,
+						task: merged.task,
+						label: merged.label,
+						exitCode: 1,
+						messages: [],
+						stderr: "",
+						usage: { ...EMPTY_USAGE },
+						errorMessage: interpolated.error,
+						errorCategory: "exit_error",
+					};
+					chainResults.push(failedStep);
+					if (i < chainSteps.length - 1) stoppedEarly = true;
+					break;
+				}
+				merged.task = interpolated.task;
 
 				// Create SubTaskResult for this step
 				const subTaskResult: SubTaskResult = {
@@ -585,11 +662,17 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				// foreground live entry (the #130 invariant gap that swept
 				// graph/chain entries immediately).
 				const chainSandboxMeta =
-					globalParams.resolvedSandbox !== "none"
+					unitSandbox !== "none" || policySnapshot
 						? {
-								sandbox: globalParams.resolvedSandbox,
-								sandboxNetwork: globalParams.resolvedSandboxNetwork,
-								sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+								...(unitSandbox !== "none"
+									? {
+											sandbox: unitSandbox,
+											sandboxNetwork: unitSandboxNetwork,
+											sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+										}
+									: {}),
+								...(policySnapshot ? { policy: policySnapshot } : {}),
+								originalParamsSandbox: originalSandboxForRetry,
 							}
 						: undefined;
 				const { runId, run } = createUnitRun(
@@ -610,11 +693,21 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				// parallel mode's issue #119 registration). Fall back to
 				// "Step N" when the step carries no label (liveRowName would
 				// otherwise show the truncated task).
-				registerLiveRun(state, run, ctx, merged.label ?? `Step ${i + 1}`, merged.timeout);
+				registerLiveRun(state, run, ctx, merged.label ?? `Step ${i + 1}`, unitTimeout);
 
 				// Wrap onUpdate so the live monitor sees per-step progress
 				// (mirrors parallel mode's taskOnUpdate).
 				const stepOnUpdate = makeLiveOnUpdate(state, runId, onUpdate);
+
+				const unitGitMode = unit.gitMode;
+				const unitRepoRoot = unit.worktreeRepoRoot;
+				const leafPolicy: WorktreePolicy = globalParams.resolvedDryRun
+					? "diff-and-discard"
+					: (globalParams.resolvedWorktreePolicy ?? "keep-branch");
+				// Intermediate steps always keep-branch while the chain runs; dryRun
+				// unconditionally prunes all tracked branches at mode exit.
+				const stepWorktreePolicy: WorktreePolicy = isLeaf ? leafPolicy : "keep-branch";
+				let worktreeHandle: WorktreeHandle | undefined;
 
 				// Run the subagent for this step — crash-protected (issue #130,
 				// #133 R1/C1 discipline): a throw must finalize the run entry as
@@ -624,19 +717,51 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				// sequential — no sibling wave to cancel).
 				let result: SubagentResult;
 				try {
+					if (unitGitMode === "worktree" && unitRepoRoot) {
+						const baseRef = prevRepoRoot === unitRepoRoot ? prevCommitSha : undefined;
+						worktreeHandle = prepareWorktreeRun({
+							runId,
+							repoRoot: unitRepoRoot,
+							hostCwd: stepCwds[i],
+							kind: "foreground",
+							worktreePolicy: stepWorktreePolicy,
+							...(globalParams.resolvedDryRun && isLeaf ? { dryRun: true } : {}),
+							...(baseRef ? { baseRef } : {}),
+							owner: run.owner ?? currentProcessOwner(),
+							log,
+						});
+						trackBranch(allTrackedBranches, unitRepoRoot, worktreeHandle.workBranch);
+						if (!isLeaf) trackBranch(intermediateBranches, unitRepoRoot, worktreeHandle.workBranch);
+					}
+
+					const childCwd = worktreeHandle ? worktreeHandle.effectiveCwd : stepCwds[i];
+					const effectiveOutputFile = worktreeHandle
+						? reanchorOutputFile(stepCwds[i], unit.outputFile ?? merged.outputFile, worktreeHandle.effectiveCwd)
+						: merged.outputFile;
+
+					// Build system prompt (after re-anchoring outputFile when in a worktree).
+					const subagentPrompt = buildSubagentPrompt(
+						basePrompt,
+						merged.inheritSP,
+						merged.customSP,
+						effectiveOutputFile,
+						unitToolOptions?.tools,
+						globalParams.resolvedPreset?.promptGuideline,
+						merged.outputSchema,
+						unitToolOptions?.tools !== undefined && unitToolOptions.tools.length === 0,
+					);
+
 					result = await runSubagent(
-						// Issue #222: this step's OWN validated cwd (the pre-pass
-						// resolved it against ctx.cwd) — the mode-level
-						// resolvedCwd is the fallback for steps that declare none.
-						stepCwds[i],
+						// Issue #222: this step's OWN validated cwd (or its isolated worktree).
+						childCwd,
 						subagentPrompt,
 						stepModel,
 						merged.thinkingLevel,
 						merged.task,
 						signal,
 						stepOnUpdate,
-						merged.toolOptions,
-						merged.timeout,
+						unitToolOptions,
+						unitTimeout,
 						getFinalOutput,
 						log,
 						currentDepth + 1,
@@ -645,17 +770,58 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 						run.childMarker,
 						// Issue #511 (U2): the run record's id names the scratch directory.
 						run.id,
-						globalParams.resolvedSandbox !== "none"
+						unitSandbox !== "none"
 							? {
-									sandbox: globalParams.resolvedSandbox,
-									network: globalParams.resolvedSandboxNetwork,
+									sandbox: unitSandbox,
+									network: unitSandboxNetwork,
 									readOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+									repoRoot: worktreeHandle?.repoRoot ?? unitRepoRoot,
 									projectRoot: stepCwds[i],
+									sharedLinks: worktreeHandle?.sharedLinks,
 									conductorCwd: ctx.cwd,
 								}
 							: undefined,
+						merged.outputSchema
+							? {
+									schema: merged.outputSchema,
+									...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
+								}
+							: undefined,
 					);
+
+					if (worktreeHandle) {
+						const wtSettled = await settleWorktreeRun(worktreeHandle, {
+							policy: stepWorktreePolicy,
+							failed: isSubagentError(result),
+							aborted: isAbortedRun(result),
+							commitMessage: `brl-subagent ${runId}: chain step ${i + 1}`,
+							log,
+						});
+						result.gitBranch = wtSettled.gitBranch;
+						result.gitDiff = wtSettled.gitDiff;
+						result.worktreeOutcome = wtSettled.worktreeOutcome;
+						if (wtSettled.commitSha && unitRepoRoot) {
+							prevCommitSha = wtSettled.commitSha;
+							prevRepoRoot = unitRepoRoot;
+						}
+						if (globalParams.resolvedDryRun && isLeaf) {
+							result.dryRun = true;
+							if (result.gitDiff) result.diffFiles = parseDiff(result.gitDiff);
+						}
+					}
 				} catch (err) {
+					if (worktreeHandle && !worktreeHandle.settled) {
+						try {
+							settleWorktreeRunSync(worktreeHandle, {
+								policy: stepWorktreePolicy,
+								failed: true,
+								commitMessage: `brl-subagent ${runId}: chain step ${i + 1} crash recovery`,
+								log,
+							});
+						} catch {
+							// Preserve original crash error.
+						}
+					}
 					// Issue #133 (mirrors the #119 R1/C1 discipline): finalize the
 					// run entry as failed — crashOutput comes from the live entry's
 					// last streamed output (the crash result itself has no
@@ -721,11 +887,21 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					break;
 				}
 
-				// Set previous output for the next step
-				previousOutput = getFinalOutput(result.messages);
+				// Set previous output for the next step (structuredOutput when present, else text).
+				previousUpstream = {
+					finalOutput: getFinalOutput(result.messages),
+					...(result.structuredOutput !== undefined ? { structuredOutput: result.structuredOutput } : {}),
+				};
 			}
 
 			chainSuccess = countSubagentOutcomes(chainResults).failed === 0;
+
+			// D4: clean non-dryRun prunes intermediate branches only (dryRun discards ALL in finally).
+			if (!globalParams.resolvedDryRun && chainSuccess) {
+				for (const [repoRoot, branches] of intermediateBranches) {
+					pruneIntermediateBranches(repoRoot, branches, undefined, log);
+				}
+			}
 
 			// Compute aggregated totals
 			const totalInput = chainResults.reduce(
@@ -795,6 +971,9 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				tokensIn: totalInput,
 				tokensOut: totalOutput,
 				outputSummary: capOutput(JSON.stringify(chainDetails, null, 2)),
+				...(pro.policy.active
+					? { policy: buildRunPolicySnapshot({ model: modelStr, effective: pro.policyEffective }) }
+					: {}),
 			};
 			state.persistRun(pi, chainAggregateRun);
 
@@ -805,7 +984,10 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				content: [
 					{
 						type: "text" as const,
-						text: JSON.stringify(chainDetails, null, 2) + formatValidationWarnings(stepWarnings),
+						text:
+							JSON.stringify(chainDetails, null, 2) +
+							formatValidationWarnings(stepWarnings) +
+							formatPolicyNotesFor(stepPass.units.map((u) => u.policyEffective?.applied ?? [])),
 					},
 				],
 				details: chainDetails,
@@ -818,6 +1000,11 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			log.error("Chain mode crashed", { error: result.details.errorMessage });
 			return result;
 		} finally {
+			if (globalParams.resolvedDryRun) {
+				for (const [repoRoot, branches] of allTrackedBranches) {
+					pruneIntermediateBranches(repoRoot, branches, undefined, log);
+				}
+			}
 			// Issue #133: clear the status-bar mode breakdown — the dispatch is
 			// over (success or outer-catch crash).
 			state.modeContext = undefined;
@@ -851,9 +1038,11 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			log,
 			label: "Parallel",
 			units: taskList.length,
+			hasPerUnitOutputSchema: anyUnitHasOutputSchema(taskList),
 		});
 		if (!pro.ok) return pro.error;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
+		const originalSandboxForRetry = explicitOriginalParamsSandbox(params, globalParams);
 
 		const callPolicyError = invalidWorktreePolicyRejection(params.worktreePolicy);
 		if (callPolicyError) return callPolicyError;
@@ -876,6 +1065,17 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			ctx,
 			log,
 			force: params.force as boolean | undefined,
+			policyContext: {
+				params,
+				preset: globalParams.resolvedPreset,
+				shape: "parallel",
+				isBackground: false,
+				resolvedDryRun: globalParams.resolvedDryRun,
+				sandbox: globalParams.resolvedSandbox,
+				sandboxNetwork: globalParams.resolvedSandboxNetwork,
+				gitMode: globalParams.resolvedGitMode,
+				gitModeExplicit: globalParams.gitModeExplicit,
+			},
 			// Issue #443: the DECLARED per-task level (the merged one is resolved).
 			declaredThinkingLevel: (task) => task.thinkingLevel,
 			declaredWorktreePolicy: (task) => task.worktreePolicy,
@@ -907,6 +1107,16 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 		if (!tail.ok) return tail.error;
 		const subagentModel = tail.model;
 		const modelStr = tail.modelStr;
+		for (const unit of taskPass.units) {
+			const modelPolicyError = enforceUnitModelPolicy(
+				ctx,
+				unit.policy,
+				unit.prefix,
+				unit.merged.model,
+				subagentModel,
+			);
+			if (modelPolicyError) return modelPolicyError;
+		}
 
 		// Build base prompt once
 		const basePrompt = ctx.getSystemPrompt();
@@ -928,6 +1138,8 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			unitGitMode: GitMode,
 			unitRepoRoot: string | undefined,
 		): Promise<boolean> => {
+			const unit = taskPass.units[index];
+			const declaredTimeout = merged.timeout;
 
 			// Issue #434: the unit projection of the dispatch pre-flight. Applied
 			// HERE, not in the launcher's pre-merge: the launcher awaits
@@ -936,9 +1148,23 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			// drop still precedes `createUnitRun` below, so the retry snapshot
 			// records an absent deadline rather than restoring the cap.
 			applyUnitShapeGuard(ctx, guard, taskList[index], merged);
+			const timeoutDropped = declaredTimeout !== undefined && merged.timeout === undefined;
+			const unitTimeout = timeoutDropped
+				? unit.policy?.maxTimeoutMs?.value
+				: (unit.effectiveTimeout ?? merged.timeout);
+			const unitToolOptions = unit.effectiveToolOptions ?? merged.toolOptions;
+			const unitSandbox = unit.sandbox ?? globalParams.resolvedSandbox;
+			const unitSandboxNetwork = unit.sandboxNetwork ?? globalParams.resolvedSandboxNetwork;
 
 			// C3: Resolve this step's model override (step.model > global resolved model)
 			const stepModel = resolveStepModel(ctx, merged.model, subagentModel);
+			const policySnapshot =
+				unit.policy?.active && unit.policyEffective
+					? buildRunPolicySnapshot({
+							model: `${stepModel.provider}/${stepModel.id}`,
+							effective: unit.policyEffective,
+						})
+					: undefined;
 
 			// Create SubTaskResult
 			const subTaskResult: SubTaskResult = {
@@ -958,12 +1184,18 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			// monitor drill-in shows per-unit priority and a post-hoc audit
 			// trail exists per subtask (mirrors single-mode run persistence).
 			const parallelSandboxMeta =
-				globalParams.resolvedSandbox !== "none"
+				unitSandbox !== "none" || globalParams.resolvedDryRun || policySnapshot
 					? {
-							sandbox: globalParams.resolvedSandbox,
-							sandboxNetwork: globalParams.resolvedSandboxNetwork,
-							sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
-							dryRun: globalParams.resolvedDryRun,
+							...(unitSandbox !== "none"
+								? {
+										sandbox: unitSandbox,
+										sandboxNetwork: unitSandboxNetwork,
+										sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+									}
+								: {}),
+							...(globalParams.resolvedDryRun ? { dryRun: true } : {}),
+							...(policySnapshot ? { policy: policySnapshot } : {}),
+							originalParamsSandbox: originalSandboxForRetry,
 						}
 					: undefined;
 			const { runId, run } = createUnitRun(
@@ -982,7 +1214,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			// Register for live monitor — parallel subtasks now appear in the
 			// drill-in with their per-unit priority (issue #119). The merged
 			// timeout rides along as the display deadline (issue #423).
-			registerLiveRun(state, run, ctx, undefined, merged.timeout);
+			registerLiveRun(state, run, ctx, undefined, unitTimeout);
 
 			log.debug("Parallel subtask run registered", { runId, index });
 
@@ -1046,8 +1278,10 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					merged.inheritSP,
 					merged.customSP,
 					effectiveOutputFile,
-					merged.toolOptions?.tools,
+					unitToolOptions?.tools,
 					globalParams.resolvedPreset?.promptGuideline,
+					merged.outputSchema,
+					unitToolOptions?.tools !== undefined && unitToolOptions.tools.length === 0,
 				);
 
 				const result = await runSubagent(
@@ -1059,8 +1293,8 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					merged.task,
 					signal,
 					taskOnUpdate,
-					merged.toolOptions,
-					merged.timeout,
+					unitToolOptions,
+					unitTimeout,
 					getFinalOutput,
 					log,
 					currentDepth + 1,
@@ -1069,15 +1303,21 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					run.childMarker,
 					// Issue #511 (U2): the run record's id names the scratch directory.
 					run.id,
-					globalParams.resolvedSandbox !== "none"
+					unitSandbox !== "none"
 						? {
-								sandbox: globalParams.resolvedSandbox,
-								network: globalParams.resolvedSandboxNetwork,
+								sandbox: unitSandbox,
+								network: unitSandboxNetwork,
 								readOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
 								repoRoot: worktreeHandle?.repoRoot ?? unitRepoRoot,
 								projectRoot: unitCwd,
 								sharedLinks: worktreeHandle?.sharedLinks,
 								conductorCwd: ctx.cwd,
+							}
+						: undefined,
+					merged.outputSchema
+						? {
+								schema: merged.outputSchema,
+								...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
 							}
 						: undefined,
 				);
@@ -1204,7 +1444,13 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			// Issue #114: per-unit priority wins the slot — the step's merged
 			// priority (if any) beats the call-level parallelPriority fallback.
 			const merged = mergeSubTaskParams(globalParams, taskList[index], state.config.maxThinkingLevel);
-			const acquired = await acquireSlot(state, ctx, signal, merged.priority ?? parallelPriority);
+			const acquired = await acquireSlot(
+				state,
+				ctx,
+				signal,
+				merged.priority ?? parallelPriority,
+				taskPass.units[index].policy,
+			);
 			if (!acquired) {
 				results[index] = {
 					task: taskList[index].task,
@@ -1313,7 +1559,8 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 							.filter((r) => r.dryRun && r.diffFiles?.length)
 							.map((r) => `\n\n${r.label ? `${r.label}: ` : ""}${formatStructuredDiffSummary(r.diffFiles ?? [])}`)
 							.join("") +
-						formatValidationWarnings(taskWarnings),
+						formatValidationWarnings(taskWarnings) +
+						formatPolicyNotesFor(taskPass.units.map((u) => u.policyEffective?.applied ?? [])),
 				},
 			],
 			details: parallelDetails,
@@ -1331,12 +1578,6 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 		ctx: ExtensionContext,
 		guard: BatchGuardContext,
 	): Promise<ToolResult<SubagentResult | GraphDetails | undefined>> {
-		const worktreeUnsupported = rejectWorktreeInUnsupportedMode(
-			"graph",
-			resolveGitMode(params.gitMode, params.preset, state.config.gitMode),
-		);
-		if (worktreeUnsupported) return worktreeUnsupported;
-
 		const graphTasks: GraphTask[] = params.graph!;
 
 		// Issue #133: dispatch-start timestamp — the aggregate run entry's
@@ -1355,6 +1596,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			log,
 			label: "Graph",
 			units: graphTasks.length,
+			hasPerUnitOutputSchema: anyUnitHasOutputSchema(graphTasks),
 			beforeCost: () => {
 				const errors = validateGraph(graphTasks);
 				return errors.length === 0
@@ -1364,6 +1606,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 		});
 		if (!pro.ok) return pro.error;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
+		const originalSandboxForRetry = explicitOriginalParamsSandbox(params, globalParams);
 
 		// Mode tail (issue #379): model resolution (preset + per-call override,
 		// auto-route included in `resolvedPreset`), the empty-model rejection and
@@ -1421,9 +1664,21 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			units: graphTasks,
 			label: "Graph",
 			gitMode: globalParams.resolvedGitMode,
+			gitModeExplicit: globalParams.gitModeExplicit,
 			ctx,
 			log,
 			force: params.force as boolean | undefined,
+			policyContext: {
+				params,
+				preset: globalParams.resolvedPreset,
+				shape: "graph",
+				isBackground: false,
+				resolvedDryRun: globalParams.resolvedDryRun,
+				sandbox: globalParams.resolvedSandbox,
+				sandboxNetwork: globalParams.resolvedSandboxNetwork,
+				gitMode: globalParams.resolvedGitMode,
+				gitModeExplicit: globalParams.gitModeExplicit,
+			},
 			// Issue #443: the DECLARED per-node level (the merged one is resolved).
 			declaredThinkingLevel: (node) => node.thinkingLevel,
 			merge: (node) =>
@@ -1442,13 +1697,40 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 		});
 		if (!nodePass.ok) return nodePass.error;
 		const nodeCwds = new Map(nodePass.units.map((u) => [u.unit.id, u.cwd] as const));
+		const nodeUnits = new Map(nodePass.units.map((u) => [u.unit.id, u] as const));
 		const nodeWarnings = nodePass.warnings;
+		for (const unit of nodePass.units) {
+			const modelPolicyError = enforceUnitModelPolicy(
+				ctx,
+				unit.policy,
+				unit.prefix,
+				unit.merged.model,
+				subagentModel,
+			);
+			if (modelPolicyError) return modelPolicyError;
+		}
 
 		// Build base prompt once
 		const basePrompt = ctx.getSystemPrompt();
 
 		// Results map: task id → SubTaskResult (populated as waves complete)
 		const resultMap = new Map<string, SubTaskResult>();
+		const upstreamMap = new Map<string, UpstreamOutput>();
+		const knownNodeIds = new Set(graphTasks.map((t) => t.id));
+		const nonLeafIds = new Set<string>();
+		for (const t of graphTasks) {
+			for (const dep of t.dependsOn ?? []) nonLeafIds.add(dep);
+		}
+		const nodeGitMap = new Map<string, { repoRoot: string; commitSha: string; workBranch?: string }>();
+		const intermediateBranches = new Map<string, string[]>();
+		const allTrackedBranches = new Map<string, string[]>();
+		const trackBranch = (map: Map<string, string[]>, repoRoot: string, branch: string | undefined): void => {
+			if (!branch) return;
+			const list = map.get(repoRoot) ?? [];
+			list.push(branch);
+			map.set(repoRoot, list);
+		};
+		const failedOrSkippedIds = new Set<string>();
 		const allWaves: GraphWave[] = [];
 
 		// E10: Intercom for subagent-to-subagent messaging
@@ -1493,7 +1775,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				});
 
 				// Run all tasks in this wave concurrently
-				const wavePromises = wave.map(async (graphTask, nodeIndex) => {
+				const wavePromises = wave.map(async (graphTask) => {
 					// Issue #133: capture this node's dispatch-wide ordinal before any
 					// sibling node advances the counter (same-wave siblings run
 					// concurrently, so the value must be pinned here).
@@ -1501,37 +1783,80 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					const subTaskParams = graphTaskToSubTaskParams(graphTask);
 
 					const merged = mergeSubTaskParams(globalParams, subTaskParams, state.config.maxThinkingLevel);
+					const unit = nodeUnits.get(graphTask.id);
 					// Issue #222: the node's OWN validated cwd (pre-pass);
 					// resolvedCwd (the mode-level cwd) is the guaranteed
 					// fallback, so a node that declares none still resolves.
 					const nodeCwd = nodeCwds.get(graphTask.id) ?? resolvedCwd;
+					const unitToolOptions = unit?.effectiveToolOptions ?? merged.toolOptions;
+					const unitSandbox = unit?.sandbox ?? globalParams.resolvedSandbox;
+					const unitSandboxNetwork = unit?.sandboxNetwork ?? globalParams.resolvedSandboxNetwork;
+					const unitGitMode = unit?.gitMode ?? globalParams.resolvedGitMode;
+					const unitRepoRoot = unit?.worktreeRepoRoot;
+					const isLeaf = !nonLeafIds.has(graphTask.id);
+
+					// D7: Skip downstream dependents of failed/skipped nodes while letting independent siblings finish.
+					const failedDeps = (graphTask.dependsOn ?? []).filter((d) => failedOrSkippedIds.has(d));
+					if (failedDeps.length > 0) {
+						return {
+							id: graphTask.id,
+							failed: true,
+							result: {
+								task: merged.task,
+								label: merged.label,
+								exitCode: 1,
+								messages: [],
+								stderr: "",
+								usage: { ...EMPTY_USAGE },
+								errorMessage: `Skipped because upstream dependency failed: ${failedDeps.join(", ")}`,
+								errorCategory: "aborted" as const,
+							} satisfies SubTaskResult,
+						};
+					}
 
 					// C3: Resolve this step's model override (step.model > global resolved model)
 					const stepModel = resolveStepModel(ctx, merged.model, subagentModel);
+					const policySnapshot =
+						unit?.policy?.active && unit.policyEffective
+							? buildRunPolicySnapshot({
+									model: `${stepModel.provider}/${stepModel.id}`,
+									effective: unit.policyEffective,
+							  })
+							: undefined;
 
-					// Substitute {id} placeholders with previous outputs
-					merged.task = merged.task.replace(GRAPH_OUTPUT_PLACEHOLDER_RE, (_match, id) => {
-						const depResult = resultMap.get(id);
-						if (!depResult) return _match; // Leave unchanged if dep not found
-						return getFinalOutput(depResult.messages);
-					});
-
-					// Build system prompt
-					const subagentPrompt = buildSubagentPrompt(
-						basePrompt,
-						merged.inheritSP,
-						merged.customSP,
-						merged.outputFile,
-						merged.toolOptions?.tools,
-						globalParams.resolvedPreset?.promptGuideline,
-					);
+					// Substitute {<id>} and {<id>.<dot.path>} placeholders (fail-closed on missing dot-path).
+					const interpolated = interpolateGraphTask(merged.task, upstreamMap, knownNodeIds);
+					if (!interpolated.ok) {
+						return {
+							id: graphTask.id,
+							failed: true,
+							result: {
+								task: merged.task,
+								label: merged.label,
+								exitCode: 1,
+								messages: [],
+								stderr: "",
+								usage: { ...EMPTY_USAGE },
+								errorMessage: interpolated.error,
+								errorCategory: "exit_error" as const,
+							} satisfies SubTaskResult,
+						};
+					}
+					merged.task = interpolated.task;
 
 					// Acquire concurrency slot — issue #114: per-unit priority wins the
 					// slot; the call-level graphPriority is the fallback.
-					const acquired = await acquireSlot(state, ctx, signal, merged.priority ?? graphPriority);
+					const acquired = await acquireSlot(
+						state,
+						ctx,
+						signal,
+						merged.priority ?? graphPriority,
+						unit?.policy,
+					);
 					if (!acquired) {
 						return {
 							id: graphTask.id,
+							failed: true,
 							result: {
 								task: merged.task,
 								label: merged.label,
@@ -1552,7 +1877,12 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					// after this node's slot is held (a node cancelled above never
 					// reaches here) and BEFORE `createUnitRun` below, so the retry
 					// snapshot records the dropped deadline (ADR 0009).
+					const declaredTimeout = merged.timeout;
 					applyUnitShapeGuard(ctx, guard, subTaskParams, merged);
+					const timeoutDropped = declaredTimeout !== undefined && merged.timeout === undefined;
+					const unitTimeout = timeoutDropped
+						? unit?.policy?.maxTimeoutMs?.value
+						: (unit?.effectiveTimeout ?? merged.timeout);
 
 					// Issue #133: status-bar breakdown — the node's dispatch-wide
 					// position (globalNode, not the wave-local nodeIndex) so a later
@@ -1571,11 +1901,17 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					// foreground live entry (the #130 invariant gap that swept
 					// graph/chain entries immediately).
 					const graphSandboxMeta =
-						globalParams.resolvedSandbox !== "none"
+						unitSandbox !== "none" || policySnapshot
 							? {
-									sandbox: globalParams.resolvedSandbox,
-									sandboxNetwork: globalParams.resolvedSandboxNetwork,
-									sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+									...(unitSandbox !== "none"
+										? {
+												sandbox: unitSandbox,
+												sandboxNetwork: unitSandboxNetwork,
+												sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+											}
+										: {}),
+									...(policySnapshot ? { policy: policySnapshot } : {}),
+									originalParamsSandbox: originalSandboxForRetry,
 								}
 							: undefined;
 					const { runId, run } = createUnitRun(
@@ -1599,10 +1935,83 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 					// concurrent graph runs (the intercom namespace is per-run and
 					// stays untouched).
 					// Issue #423: the merged timeout rides along as the display deadline.
-					registerLiveRun(state, run, ctx, undefined, merged.timeout);
+					registerLiveRun(state, run, ctx, undefined, unitTimeout);
 
+					const leafPolicy: WorktreePolicy = globalParams.resolvedDryRun
+						? "diff-and-discard"
+						: (globalParams.resolvedWorktreePolicy ?? "keep-branch");
+					const nodeWorktreePolicy: WorktreePolicy = isLeaf ? leafPolicy : "keep-branch";
+					let worktreeHandle: WorktreeHandle | undefined;
 					let nodeSuccess = false;
 					try {
+						if (unitGitMode === "worktree" && unitRepoRoot) {
+							const parents = (graphTask.dependsOn ?? [])
+								.map((depId) => ({ id: depId, git: nodeGitMap.get(depId) }))
+								.filter(
+									(entry): entry is { id: string; git: { repoRoot: string; commitSha: string; workBranch?: string } } =>
+										entry.git !== undefined && entry.git.repoRoot === unitRepoRoot,
+								)
+								.sort((a, b) => a.id.localeCompare(b.id));
+							worktreeHandle = prepareWorktreeRun({
+								runId,
+								repoRoot: unitRepoRoot,
+								hostCwd: nodeCwd,
+								kind: "foreground",
+								worktreePolicy: nodeWorktreePolicy,
+								...(globalParams.resolvedDryRun && isLeaf ? { dryRun: true } : {}),
+								...(parents.length > 0 ? { baseRef: parents[0].git.commitSha } : {}),
+								owner: run.owner ?? currentProcessOwner(),
+								log,
+							});
+							if (parents.length > 1) {
+								const joinRes = mergeParentsIntoWorktree(
+									worktreeHandle,
+									parents.slice(1).map((p) => ({ id: p.id, ref: p.git.commitSha })),
+									undefined,
+									log,
+								);
+								if (!joinRes.ok) {
+									const conflictResult: SubagentResult = {
+										exitCode: 1,
+										messages: [],
+										stderr: joinRes.error,
+										usage: { ...EMPTY_USAGE },
+										errorMessage: joinRes.error,
+										worktreeOutcome: "merge-conflict (rolled back)",
+									};
+									finalizeUnitRun(state, pi, ctx, run, conflictResult, log);
+									return {
+										id: graphTask.id,
+										failed: true,
+										result: {
+											task: merged.task,
+											label: merged.label,
+											...toSubTaskResult(conflictResult, nodeCwd),
+										} satisfies SubTaskResult,
+									};
+								}
+							}
+							trackBranch(allTrackedBranches, unitRepoRoot, worktreeHandle.workBranch);
+							if (!isLeaf) trackBranch(intermediateBranches, unitRepoRoot, worktreeHandle.workBranch);
+						}
+
+						const childCwd = worktreeHandle ? worktreeHandle.effectiveCwd : nodeCwd;
+						const effectiveOutputFile = worktreeHandle
+							? reanchorOutputFile(nodeCwd, unit?.outputFile ?? merged.outputFile, worktreeHandle.effectiveCwd)
+							: merged.outputFile;
+
+						// Build system prompt (after re-anchoring outputFile when in a worktree).
+						const subagentPrompt = buildSubagentPrompt(
+							basePrompt,
+							merged.inheritSP,
+							merged.customSP,
+							effectiveOutputFile,
+							unitToolOptions?.tools,
+							globalParams.resolvedPreset?.promptGuideline,
+							merged.outputSchema,
+							unitToolOptions?.tools !== undefined && unitToolOptions.tools.length === 0,
+						);
+
 						// Wrap onUpdate for per-node progress — also feed the live
 						// monitor so the drill-in streams output instead of showing
 						// "waiting for first output…" (mirrors parallel mode's
@@ -1610,15 +2019,15 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 						const stepOnUpdate = makeLiveOnUpdate(state, runId, onUpdate);
 
 						const result = await runSubagent(
-							nodeCwd,
+							childCwd,
 							subagentPrompt,
 							stepModel,
 							merged.thinkingLevel,
 							merged.task,
 							signal,
 							stepOnUpdate,
-							merged.toolOptions,
-							merged.timeout,
+							unitToolOptions,
+							unitTimeout,
 							getFinalOutput,
 							log,
 							currentDepth + 1,
@@ -1627,16 +2036,43 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 							run.childMarker,
 							// Issue #511 (U2): the run record's id names the scratch directory.
 							run.id,
-							globalParams.resolvedSandbox !== "none"
+							unitSandbox !== "none"
 								? {
-										sandbox: globalParams.resolvedSandbox,
-										network: globalParams.resolvedSandboxNetwork,
+										sandbox: unitSandbox,
+										network: unitSandboxNetwork,
 										readOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
+										repoRoot: worktreeHandle?.repoRoot ?? unitRepoRoot,
 										projectRoot: nodeCwd,
+										sharedLinks: worktreeHandle?.sharedLinks,
 										conductorCwd: ctx.cwd,
 									}
 								: undefined,
+							merged.outputSchema
+								? {
+										schema: merged.outputSchema,
+										...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
+									}
+								: undefined,
 						);
+
+						let nodeCommitSha: string | undefined;
+						if (worktreeHandle) {
+							const wtSettled = await settleWorktreeRun(worktreeHandle, {
+								policy: nodeWorktreePolicy,
+								failed: isSubagentError(result),
+								aborted: isAbortedRun(result),
+								commitMessage: `brl-subagent ${runId}: graph node ${graphTask.id}`,
+								log,
+							});
+							result.gitBranch = wtSettled.gitBranch;
+							result.gitDiff = wtSettled.gitDiff;
+							result.worktreeOutcome = wtSettled.worktreeOutcome;
+							nodeCommitSha = wtSettled.commitSha;
+							if (globalParams.resolvedDryRun && isLeaf) {
+								result.dryRun = true;
+								if (result.gitDiff) result.diffFiles = parseDiff(result.gitDiff);
+							}
+						}
 
 						// One shared field mapping — issue #376/D3 (the graph literal was a
 						// third copy of it).
@@ -1658,8 +2094,27 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 						// the aggregate chainSuccess).
 						nodeSuccess = !isSubagentError(result);
 
-						return { id: graphTask.id, result: subTaskResult };
+						return {
+							id: graphTask.id,
+							failed: !nodeSuccess,
+							...(nodeCommitSha && unitRepoRoot
+								? { git: { repoRoot: unitRepoRoot, commitSha: nodeCommitSha, workBranch: result.gitBranch } }
+								: {}),
+							result: subTaskResult,
+						};
 					} catch (err) {
+						if (worktreeHandle && !worktreeHandle.settled) {
+							try {
+								settleWorktreeRunSync(worktreeHandle, {
+									policy: nodeWorktreePolicy,
+									failed: true,
+									commitMessage: `brl-subagent ${runId}: graph node ${graphTask.id} crash recovery`,
+									log,
+								});
+							} catch {
+								// Preserve original crash error.
+							}
+						}
 						// Issue #133 (mirrors the #119 R1/C1 discipline): crash-protected
 						// — a post-spawn throw must finalize the run entry as failed AND
 						// release the live entry, or the persisted record stays
@@ -1680,14 +2135,27 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 
 				for (const [nodeIndex, settled] of waveResults.entries()) {
 					if (settled.status === "fulfilled") {
-						resultMap.set(settled.value.id, settled.value.result);
-						graphWaveTasks.push(settled.value.result);
+						const val = settled.value;
+						resultMap.set(val.id, val.result);
+						graphWaveTasks.push(val.result);
+						if (val.failed) {
+							failedOrSkippedIds.add(val.id);
+						} else {
+							upstreamMap.set(val.id, {
+								finalOutput: getFinalOutput(val.result.messages),
+								...(val.result.structuredOutput !== undefined
+									? { structuredOutput: val.result.structuredOutput }
+									: {}),
+							});
+							if (val.git) nodeGitMap.set(val.id, val.git);
+						}
 					} else {
 						log.error("Graph wave task rejected", { error: String(settled.reason) });
 						// Issue #474: the rejected node keeps its place in the wave as a
 						// FAILED row — a dropped row made a crashed node read as an
 						// absent one, and the aggregate could settle `done`.
 						const node = wave[nodeIndex];
+						failedOrSkippedIds.add(node.id);
 						graphWaveTasks.push(
 							rejectedUnitResult(
 								node.task,
@@ -1726,6 +2194,17 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			const totalTurns = allResults.reduce((s, r) => s + r.usage.turns, 0);
 
 			chainSuccess = countSubagentOutcomes(allResults).failed === 0;
+
+			// D4: dryRun unconditionally discards ALL branches; clean non-dryRun prunes intermediate branches only.
+			if (globalParams.resolvedDryRun) {
+				for (const [repoRoot, branches] of allTrackedBranches) {
+					pruneIntermediateBranches(repoRoot, branches, undefined, log);
+				}
+			} else if (chainSuccess) {
+				for (const [repoRoot, branches] of intermediateBranches) {
+					pruneIntermediateBranches(repoRoot, branches, undefined, log);
+				}
+			}
 
 			const graphDetails: GraphDetails = {
 				mode: "graph",
@@ -1773,6 +2252,9 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				tokensIn: totalInput,
 				tokensOut: totalOutput,
 				outputSummary: capOutput(JSON.stringify(graphDetails, null, 2)),
+				...(pro.policy.active
+					? { policy: buildRunPolicySnapshot({ model: modelStr, effective: pro.policyEffective }) }
+					: {}),
 			};
 			state.persistRun(pi, graphAggregateRun);
 
@@ -1783,12 +2265,20 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 				content: [
 					{
 						type: "text" as const,
-						text: JSON.stringify(graphDetails, null, 2) + formatValidationWarnings(nodeWarnings),
+						text:
+							JSON.stringify(graphDetails, null, 2) +
+							formatValidationWarnings(nodeWarnings) +
+							formatPolicyNotesFor(nodePass.units.map((u) => u.policyEffective?.applied ?? [])),
 					},
 				],
 				details: graphDetails,
 			};
 		} catch (err) {
+			if (globalParams.resolvedDryRun) {
+				for (const [repoRoot, branches] of allTrackedBranches) {
+					pruneIntermediateBranches(repoRoot, branches, undefined, log);
+				}
+			}
 			// F7 (issue #65): err.message may embed absolute paths — sanitize
 			// BEFORE it reaches the main agent's context (tool result content +
 			// details.errorMessage). resolvedCwd is the validated subagent cwd.

@@ -32,8 +32,10 @@ import {
 	type AgentStatus,
 } from "./types";
 import { formatStructuredDiffSummary } from "./diff";
+import { formatStructuredOutputSummary } from "./output-contract";
 import { resolveTerminalRunEntry } from "./state";
 import { isTransportFailure } from "./transport-retry";
+import { formatPolicySummaryLine, type PolicyApplication } from "./policy";
 
 /** Terminal statuses the completion message can carry. */
 export type CompletionStatus = "completed" | "failed" | "stopped";
@@ -56,6 +58,22 @@ export interface CompletionMessageDetails {
 	sandbox?: SandboxMode;
 	dryRun?: boolean;
 	diffFiles?: FileDiff[];
+	policyApplied?: PolicyApplication[];
+	/** Issue #705 M1: full validated structured output (text rendering is capped at 8 KB). */
+	structuredOutput?: Record<string, unknown>;
+	/** Issue #705 M2: set on the single terminal wake for a durable background workflow. */
+	workflowId?: string;
+	workflowKind?: "chain" | "graph";
+	workflowNodes?: Array<{
+		id: string;
+		label?: string;
+		status: string;
+		gitBranch?: string;
+		worktreeOutcome?: string;
+		errorMessage?: string;
+		diffFiles?: FileDiff[];
+		structuredOutput?: Record<string, unknown>;
+	}>;
 }
 
 export interface CompletionMessagePayload {
@@ -240,6 +258,9 @@ export function buildCompletionMessage(
 	if (sandbox && sandbox !== "none") {
 		parts.push(`Sandbox: ${sandbox}`);
 	}
+	const appliedPolicy = run?.policy?.applied ?? agent.policy?.applied ?? [];
+	const policyLine = formatPolicySummaryLine(appliedPolicy);
+	if (policyLine) parts.push(policyLine);
 	const dryRun = agent.dryRun ?? run?.dryRun;
 	const diffFiles = agent.result?.diffFiles;
 	if (dryRun) parts.push("Dry-run: true");
@@ -248,6 +269,10 @@ export function buildCompletionMessage(
 	}
 	if (headline) parts.push(headline);
 	if (tail) parts.push(tail);
+	const structuredOutput = agent.result?.structuredOutput;
+	if (structuredOutput !== undefined) {
+		parts.push(formatStructuredOutputSummary(structuredOutput));
+	}
 	// Surface worktree branch/outcome in completed wakes only when worktreeOutcome
 	// is present (non-worktree `gitMode: "branch"` runs stay byte-identical;
 	// non-completed worktree wakes already receive `formatWorktreeTeardownSummary`
@@ -276,6 +301,10 @@ export function buildCompletionMessage(
 		...(sandbox && sandbox !== "none" ? { sandbox } : {}),
 		...(dryRun ? { dryRun: true } : {}),
 		...(dryRun && diffFiles && diffFiles.length > 0 ? { diffFiles } : {}),
+		...(appliedPolicy.length > 0
+			? { policyApplied: appliedPolicy.map((entry) => ({ ...entry })) }
+			: {}),
+		...(structuredOutput !== undefined ? { structuredOutput } : {}),
 	};
 
 	return { customType: "subagent-completion", content, display: true, details };

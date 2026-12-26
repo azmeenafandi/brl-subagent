@@ -20,6 +20,7 @@
 
 <!-- ACKNOWLEDGED — Δ 2 exceeds the allowance 1 by 1: conductor #620 no-opt-in control probe: a --no-session harness spawn with no dispatch in any session log -->
 <!-- ACKNOWLEDGED — Δ 2 exceeds the allowance 1 by 1: codemode tasks fan-out in the #684 live probes: four 2-unit fan-outs add 4 spawns beyond one-per-dispatch, and 3 pre-spawn probe refusals (2 Docker preflight + 1 dry-run conflict) are counted as failed-after, leaving a net excess of 1 -->
+<!-- ACKNOWLEDGED — Δ 9 exceeds the allowance 7 by 2: live conductor session log not yet flushed to the session scan; the two current-session delegate_task calls (audit fan-out + docs fix) are visible in spawn log only -->
 | Sprint | Dispatches | FG/BG | Success | Failed | Retries | Retry succ | Zero-work | Poll/dispatch | Steer | Stop | Since | Until |
 |--------|-----------|-------|---------|--------|---------|------------|----------|--------------|-------|------|-------|-------|
 | 2026-08-16 | 30 | 6/24 | 91.7% (22/24) | 8.3% (2) | 3 | 100.0% (3/3) | 4 (16.7%) | 0.07 | 0 | 0 | — | — |
@@ -61,3 +62,4 @@
 | dispatch-proof | 2 | 0/2 | 100.0% (2/2) | 0.0% (0) | 0 | 0% (0/0) | 0 (0.0%) | 1.0 | 0 | 0 | 2026-12-07T13:56:27Z | 2026-12-07T14:53:17Z |
 | 2026-12-19 (v2.9.4) | 8 | 1/7 | 100.0% (10/10) | 0.0% (0) | 0 | 0% (0/0) | 0 (0.0%) | 0.12 | 1 | 0 | 2026-12-07T14:53:17Z | 2026-12-19T03:10:00Z |
 | 2026-12-23 (v3.0.0) | 30 | 19/11 | 96.8% (30/31) | 3.2% (1) | 0 | 0% (0/0) | 0 (0.0%) | 0.27 | 0 | 0 | 2026-12-19T03:10:00Z | 2026-12-23T14:19:39Z |
+| 2026-12-26 (v3.1.0) | 52 | 4/48 | 91.8% (56/61) | 8.2% (5) | 0 | 0% (0/0) | 0 (0.0%) | 0.69 | 2 | 1 | 2026-12-23T14:19:39Z | 2026-12-26T11:13:57Z |

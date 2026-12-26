@@ -48,7 +48,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import * as fs from "node:fs";
 import { isAbsolute, join } from "node:path";
 import * as eventBus from "./event-bus";
-import { resolveRetryParams } from "./history";
+import { resolveRetryParams, runSandboxWasPolicyTightened } from "./history";
 import {
 	EMPTY_USAGE,
 	type DelegateTaskParams,
@@ -380,7 +380,12 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 				retryParams.gitMode = "worktree";
 				retryParams.worktreePolicy = heldWorktree.worktreePolicy;
 			}
-			if (run.sandbox && run.sandbox !== "none" && !retryParams.sandbox) {
+			if (
+				run.sandbox &&
+				run.sandbox !== "none" &&
+				!retryParams.sandbox &&
+				!runSandboxWasPolicyTightened(run)
+			) {
 				retryParams.sandbox = run.sandbox;
 			}
 			if (run.dryRun && !retryParams.dryRun) {
@@ -474,6 +479,10 @@ export function createTerminalNotifier(rt: RuntimeContext, deps: TerminalNotifie
 			const { getAgent, updateAgentWorktreeResult } = await import("./session-manager");
 			const agent = getAgent(id);
 			if (!agent) return; // pruned or foreign id — nothing to notify
+			// Issue #705 M2: background workflow nodes do not emit individual
+			// conductor wakes or trigger individual transport retries; the workflow
+			// runner owns node progression and emits one terminal workflow wake.
+			if (agent.workflowId) return;
 			const knob = state.config.completionNotify ?? "all";
 			const run = resolveRunEntry(state.getLogicalRunEntries(ctx), id);
 			// Issue #365: a transport-class background failure is re-dispatched once

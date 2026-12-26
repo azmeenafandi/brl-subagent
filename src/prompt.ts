@@ -6,6 +6,8 @@
  * custom instructions, and output file directives.
  */
 
+import { formatOutputSchemaForPrompt } from "./output-contract";
+
 // ---------------------------------------------------------------------------
 // Subagent instructions (appended to every subagent prompt)
 // ---------------------------------------------------------------------------
@@ -81,6 +83,32 @@ export function wrapTask(task: string): string {
 // Output file instruction block
 // ---------------------------------------------------------------------------
 
+function buildOutputContractBlock(
+	outputSchema: Record<string, unknown>,
+	toolsDisabled: boolean,
+): string {
+	const schemaText = formatOutputSchemaForPrompt(outputSchema);
+	const head =
+		"## Structured Output Contract\n\n" +
+		"Your final output must satisfy this JSON Schema:\n\n" +
+		"```json\n" +
+		`${schemaText}\n` +
+		"```\n\n";
+	if (toolsDisabled) {
+		return (
+			head +
+			"Tools are disabled for this run, so do not call submit_output. " +
+			"Emit ONLY a single raw JSON object or a single fenced ```json block matching the schema as your final message."
+		);
+	}
+	return (
+		head +
+		"When your work is complete, call the submit_output tool with the final JSON object. " +
+		"If validation fails, the tool returns exact JSON-path errors; correct them and call it again. " +
+		"The last valid submit_output call wins."
+	);
+}
+
 function buildOutputBlock(outputFile: string): string {
 	return (
 		`## Output Instructions\n\n` +
@@ -121,18 +149,26 @@ export function buildSubagentPrompt(
 	outputFile?: string,
 	tools?: string[],
 	promptGuideline?: string,
+	outputSchema?: Record<string, unknown>,
+	toolsDisabled?: boolean,
 ): string {
 	const parts: string[] = [];
+	const contractActive = outputSchema !== undefined;
+	const toolsDisabledForContract = toolsDisabled === true;
+	const listedTools =
+		contractActive && !toolsDisabledForContract && tools && tools.length > 0 && !tools.includes("submit_output")
+			? [...tools, "submit_output"]
+			: tools;
 
 	if (inheritSystemPrompt) {
 		// When inheriting the parent prompt, the subagent sees the parent's
 		// tool listing which may include tools it doesn't have. If tools
 		// are explicitly restricted, append a clarification.
-		if (tools && tools.length > 0) {
+		if (listedTools && listedTools.length > 0) {
 			parts.push(basePrompt);
 			parts.push(
 				"## Your Available Tools\n\n" +
-				`You have access to ONLY these tools: ${tools.join(", ")}.\n` +
+				`You have access to ONLY these tools: ${listedTools.join(", ")}.\n` +
 				"Any other tools mentioned in the system prompt above are NOT available to you. " +
 				"Do not attempt to use them.",
 			);
@@ -151,6 +187,10 @@ export function buildSubagentPrompt(
 
 	if (outputFile) {
 		parts.push(buildOutputBlock(outputFile));
+	}
+
+	if (outputSchema) {
+		parts.push(buildOutputContractBlock(outputSchema, toolsDisabledForContract));
 	}
 
 	parts.push(SUBAGENT_INSTRUCTIONS);

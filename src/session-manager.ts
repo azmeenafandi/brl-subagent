@@ -71,17 +71,25 @@ import { prepareRunScratch, markSettled } from './scratch-spawn';
 import { readRequiredGuard, resolveGuardPath, verifyGuardLoaded } from './background-guard';
 import { clearArmedRetry, isRetryCancelRequested } from './retry-armed';
 import { createBackgroundEnvExtensionFactory, createSandboxExtensionFactory, verifySandboxExtensionLoaded } from './sandbox-extension';
+import {
+	OUTPUT_CONTRACT_TOOL_NAME,
+	createOutputContractExtensionFactory,
+	verifyOutputContractExtensionLoaded,
+} from './output-contract-extension';
+import { resolveContractOutput, validateOutputSchema, type OutputSchema } from './output-contract';
 import { createOsSandboxBackend, probeOsSandbox } from './sandbox-os';
 import { createDockerSandboxBackend, probeDockerSandbox } from './sandbox-docker';
 import { parseDiff } from './diff';
 import { resolveSandboxPolicy, type SandboxBackend } from './sandbox-policy';
 import {
 	attachExistingWorktree,
+	mergeParentsIntoWorktree,
 	prepareWorktreeRun,
 	reanchorOutputFile,
 	settleWorktreeRun,
 	settleWorktreeRunSync,
 	type WorktreeHandle,
+	type WorktreeParentRef,
 } from './worktree-lifecycle';
 
 const log = createLogger('brl-subagent');
@@ -1793,8 +1801,16 @@ export async function spawnBackgroundSession(
     worktreePolicy?: WorktreePolicy;
     /** Pre-validated repository root for gitMode "worktree". */
     worktreeRepoRoot?: string;
+    /** Issue #705 M2: optional upstream commit SHA/branch for worktree chaining. */
+    worktreeBaseRef?: string;
+    /** Issue #705 M2: additional parent refs to merge into a DAG join worktree. */
+    worktreeAdditionalParents?: WorktreeParentRef[];
+    /** Issue #705 M2: owning durable workflow ID (silences individual child wakes). */
+    workflowId?: string;
     /** Validated host outputFile path — re-anchored inside the worktree when gitMode is "worktree". */
     outputFile?: string;
+    /** Issue #705 M1: validated typed output schema (in-memory submit_output capture + fallback). */
+    outputSchema?: OutputSchema;
     /** Rebuilds the system prompt with a re-anchored outputFile for gitMode "worktree". */
     buildSystemPrompt?: (outputFile: string | undefined) => string;
     /** Retained attempt-1 WorktreeRecord handed off to attempt 2 on transport auto-retry. */
@@ -1805,6 +1821,8 @@ export async function spawnBackgroundSession(
      *  the original model/thinkingLevel/preset for background runs (mirrors the
      *  foreground run-record creation in index.ts). */
     originalParams?: SubagentRun["originalParams"];
+    /** #704 Milestone 1: policy-tightened effective values + rule provenance. */
+    policy?: SubagentRun["policy"];
     /** Issue #114: per-unit priority — recorded on the run entry + agent record
      *  so the drill-in header and history carry it (absent → no segment). */
     priority?: string;
@@ -1870,6 +1888,22 @@ export async function spawnBackgroundSession(
   const guardName = readRequiredGuard(ctx.cwd);
   const guardPath = guardName === null ? null : resolveGuardPath(ctx.cwd, guardName);
   const effectiveCwd = params.cwd ?? ctx.cwd;
+  let outputSchema: OutputSchema | undefined;
+  if (params.outputSchema !== undefined) {
+    const validatedOutputSchema = validateOutputSchema(params.outputSchema);
+    if (!validatedOutputSchema.ok) {
+      throw new Error(`Invalid outputSchema: ${validatedOutputSchema.error}`);
+    }
+    outputSchema = validatedOutputSchema.schema;
+  }
+  let capturedOutput: { value: unknown } | undefined;
+  const outputContractFactory = outputSchema
+    ? createOutputContractExtensionFactory(outputSchema, {
+        onAccepted: (value) => {
+          capturedOutput = { value };
+        },
+      })
+    : undefined;
   const sandboxTier = params.sandbox === 'os' || params.sandbox === 'docker' ? params.sandbox : undefined;
   const useSandbox = sandboxTier !== undefined;
   let dockerImage: string | undefined;
@@ -1908,6 +1942,7 @@ export async function spawnBackgroundSession(
   let sandboxBackend: SandboxBackend | undefined;
   let runScratchDir = '';
   let sessionCwd = effectiveCwd;
+  let effectiveOutputFile = params.outputFile;
 
   const disposeSandboxBackend = (): void => {
     if (!sandboxBackend) return;
@@ -1968,15 +2003,29 @@ export async function spawnBackgroundSession(
           kind: 'background',
           worktreePolicy: params.dryRun ? 'diff-and-discard' : params.worktreePolicy,
           ...(params.dryRun ? { dryRun: true } : {}),
+          ...(params.worktreeBaseRef ? { baseRef: params.worktreeBaseRef } : {}),
           owner,
           log,
         });
+        if (params.worktreeAdditionalParents && params.worktreeAdditionalParents.length > 0) {
+          const joinRes = mergeParentsIntoWorktree(
+            worktreeHandle,
+            params.worktreeAdditionalParents,
+            undefined,
+            log,
+          );
+          if (!joinRes.ok) {
+            worktreeHandle = undefined;
+            throw new Error(joinRes.error);
+          }
+        }
       }
       sessionCwd = worktreeHandle.effectiveCwd;
     }
 
     if (worktreeHandle) {
       const reanchoredOutput = reanchorOutputFile(effectiveCwd, params.outputFile, sessionCwd);
+      effectiveOutputFile = reanchoredOutput;
       if (reanchoredOutput !== params.outputFile) {
         params = {
           ...params,
@@ -2077,6 +2126,7 @@ export async function spawnBackgroundSession(
       ...(useSandbox ? { disabledBuiltinExtensions: ['mcp'] } : {}),
       ...(guardPath === null ? {} : { additionalExtensionPaths: [guardPath] }),
       extensionFactories: [
+        ...(outputContractFactory ? [outputContractFactory] : []),
         useSandbox
           ? createSandboxExtensionFactory(
               () => {
@@ -2110,6 +2160,9 @@ export async function spawnBackgroundSession(
     }
     if (useSandbox) {
       verifySandboxExtensionLoaded(loader, params.toolOptions?.noBuiltinTools !== true);
+    }
+    if (outputContractFactory) {
+      verifyOutputContractExtensionLoaded(loader);
     }
     // Issue #511 (U2): the scratch seam for the BACKGROUND surface, reached only
     // once the guard is verified (F3 of the PR #627 review: a refused spawn must not
@@ -2165,11 +2218,16 @@ export async function spawnBackgroundSession(
     const bgExcludeTools = params.toolOptions?.excludeTools;
     const bgEmptyTools = bgTools !== undefined && bgTools.length === 0;
     const bgNoBuiltinTools = params.toolOptions?.noBuiltinTools === true;
+    const bgDefaultTools = bgTools ?? ['read', 'bash', 'grep', 'find', 'ls', 'write', 'edit'];
+    const bgContractTools =
+      outputSchema && !bgDefaultTools.includes(OUTPUT_CONTRACT_TOOL_NAME)
+        ? [...bgDefaultTools, OUTPUT_CONTRACT_TOOL_NAME]
+        : bgDefaultTools;
     const bgToolSessionOpts = bgEmptyTools
       ? { noTools: 'all' as const }
       : bgNoBuiltinTools
         ? { noTools: 'builtin' as const }
-        : { tools: bgTools ?? ['read', 'bash', 'grep', 'find', 'ls', 'write', 'edit'] };
+        : { tools: bgContractTools };
     ({ session } = await createAgentSession({
       cwd: sessionCwd,
       agentDir,
@@ -2233,6 +2291,8 @@ export async function spawnBackgroundSession(
       ...(worktreeHandle ? { workBranch: worktreeHandle.workBranch } : {}),
       ...(sandboxTier ? { sandbox: sandboxTier } : {}),
       ...(params.dryRun ? { dryRun: true } : {}),
+      ...(params.policy ? { policy: params.policy } : {}),
+      ...(params.workflowId ? { workflowId: params.workflowId } : {}),
       dispatchId,
       resumeOf: params.resumeOf,
       attempt,
@@ -2275,6 +2335,7 @@ export async function spawnBackgroundSession(
       resumeOf: params.resumeOf,
       attempt,
       retryCause: params.retryCause,
+      ...(params.workflowId ? { workflowId: params.workflowId } : {}),
       owner,
       recoveryPosture: params.recoveryPosture,
       // Issue #511 (U2): the run's scratch directory (`<root>/runs/<id>`, 0700),
@@ -2283,6 +2344,7 @@ export async function spawnBackgroundSession(
       scratchDir: scratch.runDir,
       ...(sandboxTier ? { sandbox: sandboxTier } : {}),
       ...(params.dryRun ? { dryRun: true } : {}),
+      ...(params.policy ? { policy: params.policy } : {}),
       // Issue #447: the acceptance marker starts `null` — the dispatch is
       // TRACKED from here on (agent record + registry entry) but the prompt has
       // not been issued. Only the write immediately above `session.prompt()`
@@ -2663,7 +2725,7 @@ export async function spawnBackgroundSession(
     return info;
   };
 
-  type GitTeardownInfo = { gitBranch?: string; gitDiff?: string; worktreeOutcome?: string };
+  type GitTeardownInfo = { gitBranch?: string; commitSha?: string; gitDiff?: string; worktreeOutcome?: string };
 
   const effectiveWorktreePolicy = (): WorktreePolicy =>
     params.dryRun ? 'diff-and-discard' : worktreeHandle?.worktreePolicy ?? params.worktreePolicy ?? 'keep-branch';
@@ -2717,6 +2779,7 @@ export async function spawnBackgroundSession(
       usage: agent.result?.usage ?? EMPTY_USAGE,
       stopReason: agent.result?.stopReason ?? defaultStopReason,
       ...(wtInfo.gitBranch ? { gitBranch: wtInfo.gitBranch } : {}),
+      ...(wtInfo.commitSha ? { commitSha: wtInfo.commitSha } : {}),
       ...(wtInfo.gitDiff !== undefined ? { gitDiff: wtInfo.gitDiff } : {}),
       ...(wtInfo.worktreeOutcome ? { worktreeOutcome: wtInfo.worktreeOutcome } : {}),
       ...worktreeDryRunMeta(wtInfo),
@@ -3231,6 +3294,7 @@ export async function spawnBackgroundSession(
         usage: agent.result?.usage ?? EMPTY_USAGE,
         stopReason: 'aborted',
         gitBranch: gitInfo.gitBranch,
+        ...(gitInfo.commitSha ? { commitSha: gitInfo.commitSha } : {}),
         gitDiff: gitInfo.gitDiff,
         ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
         ...worktreeDryRunMeta(gitInfo),
@@ -3622,7 +3686,25 @@ export async function spawnBackgroundSession(
         assistantEvidence,
       });
 
-      if (outcome.status === 'failed') {
+      let effectiveOutcome = outcome;
+      let schemaFailureReason: string | undefined;
+      let structuredOutput: Record<string, unknown> | undefined;
+      if (outcome.status === 'completed' && outputSchema) {
+        const resolved = resolveContractOutput({
+          schema: outputSchema,
+          ...(capturedOutput !== undefined ? { captured: capturedOutput } : {}),
+          ...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
+          finalText: () => extractFinalOutput(session),
+        });
+        if (resolved.ok) {
+          structuredOutput = resolved.value;
+        } else {
+          effectiveOutcome = { status: 'failed', errorCategory: 'schema_violation' };
+          schemaFailureReason = resolved.error;
+        }
+      }
+
+      if (effectiveOutcome.status === 'failed') {
         settleFallback = 'failed';
         // Mid-run provider death / truncation / incomplete turn.
         // Issue #449: `assistantEvidence === 'absent'` is exactly the case this
@@ -3634,15 +3716,17 @@ export async function spawnBackgroundSession(
         // `session.state.errorMessage`, which this branch used to prefer; the
         // stale text may be appended, never substituted.
         const failureReason =
-          assistantEvidence === 'absent'
+          schemaFailureReason ??
+          (assistantEvidence === 'absent'
             ? providerErrorMessage
               ? `${NO_ASSISTANT_OUTPUT_REASON}\n${providerErrorMessage}`
               : NO_ASSISTANT_OUTPUT_REASON
-            : (providerErrorMessage ?? defaultTerminalMessage(terminalStopReason));
+            : (providerErrorMessage ?? defaultTerminalMessage(terminalStopReason)));
         const sanitizedError = sanitizeErrorMessage(failureReason, effectiveCwd);
+        const failureCategory = effectiveOutcome.errorCategory;
         const retainForTransportRetry = !params.dryRun && isTransportRetryable({
           status: 'failed',
-          errorCategory: outcome.errorCategory,
+          errorCategory: failureCategory,
           errorMessage: sanitizedError,
           attempt: run.attempt,
           originalParams: run.originalParams,
@@ -3663,10 +3747,11 @@ export async function spawnBackgroundSession(
           usage: agent.result?.usage ?? EMPTY_USAGE,
           stopReason: terminalStopReason,
           errorMessage: sanitizedError,
-          errorCategory: outcome.errorCategory,
+          errorCategory: failureCategory,
           ...(gitInfo.gitBranch
             ? {
                 gitBranch: gitInfo.gitBranch,
+                ...(gitInfo.commitSha ? { commitSha: gitInfo.commitSha } : {}),
                 gitDiff: gitInfo.gitDiff,
                 ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
               }
@@ -3684,7 +3769,7 @@ export async function spawnBackgroundSession(
         persistAgent(agent);
         finalizeRunEntry('failed', sanitizedError, {
           stopReason: terminalStopReason,
-          errorCategory: outcome.errorCategory,
+          errorCategory: failureCategory,
         });
         transcript.completeTranscript(id, 'failed');
         eventBus.emit(eventBus.createEvent('subagent:failed', id, { error: sanitizedError }));
@@ -3709,6 +3794,7 @@ export async function spawnBackgroundSession(
           usage: agent.result?.usage ?? EMPTY_USAGE,
           stopReason: terminalStopReason ?? 'stop',
           gitBranch: gitInfo.gitBranch,
+          ...(gitInfo.commitSha ? { commitSha: gitInfo.commitSha } : {}),
           gitDiff: gitInfo.gitDiff,
           ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
           ...worktreeDryRunMeta(gitInfo),
@@ -3721,6 +3807,17 @@ export async function spawnBackgroundSession(
       // Issue #122: merge the session's summed usage onto the result record
       // before the persist + finalize — the entry's cost/tokens are real.
       recordSessionUsage();
+      if (structuredOutput !== undefined) {
+        agent.result = {
+          ...(agent.result ?? {
+            exitCode: 0,
+            messages: [],
+            stderr: '',
+            usage: { ...EMPTY_USAGE },
+          }),
+          structuredOutput,
+        } as SubagentResult;
+      }
       agents.set(id, agent);
       persistAgent(agent);
       // Issue #98: mirror the agent-record flip in the session run entry.
@@ -3797,6 +3894,7 @@ export async function spawnBackgroundSession(
         ...(gitInfo.gitBranch
           ? {
               gitBranch: gitInfo.gitBranch,
+              ...(gitInfo.commitSha ? { commitSha: gitInfo.commitSha } : {}),
               gitDiff: gitInfo.gitDiff,
               ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
             }

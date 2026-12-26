@@ -508,8 +508,7 @@ describe("Up-front batch validation, global fallback, and observability surfaces
 			const branchFanOut = await harness.run({ background: true, gitMode: "branch", tasks: [{ task: "One" }] });
 			expect(branchFanOut.isError).toBe(true);
 			expect(branchFanOut.content[0].text).toContain("gitMode 'worktree'");
-			expect((await harness.run({ gitMode: "worktree", chain: [{ task: "Step 1" }] })).isError).toBe(true);
-			expect((await harness.run({ gitMode: "worktree", graph: [{ id: "a", task: "Node a" }] })).isError).toBe(true);
+			// M2 (#705) lifted the chain/graph worktree exclusion.
 			expect(h.createAgentSession).not.toHaveBeenCalled();
 			expect(h.runSubagent).not.toHaveBeenCalled();
 		} finally {

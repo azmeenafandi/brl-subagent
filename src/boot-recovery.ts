@@ -54,19 +54,24 @@ import {
 	abandonInterruptedRun,
 	buildRecoveryNotice,
 	collectInterruptedRuns,
+	collectInterruptedWorkflows,
 	offeredInterruptedRuns,
+	offeredInterruptedWorkflows,
 	resolveRecoveryNoticeDelivery,
 	visibleRunEntriesForSession,
 	type RecoveryAgentLookup,
 } from "./recovery-surface";
+import { claimTerminalNotice } from "./notify-completion";
 import { clearInflightRun, listInflightRuns, markInterrupted } from "./run-registry";
 import { sweepStaleDockerSandboxContainers } from "./sandbox-docker";
 import { resolveTerminalRunEntry } from "./state";
 import { pruneHistoryIfNeeded } from "./unit-run";
+import { listWorkflowRecords, readWorkflowRecord, resolveWorkflowId, sweepStaleWorkflowTemps, writeWorkflowRecord } from "./workflow-store";
 import { unlinkWorktreeShares } from "./worktree-provision";
 import {
 	buildWorktreeStateNotice,
 	cleanupRecordedWorktree,
+	readWorktreeState,
 	reconcileWorktreeStates,
 	sweepWorktreeStates,
 	type WorktreeCleanupDeps,
@@ -88,6 +93,8 @@ interface BootRecovery {
 	maybeSendWorktreeStateNotice: (outcomes: WorktreeStateOutcome[]) => void;
 	maybeSendRecoveryNotice: (ctx: ExtensionContext) => Promise<void>;
 	abandonProductionRun: (ctx: ExtensionContext, id: string) => Promise<void>;
+	reconcileWorkflowsAtBoot: () => number;
+	abandonWorkflow: (ctx: ExtensionContext, rawId: string) => Promise<boolean>;
 	/**
 	 * Fix A's visibility bridge, shared with the composition root's `retryRunId`
 	 * branch — the second consumer that resolves a run id (see `visibleRunsFor`).
@@ -248,6 +255,14 @@ export function createBootRecovery(rt: RuntimeContext): BootRecovery {
 		} catch (err) {
 			// Recovery is best-effort hygiene — it must never break session start.
 			log.warn("Boot recovery scan failed", { error: (err as Error).message });
+		}
+		try {
+			const sweptWfTemps = sweepStaleWorkflowTemps();
+			if (sweptWfTemps > 0) log.info("Boot recovery swept stale workflow temps", { count: sweptWfTemps });
+			const markedWorkflows = reconcileWorkflowsAtBoot();
+			if (markedWorkflows > 0) log.warn("Boot recovery marked interrupted workflows", { count: markedWorkflows });
+		} catch (err) {
+			log.warn("Boot recovery workflow scan failed", { error: (err as Error).message });
 		}
 	}
 
@@ -415,13 +430,149 @@ export function createBootRecovery(rt: RuntimeContext): BootRecovery {
 					findRun: (id) => state.findTerminalRunById(ctx, id),
 				}),
 			);
-			if (offered.length === 0) return;
-			pi.sendMessage(buildRecoveryNotice(offered), resolveRecoveryNoticeDelivery());
-			log.info("Recovery notice delivered", { count: offered.length });
+			const offeredWorkflows = offeredInterruptedWorkflows(
+				collectInterruptedWorkflows(listWorkflowRecords()),
+			);
+			if (offered.length === 0 && offeredWorkflows.length === 0) return;
+			pi.sendMessage(
+				buildRecoveryNotice(offered, new Date(), offeredWorkflows),
+				resolveRecoveryNoticeDelivery(),
+			);
+			log.info("Recovery notice delivered", {
+				count: offered.length,
+				workflows: offeredWorkflows.length,
+			});
 		} catch (err) {
 			// The notice is best-effort — it must never break session start.
 			log.warn("Recovery notice failed", { error: (err as Error).message });
 		}
+	}
+
+	/**
+	 * Issue #705 M2: scan durable `<scratch-root>/workflows/*.json` for
+	 * `status === "running"` records whose owner is provably dead (`classifyOwner`
+	 * via `/proc`, fail-safe matching `recoverProduction`). Marks in-flight nodes
+	 * and the workflow `interrupted` while retaining completed checkpoints and
+	 * work branches.
+	 */
+	function reconcileWorkflowsAtBoot(): number {
+		const procDeps = defaultRecoveryDeps();
+		const now = new Date().toISOString();
+		let marked = 0;
+		for (const record of listWorkflowRecords()) {
+			if (record.status !== "running") continue;
+			const verdict = classifyOwner(record.owner, procDeps);
+			if (verdict !== "dead") continue;
+			record.status = "interrupted";
+			record.interruptedAt = now;
+			record.updatedAt = now;
+			for (const node of record.nodes) {
+				if (node.agentId && (!node.workBranch || !node.repoRoot)) {
+					try {
+						const wt = readWorktreeState(node.agentId);
+						if (wt.state === "ok") {
+							if (!node.workBranch && wt.record.workBranch) node.workBranch = wt.record.workBranch;
+							if (!node.repoRoot && wt.record.repoRoot) node.repoRoot = wt.record.repoRoot;
+						}
+					} catch {
+						// Best-effort snapshot before reconcileWorktreeStatesAtBoot deletes records.
+					}
+				}
+				if (node.status === "running") {
+					node.status = "interrupted";
+				}
+			}
+			if (writeWorkflowRecord(record)) {
+				marked += 1;
+			}
+		}
+		return marked;
+	}
+
+	/**
+	 * Issue #705 M2: abandon an interrupted (or failed) durable workflow.
+	 * Cleans up recorded worktrees, deletes ALL recorded branches when
+	 * `record.dryRun === true` (preserving non-dry-run completed branches per
+	 * ADR 0031), stops lingering agent records without emitting a wake, and
+	 * marks the workflow terminal (`stopped`).
+	 */
+	async function abandonWorkflow(ctx: ExtensionContext, rawId: string): Promise<boolean> {
+		void ctx;
+		const resolution = resolveWorkflowId(rawId);
+		if (resolution.kind !== "resolved") return false;
+		const record = readWorkflowRecord(resolution.id);
+		if (!record) return false;
+		if (record.status === "completed" || record.status === "stopped") return false;
+
+		let sm: typeof import("./session-manager") | undefined;
+		try {
+			sm = await import("./session-manager");
+		} catch {
+			sm = undefined;
+		}
+		const cleanupDeps = worktreeCleanupDeps();
+		for (const node of record.nodes) {
+			let wtRecord: { workBranch?: string; repoRoot?: string } | undefined;
+			let cleaned: ReturnType<typeof cleanupRecordedWorktree> | undefined;
+			if (node.agentId) {
+				// Pre-claim so abandoning never emits a completion wake.
+				claimTerminalNotice(node.agentId);
+				try {
+					const wt = readWorktreeState(node.agentId);
+					if (wt.state === "ok") wtRecord = wt.record;
+				} catch {
+					wtRecord = undefined;
+				}
+				try {
+					sm?.updateAgentStatus(node.agentId, "stopped");
+				} catch {
+					// Best-effort.
+				}
+				try {
+					clearInflightRun(node.agentId);
+				} catch {
+					// Best-effort.
+				}
+				try {
+					sm?.pruneBackgroundSession(node.agentId);
+				} catch {
+					// Best-effort.
+				}
+				try {
+					cleaned = cleanupRecordedWorktree(node.agentId, cleanupDeps);
+				} catch {
+					// Best-effort.
+				}
+			}
+			const branchToDelete =
+				node.workBranch ??
+				wtRecord?.workBranch ??
+				(cleaned && (cleaned.status === "cleaned" || cleaned.status === "failed") ? cleaned.workBranch : undefined);
+			const repoRootToUse = node.repoRoot ?? wtRecord?.repoRoot;
+			if (branchToDelete && !node.workBranch) node.workBranch = branchToDelete;
+			if (repoRootToUse && !node.repoRoot) node.repoRoot = repoRootToUse;
+			if (record.dispatch.dryRun && repoRootToUse && branchToDelete) {
+				try {
+					deleteBranch(repoRootToUse, branchToDelete);
+				} catch {
+					// Best-effort dry-run branch cleanup.
+				}
+			}
+			if (node.status === "running" || node.status === "interrupted" || node.status === "pending") {
+				node.status = "stopped";
+				node.completedAt = new Date().toISOString();
+			}
+		}
+
+		const now = new Date().toISOString();
+		record.status = "stopped";
+		record.completedAt = now;
+		record.updatedAt = now;
+		const saved = writeWorkflowRecord(record);
+		if (saved) {
+			log.info("Abandoned interrupted workflow", { workflowId: record.id, dryRun: Boolean(record.dispatch.dryRun) });
+		}
+		return saved;
 	}
 
 	/**
@@ -434,6 +585,10 @@ export function createBootRecovery(rt: RuntimeContext): BootRecovery {
 	 * flipped to `stopped`.
 	 */
 	async function abandonProductionRun(ctx: ExtensionContext, id: string): Promise<void> {
+		if (id.startsWith("wf-")) {
+			await abandonWorkflow(ctx, id);
+			return;
+		}
 		const { updateAgentStatus, pruneBackgroundSession, getAgent } = await import("./session-manager");
 		// Fix A: the abandon lookup routes through the visibility bridge, so a run
 		// that exists ONLY in the durable registry after a fresh boot is
@@ -487,6 +642,8 @@ export function createBootRecovery(rt: RuntimeContext): BootRecovery {
 		maybeSendWorktreeStateNotice,
 		maybeSendRecoveryNotice,
 		abandonProductionRun,
+		reconcileWorkflowsAtBoot,
+		abandonWorkflow,
 		visibleRunsFor,
 		resetRecoveryNotice,
 	};

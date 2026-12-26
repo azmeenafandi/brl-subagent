@@ -85,6 +85,13 @@ import {
 	menuSection,
 } from "./tui-format";
 import { renderTranscriptMessages, type TranscriptLineStyle, type TranscriptMessage } from "./transcript-tail";
+import {
+	formatPolicyInspection,
+	formatPolicyMenuSummary,
+	loadEffectivePolicy,
+	resolveHostPolicyPath,
+	resolveRepoPolicyPath,
+} from "./policy";
 
 // ---------------------------------------------------------------------------
 // SelectList helper
@@ -509,11 +516,12 @@ export async function showSLAConfig(
 
 /**
  * D9: the one report "lines modal" — accent border, title, blank row, dim body
- * lines, accent border. Closes on `q` or Escape. Presentation-only; every
- * report screen routes through this so the chrome cannot drift between them.
+ * lines, dim close hint, accent border. Closes on `q`, Escape or Ctrl+C under
+ * both legacy and Kitty keyboard encodings. Presentation-only; every report
+ * screen routes through this so the chrome cannot drift between them.
  */
-function showLinesModal(ctx: ExtensionContext, title: string, lines: string[]): void {
-	ctx.ui.custom((tui, theme, _kb, done) => {
+function showLinesModal(ctx: ExtensionContext, title: string, lines: string[]): Promise<void> {
+	return ctx.ui.custom<void>((tui, theme, kb, done) => {
 		const container = new Container();
 		container.addChild(new DynamicBorder((s: string) => theme.fg("accent", s)));
 		container.addChild(new Text(theme.fg("accent", theme.bold(title)), 1, 0));
@@ -521,12 +529,20 @@ function showLinesModal(ctx: ExtensionContext, title: string, lines: string[]): 
 		for (const line of lines) {
 			container.addChild(new Text(theme.fg("dim", line), 1, 0));
 		}
+		container.addChild(new Text(theme.fg("dim", "Esc / q to close"), 1, 0));
 		container.addChild(new DynamicBorder((s: string) => theme.fg("accent", s)));
 		return {
 			render: (w: number) => container.render(w),
 			invalidate: () => container.invalidate(),
 			handleInput: (data: string) => {
-				if (data === "q" || data === "\x1b") done(undefined);
+				if (
+					kb?.matches?.(data, "tui.select.cancel") ||
+					matchesKey(data, "escape") ||
+					matchesKey(data, "q") ||
+					matchesKey(data, "ctrl+c")
+				) {
+					done(undefined);
+				}
 			},
 		};
 	});
@@ -569,7 +585,7 @@ export async function showSLAStats(
 		}
 	}
 
-	showLinesModal(ctx, "SLA Statistics", lines);
+	return showLinesModal(ctx, "SLA Statistics", lines);
 }
 
 // Preset management UI
@@ -611,7 +627,7 @@ export async function showFileAccessReport(
 		lines.push(`    Runs: ${runIds.join(", ")}`);
 	}
 
-	showLinesModal(ctx, "File Access Report", lines);
+	return showLinesModal(ctx, "File Access Report", lines);
 }
 
 export async function showSecretsExposureReport(
@@ -668,7 +684,7 @@ export async function showSecretsExposureReport(
 		}
 	}
 
-	showLinesModal(ctx, "Secrets Exposure Report", lines);
+	return showLinesModal(ctx, "Secrets Exposure Report", lines);
 }
 
 export async function showFullComplianceSummary(
@@ -701,7 +717,23 @@ export async function showFullComplianceSummary(
 		`  High Severity:     ${summary.highSeverityFindings}`,
 	];
 
-	showLinesModal(ctx, "Compliance Summary", lines);
+	return showLinesModal(ctx, "Compliance Summary", lines);
+}
+
+/** Live config-menu token for the current cwd's effective policy (never cached). */
+export function getPolicyMenuSummary(cwd: string): string {
+	return formatPolicyMenuSummary(loadEffectivePolicy({ cwd }));
+}
+
+/** Read-only modal: loaded host/repo policy paths, effective rules and tier attribution. */
+export async function showEffectivePolicy(ctx: ExtensionContext): Promise<void> {
+	const result = loadEffectivePolicy({ cwd: ctx.cwd });
+	const { path: repoPath } = resolveRepoPolicyPath(ctx.cwd);
+	const lines = formatPolicyInspection(result, {
+		hostPath: resolveHostPolicyPath(),
+		repoPath,
+	});
+	return showLinesModal(ctx, "Effective Policy", lines);
 }
 
 export async function showComplianceMenu(
@@ -1149,7 +1181,7 @@ export async function showTemplateManager(
 /** Maximum config rows visible before the list scrolls (U3: 10 → 15). */
 export const CONFIG_MENU_VIEWPORT = 15;
 
-export function getConfigMenuItems(state: SessionState): SelectItem[] {
+export function getConfigMenuItems(state: SessionState, policySummary = "None"): SelectItem[] {
 	// Menu polish U2: every value row renders the canonical token from
 	// `formatMenuValue` (tui-format.ts) instead of hand-rolled prose. Templates
 	// have no `customTemplates` field on state; the merged stack keeps the
@@ -1244,6 +1276,11 @@ export function getConfigMenuItems(state: SessionState): SelectItem[] {
 			description: "Real-time metrics, SLA, errors, and cost trends",
 		},
 		{
+			value: "policy",
+			label: "View Effective Policy",
+			description: policySummary,
+		},
+		{
 			value: "retry",
 			label: "Retry Failed Run",
 			description: "Select a failed subagent to retry",
@@ -1280,7 +1317,7 @@ export async function showConfigMenu(
 ): Promise<void> {
 	while (true) {
 		const items = [
-			...getConfigMenuItems(state),
+			...getConfigMenuItems(state, getPolicyMenuSummary(ctx.cwd)),
 			{
 				value: "__done__",
 				label: "Done",
@@ -2380,28 +2417,73 @@ export async function showRetryMenu(
 	// U3 (D3): failed AND unresolved interrupted runs share this surface, one row
 	// per run, built on the same terminal-preferred collapse the history uses.
 	const candidates = retryableRuns(recoverableRunEntries(ctx, state));
+	const { listWorkflowRecords } = await import("./workflow-store");
+	const workflowCandidates = listWorkflowRecords().filter(
+		(wf) => wf.status === "interrupted" || wf.status === "failed",
+	);
 
-	if (candidates.length === 0) {
+	if (candidates.length === 0 && workflowCandidates.length === 0) {
 		ctx.ui.notify("No failed or interrupted subagent runs to retry.", "info");
 		return;
 	}
 
-	const items: SelectItem[] = candidates.map((r) => {
-		const interrupted = isInterruptedRun(r);
-		const name = runDisplayName(r);
-		const model = r.model.split("/").pop() || r.model;
-		const err = r.errorMessage ? r.errorMessage.slice(0, 40) : interrupted ? "interrupted" : "error";
-		return {
-			value: r.id,
-			// Uncoloured select-list label pairing ✗ with the interrupted ◌, so the
-			// verdict symbol here is not the themed one — kept as an exception.
-			label: `${interrupted ? "◌" : "✗"} ${name}`,
-			description: `${interrupted ? "interrupted · " : ""}${model} · ${err}`,
-		};
-	});
+	const items: SelectItem[] = [
+		...workflowCandidates.map((wf) => {
+			const interrupted = wf.status === "interrupted";
+			const done = wf.nodes.filter((n) => n.status === "completed").length;
+			const label = wf.label ? `${wf.kind}: ${wf.label}` : `${wf.kind} workflow`;
+			return {
+				value: wf.id,
+				label: `${interrupted ? "◌" : "✗"} [workflow] ${label}`,
+				description: `${wf.status} · ${done}/${wf.nodes.length} completed · ${wf.id}`,
+			};
+		}),
+		...candidates.map((r) => {
+			const interrupted = isInterruptedRun(r);
+			const name = runDisplayName(r);
+			const model = r.model.split("/").pop() || r.model;
+			const err = r.errorMessage ? r.errorMessage.slice(0, 40) : interrupted ? "interrupted" : "error";
+			return {
+				value: r.id,
+				// Uncoloured select-list label pairing ✗ with the interrupted ◌, so the
+				// verdict symbol here is not the themed one — kept as an exception.
+				label: `${interrupted ? "◌" : "✗"} ${name}`,
+				description: `${interrupted ? "interrupted · " : ""}${model} · ${err}`,
+			};
+		}),
+	];
 
 	const selectedId = await showSelectList(ctx, "Retry Failed or Interrupted Run", items, 10);
 	if (!selectedId) return;
+
+	const workflow = workflowCandidates.find((wf) => wf.id === selectedId);
+	if (workflow) {
+		const options: SelectItem[] = [
+			{
+				value: "resume",
+				label: "Resume",
+				description: "Skip completed nodes via delegate_task({ resumeWorkflowId })",
+			},
+			...(onAbandon
+				? [
+						{
+							value: "abandon",
+							label: "Abandon",
+							description: "Clean up worktrees/dry-run branches and mark stopped",
+						},
+					]
+				: []),
+		];
+		const action = await showSelectList(ctx, `Workflow ${workflow.id}`, options, 5);
+		if (!action) return;
+		if (action === "abandon" && onAbandon) {
+			await onAbandon(workflow.id);
+			ctx.ui.notify(`Abandoned workflow ${workflow.id}.`, "info");
+			return;
+		}
+		ctx.ui.notify(`Resume workflow with: delegate_task({ resumeWorkflowId: "${workflow.id}" })`, "info");
+		return;
+	}
 
 	const run = candidates.find((r) => r.id === selectedId);
 	if (!run) return;

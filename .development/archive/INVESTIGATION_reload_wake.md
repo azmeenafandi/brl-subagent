@@ -1,3 +1,5 @@
+> Historical — archived 2026-12-26; not current state.
+
 # Investigation — background completion wakes stop after `/reload`
 
 **Status:** RESOLVED 2026-09-22 — no defect. Wakes deliver promptly when the conductor is idle (0.0 s) and queue until a quiet turn boundary when it is mid-turn. The original alarm was a biased-baseline sampling artifact (see FINAL + friction `biased-baseline`).
