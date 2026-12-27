@@ -11,7 +11,7 @@ metadata:
 
 This skill covers the **body only**. Process (branch per unit, target `dev`, merge
 commit — never squash) lives in the worktree skill's lifecycle. Release PRs
-(`release/vX.Y.Z` cut from `dev` → `main`) follow `references/release-ritual.md` instead.
+(`release/vX.Y.Z` cut from `dev` → `main`) follow [`.pi/skills/release/SKILL.md`](../release/SKILL.md) instead.
 
 The body serves two readers: the **reviewer** (what to aim at) and the **release
 notes** (what shipped). Keep prose brief; use canonical naming
@@ -98,16 +98,20 @@ an honest state while an unmarked claim is not. A review record cites these line
 
 ## 4. Issue linkage — mandatory
 
-One `Fixes #N` **per line**; a comma list does NOT fan out, and the keyword fires on
-the default-branch merge only — a `dev` merge defers the close to the next release.
+One `Fixes #N` **per line**; a comma list does NOT fan out. Keep the keyword in
+every task PR body for traceability, and follow the canonical closure policy
+below on `dev` merge.
 
 Fixes #NNN
 
-## Issue auto-close does not fire on `dev`-targeted PRs
+## Issue closure policy (`dev` merge vs. release PR)
 
-GitHub only auto-closes issues when the merging PR targets the **default branch** (`main`). These PRs target
-`dev`, so `Fixes #N` / `Closes #N` is documentation only — **close the issue manually after merge** (with a
-comment naming the merge commit).
+GitHub only auto-closes issues when the merging PR targets the **default branch** (`main`). Task PRs target
+`dev`, so `Fixes #N` / `Closes #N` does not auto-close on `dev` merge.
+
+- **Close issues on `dev` merge** (manually, with a comment naming the merge commit and verification evidence).
+- **Release preflight flags stragglers** (`scripts/release-preflight.mjs` checks every merged PR's closing references for still-open issues).
+- **Release PRs (`release/vX.Y.Z` → `main`) carry `Fixes #N` only for genuinely still-open cycle issues** (one per line).
 
 ## A PR is not complete until CI is green
 

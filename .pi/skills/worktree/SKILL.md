@@ -5,7 +5,7 @@ description: >
   a git worktree for a delegation task, preparing it for a subagent, cleaning up
   after a PR merge, checking the cockpit (dev) checkout's health, running the
   cycle-end ritual (recurrence escalation + trust metrics + environment sweep — a CYCLE boundary,
-  NOT a worktree close), cutting a release, OR before implementing any change to
+  NOT a worktree close), OR before implementing any change to
   src/ or presets/ (all code changes go through a worktree).
 ---
 
@@ -18,7 +18,7 @@ never re-type their logic by hand. Process rules 9-21 are in this skill.
 ## References
 
 - [`references/rule-notes.md`](references/rule-notes.md) — Team Agreement rule narratives (incidents, war stories).
-- [`references/release-ritual.md`](references/release-ritual.md) — the release ritual (steps 1-10).
+- [`../release/SKILL.md`](../release/SKILL.md) — standalone release playbook (explicit maintainer invocation only; `disable-model-invocation: true`).
 - [`references/local-development.md`](references/local-development.md) — npm dogfooding + the dev toggle (`-ne -e`).
 - [`references/review-dispatch.md`](references/review-dispatch.md) — the adversarial-review brief content + calibration.
 - [`../pr/SKILL.md`](../pr/SKILL.md) — the PR-body contract (Summary / Evidence / Merge Danger / Fixes), size-thresholded.
@@ -106,15 +106,14 @@ never re-type their logic by hand. Process rules 9-21 are in this skill.
 8. **Issue closure is branch-aware (Rule 8).** GitHub auto-closes an issue
    from a closing keyword (`Fixes #N`, `Closes #N`) **only against the default
    branch (`main`)**. Every task PR here targets `dev`, so a `dev`-targeted PR
-   never closes its issue — the keyword registers as a plain reference and the
-   issue stays open. "issue #N" or "part of #N" does not close either. Every
-   commit/PR that fully resolves an issue still names it with `Fixes #N` (or
-   `Closes #N`) in the body, but closure happens through one of:
-   - `Closes #N` in the `release/vX.Y.Z` → `main` release PR body, or in the release merge
-     commit body pushed to `main`;
-   - `Fixes #N` in a commit message that lands on `main`;
-   - a manual `gh issue close <n> --reason completed` with a receipt naming the
-     merge commit and the gate evidence.
+   never auto-closes its issue — the keyword registers as a plain reference and
+   the issue stays open. **Canonical policy:** close issues on `dev` merge (via
+   a manual `gh issue comment` + `gh issue close --reason completed` receipt
+   naming the merge commit and gate evidence); `scripts/release-preflight.mjs`
+   flags any still-open stragglers; and release PRs (`release/vX.Y.Z` → `main`)
+   carry `Fixes #N` (one per line) **only** for genuinely still-open cycle
+   issues. Every task PR that fully resolves an issue still carries `Fixes #N`
+   in its body for traceability.
 9. **Verify outputs, not existence (Rule 9).** After any process/tooling
    change, verify what the mechanism actually PRODUCES, not just that it runs —
    run the probe, check the output, and verify at the POINT OF USE. Mandatory

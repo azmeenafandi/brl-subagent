@@ -12,10 +12,10 @@ inclusive of its whole day; naive bounds are read as UTC.
 
 Usage:
   python3 sprint-metrics.py [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--log <path>]
-                            [--spawn-log <path>] [--out .development/METRICS.md]
+                            [--project <slug>] [--spawn-log <path>] [--out .development/METRICS.md]
                             [--sprint "2026-08-16"] [--handoff .development/HANDOFF.md]
                             [--reconcile-exception N --reason "<why>"]
-  python3 sprint-metrics.py --candidates <path> [--sprint <cycle>] [--since ..] [--until ..]
+  python3 sprint-metrics.py --candidates <path> [--project <slug>] [--sprint <cycle>] [--since ..] [--until ..]
   python3 sprint-metrics.py --transport [--records <dir>] [--signatures <path>] [--limit N]
   python3 sprint-metrics.py --selftest   # window-boundary + reconcile + candidates guard (CI-wired)
 
@@ -172,10 +172,72 @@ from collections import Counter, defaultdict, namedtuple
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-PROJECT = "public_projects-brl-subagent_workspace"  # session dir name uses '-' separators
-SESSION_GLOB = os.path.expanduser(
-    f"~/.pi/agent/sessions/*{PROJECT}*/*.jsonl"
-)
+PROJECT_ENV_VAR = "BRL_METRICS_PROJECT"
+
+
+def default_repo_root() -> Path:
+    """Repository checkout root derived from this script's path (.pi/skills/worktree/sprint-metrics.py)."""
+    return Path(__file__).resolve().parents[3]
+
+
+def derive_project_slug(repo_root=None) -> str:
+    """Derive Pi's session directory project slug dynamically from a repo checkout path.
+
+    Matches Pi's `getDefaultSessionDirPath`: strip leading separators and replace `/`, `\\`, `:`
+    with `-` so `/a/b/repo` becomes `a-b-repo` (matching `<agentDir>/sessions/--a-b-repo--/`).
+    """
+    raw = os.fspath(repo_root) if repo_root is not None else os.fspath(default_repo_root())
+    normalized = str(raw).strip()
+    if not normalized:
+        raise ValueError("repo_root cannot be empty")
+    if not re.match(r"^(?:[A-Za-z]:[/\\]|/|\\)", normalized):
+        normalized = os.path.abspath(normalized)
+    stripped = re.sub(r"^[/\\]+", "", normalized)
+    stripped = re.sub(r"[/\\]+$", "", stripped)
+    return re.sub(r"[/\\:]", "-", stripped)
+
+
+def resolve_project_slug(project=None, *, env=None, repo_root=None) -> str:
+    """Resolve the Pi session project slug: explicit `--project` > `BRL_METRICS_PROJECT` > checkout path."""
+    if project is not None:
+        cleaned = str(project).strip()
+        if not cleaned:
+            raise ValueError("--project must be a non-empty slug")
+        return cleaned
+    environ = os.environ if env is None else env
+    env_slug = str(environ.get(PROJECT_ENV_VAR, "") or "").strip()
+    if env_slug:
+        return env_slug
+    return derive_project_slug(repo_root)
+
+
+def resolve_session_glob(project=None, *, env=None, repo_root=None, agent_dir=None) -> str:
+    """Build `<agent_dir>/sessions/<dir-pattern>/*.jsonl` without prefix-overmatching sibling checkouts.
+
+    Pi encodes each cwd as `--<slug>--` under `<agent_dir>/sessions/`.
+    - Derived checkout path (default): matches exact `--<derived-slug>--` so `brl-subagent` never
+      overmatches `brl-subagent-dev` or any sibling checkout.
+    - Explicit `--project` / `BRL_METRICS_PROJECT`: strips optional surrounding `--` and matches
+      exact `--<slug>--` if the override was wrapped in `--...--`, else `*-<slug>--` (segment-bounded
+      suffix match, so both full slugs like `home-alice-brl-subagent` and leaf names like
+      `brl-subagent` match `--home-alice-brl-subagent--` without overmatching `brl-subagent-dev`).
+    """
+    environ = os.environ if env is None else env
+    explicit_override = project is not None or bool(str(environ.get(PROJECT_ENV_VAR, "") or "").strip())
+    slug = resolve_project_slug(project, env=environ, repo_root=repo_root)
+    base_agent_dir = (
+        os.fspath(agent_dir)
+        if agent_dir is not None
+        else (environ.get("PI_CODING_AGENT_DIR") or os.path.expanduser("~/.pi/agent"))
+    )
+    if not explicit_override:
+        dir_pattern = f"--{glob.escape(slug)}--"
+    elif slug.startswith("--") and slug.endswith("--") and len(slug) > 4:
+        dir_pattern = glob.escape(slug)
+    else:
+        trimmed = slug.strip("-")
+        dir_pattern = f"*-{glob.escape(trimmed)}--" if trimmed else f"--{glob.escape(slug)}--"
+    return os.path.join(os.path.expanduser(base_agent_dir), "sessions", dir_pattern, "*.jsonl")
 
 # The extension's spawn log (issue #489). It is cwd-local: it lives where the
 # extension runs (the cockpit), so a worktree does not have one and the reconcile
@@ -813,6 +875,9 @@ ARGUMENT_SELFTEST_CASES = [
     ("an exception is refused by a mode that never reconciles",
      ["--candidates", "out.json", "--reconcile-exception", "1", "--reason", "x"],
      "--candidates", "a flag a mode cannot honour is refused, never silently ignored"),
+    ("empty --project is refused at argument time (exit 2)",
+     ["--project", "   "],
+     "--project", "a blank project slug would match every session directory"),
 ]
 
 
@@ -1052,6 +1117,92 @@ def run_dispatch_case(case):
     return (not problems), line, problems
 
 
+def run_project_slug_selftest():
+    """Verify dynamic Pi session project-slug derivation, env/--project precedence, and glob scoping (#729)."""
+    checks = []
+    try:
+        # 1. Dynamic path derivation matches Pi's session directory encoding across OS path shapes.
+        path_cases = [
+            ("/home/dev/workspaces/brl-subagent-dev", "home-dev-workspaces-brl-subagent-dev"),
+            ("/Users/alice/code/brl-subagent/", "Users-alice-code-brl-subagent"),
+            (r"C:\work\brl-subagent", "C--work-brl-subagent"),
+        ]
+        problems = []
+        for sample_path, want in path_cases:
+            got = derive_project_slug(sample_path)
+            if got != want:
+                problems.append(f"{sample_path!r} -> {got!r} != {want!r}")
+        checks.append((
+            "derive_project_slug encodes POSIX, trailing-slash, and Windows checkout paths",
+            not problems,
+            "; ".join(problems) or "all 3 path shapes matched",
+        ))
+
+        # 2. Precedence: explicit --project > BRL_METRICS_PROJECT env > derived checkout path.
+        derived_only = resolve_project_slug(None, env={}, repo_root="/srv/repos/brl-subagent")
+        env_override = resolve_project_slug(None, env={PROJECT_ENV_VAR: "custom-env-slug"},
+                                            repo_root="/srv/repos/brl-subagent")
+        flag_override = resolve_project_slug("explicit-flag-slug",
+                                             env={PROJECT_ENV_VAR: "custom-env-slug"},
+                                             repo_root="/srv/repos/brl-subagent")
+        prec_problems = []
+        if derived_only != "srv-repos-brl-subagent":
+            prec_problems.append(f"derived={derived_only!r}")
+        if env_override != "custom-env-slug":
+            prec_problems.append(f"env={env_override!r}")
+        if flag_override != "explicit-flag-slug":
+            prec_problems.append(f"flag={flag_override!r}")
+        checks.append((
+            "project slug precedence: --project > BRL_METRICS_PROJECT > checkout path",
+            not prec_problems,
+            "; ".join(prec_problems) or "flag > env > derived verified",
+        ))
+
+        # 3. Real glob isolation under a temp PI_CODING_AGENT_DIR, including prefix-related sibling checkouts
+        # (`brl-subagent` must NEVER overmatch `brl-subagent-dev`).
+        with tempfile.TemporaryDirectory() as tmp:
+            sessions_root = Path(tmp) / "sessions"
+            dir_a = sessions_root / "--home-alice-brl-subagent--"
+            dir_b = sessions_root / "--home-alice-brl-subagent-dev--"
+            dir_a.mkdir(parents=True)
+            dir_b.mkdir(parents=True)
+            log_a = dir_a / "s1.jsonl"
+            log_b = dir_b / "s2.jsonl"
+            log_a.write_text("{}\n", encoding="utf-8")
+            log_b.write_text("{}\n", encoding="utf-8")
+
+            glob_derived_a = resolve_session_glob(None, env={"PI_CODING_AGENT_DIR": tmp},
+                                                  repo_root="/home/alice/brl-subagent")
+            glob_derived_b = resolve_session_glob(None, env={"PI_CODING_AGENT_DIR": tmp},
+                                                  repo_root="/home/alice/brl-subagent-dev")
+            glob_override_a = resolve_session_glob("brl-subagent", env={"PI_CODING_AGENT_DIR": tmp},
+                                                   repo_root="/home/alice/brl-subagent-dev")
+            glob_override_b = resolve_session_glob("home-alice-brl-subagent-dev",
+                                                   env={"PI_CODING_AGENT_DIR": tmp},
+                                                   repo_root="/home/alice/brl-subagent")
+            matched_derived_a = sorted(glob.glob(glob_derived_a))
+            matched_derived_b = sorted(glob.glob(glob_derived_b))
+            matched_override_a = sorted(glob.glob(glob_override_a))
+            matched_override_b = sorted(glob.glob(glob_override_b))
+            glob_problems = []
+            if matched_derived_a != [str(log_a)]:
+                glob_problems.append(f"derived brl-subagent overmatched: {matched_derived_a!r}")
+            if matched_derived_b != [str(log_b)]:
+                glob_problems.append(f"derived brl-subagent-dev matched: {matched_derived_b!r}")
+            if matched_override_a != [str(log_a)]:
+                glob_problems.append(f"--project brl-subagent overmatched: {matched_override_a!r}")
+            if matched_override_b != [str(log_b)]:
+                glob_problems.append(f"--project full slug matched: {matched_override_b!r}")
+            checks.append((
+                "resolve_session_glob isolates prefix-related checkouts (brl-subagent vs brl-subagent-dev) and honours --project",
+                not glob_problems,
+                "; ".join(glob_problems) or "prefix-related checkouts isolated cleanly",
+            ))
+    except Exception as exc:  # noqa: BLE001 — named selftest failure
+        checks.append(("project-slug derivation", False, f"{type(exc).__name__}: {exc}"))
+    return checks
+
+
 def run_selftest() -> int:
     """Exercise the window boundaries, the reconcile, the dispatch results, the candidates.
 
@@ -1065,10 +1216,11 @@ def run_selftest() -> int:
     transport_checks = run_transport_selftest()
     argument_checks = run_argument_selftest()
     out_checks = run_out_selftest()
+    slug_checks = run_project_slug_selftest()
     legacy_total = len(SELFTEST_CASES) + len(RECONCILE_SELFTEST_CASES)
     total = (legacy_total + len(DISPATCH_SELFTEST_CASES) + len(cycle_checks)
              + len(candidate_checks) + len(transport_checks) + len(argument_checks)
-             + len(out_checks))
+             + len(out_checks) + len(slug_checks))
     print(f"sprint-metrics --selftest: {len(SELFTEST_CASES)} boundary cases "
           f"+ {len(RECONCILE_SELFTEST_CASES)} reconcile cases "
           f"+ {len(DISPATCH_SELFTEST_CASES)} dispatch-result cases "
@@ -1076,7 +1228,8 @@ def run_selftest() -> int:
           f"+ {len(candidate_checks)} candidate cases "
           f"+ {len(transport_checks)} transport-death cases "
           f"+ {len(argument_checks)} argument cases "
-          f"+ {len(out_checks)} out-shape cases ({legacy_total} legacy)")
+          f"+ {len(out_checks)} out-shape cases "
+          f"+ {len(slug_checks)} project-slug cases ({legacy_total} legacy)")
     failures = 0
     for name, ts, since, until, expected in SELFTEST_CASES:
         got = in_range(ts, since, until)
@@ -1125,6 +1278,11 @@ def run_selftest() -> int:
     # (#632 review) the written FILE, not the printed line: the comment above the header and the
     # table contiguous are what an in-memory assertion cannot see and what the defect broke.
     for name, ok, detail in out_checks:
+        mark = "✓" if ok else "✗"
+        print(f"  {mark} {name}: {detail}")
+        if not ok:
+            failures += 1
+    for name, ok, detail in slug_checks:
         mark = "✓" if ok else "✗"
         print(f"  {mark} {name}: {detail}")
         if not ok:
@@ -1924,7 +2082,7 @@ def write_candidates(path, payload):
 def run_candidates(args) -> int:
     """`--candidates <path>` — exit 2 (and write nothing) when a source cannot be read."""
     cycle = args.sprint or args.since
-    session_paths = args.log or sorted(glob.glob(SESSION_GLOB))
+    session_paths = args.log or sorted(glob.glob(resolve_session_glob(getattr(args, "project", None))))
     spawn_paths = args.spawn_log or default_spawn_logs()
     try:
         # A default spawn family is six paths of which only the live file must
@@ -2760,6 +2918,8 @@ def main():
                     help="handoff index the `Cycle:` boundary is read from (default: %(default)s); "
                          "a handoff with no field warns, and an open cycle's --since is checked")
     ap.add_argument("--log", action="append", help="explicit session log path (repeatable)")
+    ap.add_argument("--project", default=None,
+                    help=f"override Pi session project slug (default: ${PROJECT_ENV_VAR} env or derived from checkout path)")
     ap.add_argument("--spawn-log", action="append",
                     help="explicit extension spawn-log path (repeatable; default: "
                          "<cwd>/.pi/subagent-logs/brl-subagent.log + rotated)")
@@ -2788,6 +2948,11 @@ def main():
                     help="why --reconcile-exception is justified (non-empty); printed as "
                          "ACKNOWLEDGED and recorded above the table header")
     args = ap.parse_args()
+
+    if args.project is not None and not args.project.strip():
+        print("--project must be a non-empty slug (pass a Pi session project slug or omit to derive from checkout path)",
+              file=sys.stderr)
+        sys.exit(2)
 
     # Argument-time validation (issue #632): an exception is a claim about a window, so an unusable
     # one must cost nothing and must never half-apply to a reading. Both refusals happen before any
@@ -2837,7 +3002,7 @@ def main():
     if window_code != 0:
         sys.exit(window_code)
 
-    log_paths = args.log or sorted(glob.glob(SESSION_GLOB))
+    log_paths = args.log or sorted(glob.glob(resolve_session_glob(args.project)))
     if not log_paths:
         print("No session logs found.", file=sys.stderr)
         sys.exit(1)

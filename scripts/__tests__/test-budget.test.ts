@@ -970,7 +970,9 @@ describe("main — the two streams and the exit codes", () => {
 		// `smoke-managed-install.test.ts` imports it, so 21 becomes 22 — the same rule, never a relaxed floor.
 		// Re-pointed by #728: `release-preflight.mjs` joins the surface and
 		// `release-preflight.test.ts` imports it, so 22 becomes 23 — the same rule, never a relaxed floor.
-		expect(/\bscripts (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["23", "23"]);
+		// Re-pointed by #729: `release.mjs` joins the surface and
+		// `release.test.ts` imports it, so 23 becomes 24 — the same rule, never a relaxed floor.
+		expect(/\bscripts (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["24", "24"]);
 		expect(measureFloors(ROOT).every((floor) => floor.unreachable.length === 0)).toBe(true);
 	});
 
@@ -1023,7 +1025,10 @@ describe("main — the two streams and the exit codes", () => {
 		// and added A3 Risk class parity, `run.sh` / `sprint-metrics.py` updated — 9829 → 5871.
 		// Re-pointed by #727: `merge-guard.sh` added base-aware `resolve_pr_meta` / `resolve_flow_base`
 		// and `release/* -> main` selftest cases (+298 source lines) — 5871 → 6169.
-		const SKILLS_SOURCE_LOC = 6169;
+		// Re-pointed by #729: `sprint-metrics.py` replaced hardcoded `PROJECT` with dynamic checkout-path
+		// slug derivation (`--project` / `BRL_METRICS_PROJECT`), exact `--<slug>--` / `*-<slug>--`
+		// session glob boundaries, and project-slug selftest cases (+165 source lines) — 6169 → 6334.
+		const SKILLS_SOURCE_LOC = 6334;
 		const measured = measureSurface(surface("skills"), ROOT);
 		expect(measured.sourceLoc).toBe(SKILLS_SOURCE_LOC);
 		expect(measured.reference).toBeNull();
