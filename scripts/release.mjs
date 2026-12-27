@@ -9,11 +9,12 @@
 //                   commits ONLY those 4 release files, pushes, and opens the release PR to `main`
 //                   with generated `pr-evidence --base main` and `Fixes #N` only for genuinely
 //                   still-open cycle issues. Stops strictly before PR merge.
-//   - `post-merge`  idempotent and resumable: verifies `origin/main` is a true merge commit (2+
-//                   parents, never squash), fast-forwards `dev` to `origin/main`, reopens an empty
-//                   `## Unreleased` section on `dev` in its own commit, tags `vX.Y.Z` on `<merge>`
-//                   (never the bump commit), scaffolds v3.0.0-structured release notes (or uses
-//                   `--notes-file`), creates a GitHub DRAFT release (`--draft --target <merge>`),
+//   - `post-merge`  idempotent and resumable: resolves the merged `release/vX.Y.Z -> main` PR's
+//                   merge commit and verifies its 2+ parents and version transition on `origin/main`
+//                   (never tagging a squash, bump, or later unrelated merge commit), fast-forwards
+//                   `dev` to `<merge>`, reopens an empty `## Unreleased` section on `dev` in its own
+//                   commit, tags `vX.Y.Z` on `<merge>`, scaffolds v3.0.0-structured release notes
+//                   (or uses `--notes-file`), creates a GitHub DRAFT release (`--draft --target <merge>`),
 //                   and prints `<merge>` and `<reopen>` SHAs without touching `HANDOFF.md`.
 //   - `notes`       standalone v3.0.0 release-notes scaffolder from `CHANGELOG.md`.
 //
@@ -67,7 +68,7 @@ export const USAGE = `usage: release.mjs preflight [--hotfix] [--json] [--no-net
   preflight          delegate to scripts/release-preflight.mjs (read-only)
   cut <X.Y.Z>        validate preconditions, cut release/vX.Y.Z, bump version/README/CHANGELOG,
                      commit only release files, push, and open release PR to main (stops before merge)
-  post-merge <X.Y.Z> idempotent post-merge: verify merge commit on origin/main, fast-forward dev,
+  post-merge <X.Y.Z> idempotent post-merge: verify release-PR merge commit on origin/main, fast-forward dev,
                      reopen ## Unreleased, tag vX.Y.Z on <merge>, create GitHub DRAFT release
   notes <X.Y.Z>      scaffold v3.0.0-structured release notes from CHANGELOG.md
 
@@ -194,12 +195,10 @@ export function parseArgs(argv) {
 		return { ok: false, message: "missing required subcommand (preflight | cut | post-merge | notes)" };
 	}
 
-	// Quick scan for top-level help before subcommand validation.
 	if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
 		return { ok: false, message: "", help: true };
 	}
 
-	// Locate subcommand (first non-flag positional, skipping known value flags).
 	const allValueFlags = new Set(["--root", "--report", "--fixes", "--notes-file", "--out"]);
 	let subcommand = null;
 	let subIdx = -1;
@@ -390,18 +389,13 @@ export function promoteChangelog(text, version, dateStr) {
 		const { line: cleaned, strippedCount } = stripSkipCommentsOutsideCode(rawLine);
 		if (strippedCount > 0) {
 			strippedSkipCount += strippedCount;
-			if (cleaned.trim() === "") {
-				// Entire line was a skip comment — drop it instead of leaving a blank gap.
-				continue;
-			}
+			if (cleaned.trim() === "") continue;
 			promotedBody.push(cleaned.trimEnd());
 		} else {
 			promotedBody.push(rawLine);
 		}
 	}
 
-	// Normalize blank lines inside promoted section: collapse >1 consecutive blank lines,
-	// ensure one leading blank line and one trailing blank line before the next section.
 	const collapsedBody = [];
 	for (const line of promotedBody) {
 		const isBlank = line.trim() === "";
@@ -432,7 +426,6 @@ export function promoteChangelog(text, version, dateStr) {
 	let promoted = nextLines.join("\n");
 	if (hadTrailingNewline && !promoted.endsWith("\n")) promoted += "\n";
 
-	// Fail-closed post-checks: no remaining skip markers, and clean against main branch policy.
 	const remainingSkips = parseChangelogSkipMarkers(promoted);
 	if (remainingSkips.length > 0) {
 		throw new Error(
@@ -508,9 +501,6 @@ export function updateReadmeVersion(readmeText, oldVersion, newVersion) {
 	return { text: updated, from: oldVersion, to: newVersion };
 }
 
-/**
- * Extract top-level Markdown bullet items from a section's body lines.
- */
 function extractTopLevelBullets(bodyLines) {
 	const bullets = [];
 	let current = null;
@@ -531,25 +521,7 @@ function extractTopLevelBullets(bodyLines) {
 	return bullets.filter(Boolean);
 }
 
-/**
- * Distill a verbose CHANGELOG bullet into a concise release-note draft item (bold lead + first
- * sentence) so draft release notes never paste raw multi-paragraph CHANGELOG prose verbatim.
- */
-function summarizeChangelogBullet(bullet) {
-	const cleaned = stripSkipCommentsOutsideCode(bullet).line.replace(/\s+/g, " ").trim();
-	const boldLead = /^\*\*([^*]+?)\*\*\s*(.*)$/.exec(cleaned);
-	if (!boldLead) {
-		return truncateToFirstSentence(cleaned);
-	}
-	const rawLead = boldLead[1].replace(/[.:]+\s*$/, "").trim();
-	const rest = boldLead[2].replace(/^:\s*/, "").trim();
-	if (!rest) return `**${rawLead}.**`;
-	const firstSentence = truncateToFirstSentence(rest);
-	return `**${rawLead}.** ${firstSentence}`;
-}
-
 function truncateToFirstSentence(text) {
-	// Split on sentence-ending period followed by whitespace + uppercase/backtick, ignoring abbreviations/decimals.
 	const match = /^(.+?[.!?])(?=\s+[A-Z`"(]|$)/.exec(text);
 	const candidate = match ? match[1].trim() : text.trim();
 	return candidate.endsWith(".") || candidate.endsWith("!") || candidate.endsWith("?")
@@ -557,9 +529,18 @@ function truncateToFirstSentence(text) {
 		: `${candidate}.`;
 }
 
+function summarizeChangelogBullet(bullet) {
+	const cleaned = stripSkipCommentsOutsideCode(bullet).line.replace(/\s+/g, " ").trim();
+	const boldLead = /^\*\*([^*]+?)\*\*\s*(.*)$/.exec(cleaned);
+	if (!boldLead) return truncateToFirstSentence(cleaned);
+	const rawLead = boldLead[1].replace(/[.:]+\s*$/, "").trim();
+	const rest = boldLead[2].replace(/^:\s*/, "").trim();
+	if (!rest) return `**${rawLead}.**`;
+	return `**${rawLead}.** ${truncateToFirstSentence(rest)}`;
+}
+
 function classifyBullet(bullet) {
 	const lower = bullet.toLowerCase();
-	// Check lead phrase first for strong classification signals.
 	const leadMatch = /^\*\*([^*]+?)\*\*/.exec(bullet);
 	const lead = (leadMatch ? leadMatch[1] : bullet).toLowerCase();
 
@@ -610,8 +591,7 @@ export function scaffoldReleaseNotes(changelogText, version, { title } = {}) {
 
 	for (const bullet of bullets) {
 		if (/compatibility/i.test(bullet)) hasCompatNote = true;
-		const bucket = classifyBullet(bullet);
-		buckets[bucket].push(summarizeChangelogBullet(bullet));
+		buckets[classifyBullet(bullet)].push(summarizeChangelogBullet(bullet));
 	}
 
 	const releaseTitle = title?.trim() || "<short release title>";
@@ -696,6 +676,17 @@ function parseParentsOutput(raw) {
 	return { sha: tokens[0], parents: tokens.slice(1) };
 }
 
+function parseLsRemoteSha(raw, refName) {
+	const lines = String(raw ?? "")
+		.trim()
+		.split("\n")
+		.map((l) => l.trim().split(/\s+/))
+		.filter((parts) => parts.length >= 2);
+	const peeled = lines.find(([, ref]) => ref === `${refName}^{}`);
+	const direct = lines.find(([, ref]) => ref === refName);
+	return (peeled ?? direct)?.[0] ?? null;
+}
+
 function isReleaseNotFound(res) {
 	const text = `${res.stderr ?? ""}\n${res.stdout ?? ""}`.toLowerCase();
 	return (
@@ -704,6 +695,17 @@ function isReleaseNotFound(res) {
 		text.includes("http 404") ||
 		text.includes("could not find")
 	);
+}
+
+function readPackageVersionAtCommit(io, root, commitSha) {
+	const raw = requireCommand(runGit(io, root, ["show", `${commitSha}:package.json`]), `git show ${commitSha}:package.json`);
+	let pkg;
+	try {
+		pkg = JSON.parse(raw);
+	} catch (error) {
+		throw new Error(`cannot parse ${commitSha}:package.json: ${describeError(error)}`);
+	}
+	return typeof pkg?.version === "string" ? pkg.version.trim() : "";
 }
 
 /**
@@ -767,9 +769,7 @@ export function buildReleasePrBody({ version, hotfix, prEvidenceBlock, openIssue
 	];
 
 	if (openIssues.length > 0) {
-		for (const num of openIssues) {
-			lines.push(`Fixes #${num}`);
-		}
+		for (const num of openIssues) lines.push(`Fixes #${num}`);
 	} else {
 		lines.push("None — all cycle issues were closed on `dev` merge.");
 	}
@@ -831,7 +831,7 @@ export function runNotesSubcommand(options, rawIo = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Subcommand: cut
+// Subcommand: cut (decomposed into precondition, dry-run, and execution phases)
 // ---------------------------------------------------------------------------
 
 function resolveOrCaptureSuiteReport({ io, root, explicitReport, expectHead }) {
@@ -861,16 +861,46 @@ function resolveOrCaptureSuiteReport({ io, root, explicitReport, expectHead }) {
 	return captured.path;
 }
 
-export function runCutSubcommand(options, rawIo = {}) {
-	const io = makeIo(rawIo);
-	const { root, version, hotfix, dryRun, auditConfirmed, noNetwork, report: explicitReport, fixes } = options;
-	const releaseBranch = `release/v${version}`;
-	const dateStr = formatUtcDate(io.now());
+/**
+ * Resolve remote `origin/dev` SHA for sync checks:
+ * - Live online cut: runs `git fetch origin dev` then reads `origin/dev^{commit}`.
+ * - Online `--dry-run`: queries live remote via read-only `git ls-remote origin refs/heads/dev`
+ *   (no local ref mutation, no stale-ref false pass!).
+ * - `--no-network`: falls back to local `origin/dev^{commit}`.
+ */
+function resolveOriginDevHead({ io, root, currentBranch, dryRun, noNetwork, failures }) {
+	if (!noNetwork && currentBranch === "dev") {
+		if (dryRun) {
+			const lsRes = runGit(io, root, ["ls-remote", "origin", "refs/heads/dev"]);
+			if (lsRes.error || lsRes.status !== 0) {
+				failures.push(
+					`git ls-remote origin refs/heads/dev failed: ${lsRes.error ?? (firstMeaningfulLine(lsRes.stdout, lsRes.stderr) || `exit ${lsRes.status}`)}`,
+				);
+				return null;
+			}
+			const remoteSha = parseLsRemoteSha(lsRes.stdout, "refs/heads/dev");
+			if (!remoteSha) {
+				failures.push("origin does not advertise refs/heads/dev");
+				return null;
+			}
+			return remoteSha;
+		}
+		const fetchRes = runGit(io, root, ["fetch", "origin", "dev"]);
+		if (fetchRes.error || fetchRes.status !== 0) {
+			failures.push(
+				`git fetch origin dev failed: ${fetchRes.error ?? (firstMeaningfulLine(fetchRes.stdout, fetchRes.stderr) || `exit ${fetchRes.status}`)}`,
+			);
+			return null;
+		}
+	}
+	const originDevRes = runGit(io, root, ["rev-parse", "--verify", "origin/dev^{commit}"]);
+	return !originDevRes.error && originDevRes.status === 0 ? originDevRes.stdout.trim() : null;
+}
 
-	// ── Fail-closed preconditions (zero mutation before all checks pass) ──
+function validateCutPreconditions({ io, rawIo, options, releaseBranch, dateStr }) {
+	const { root, version, hotfix, dryRun, auditConfirmed, noNetwork, report: explicitReport, fixes } = options;
 	const failures = [];
 
-	// 1. Current branch must be `dev`.
 	const branchRes = runGit(io, root, ["rev-parse", "--abbrev-ref", "HEAD"]);
 	const currentBranch = !branchRes.error && branchRes.status === 0 ? branchRes.stdout.trim() : null;
 	if (!currentBranch) {
@@ -881,7 +911,6 @@ export function runCutSubcommand(options, rawIo = {}) {
 		failures.push(`current branch is "${currentBranch}" — must be on "dev" before cutting ${releaseBranch}`);
 	}
 
-	// 2. Working tree must be clean.
 	const statusRes = runGit(io, root, ["status", "--porcelain"]);
 	if (statusRes.error || statusRes.status !== 0) {
 		failures.push(
@@ -891,28 +920,17 @@ export function runCutSubcommand(options, rawIo = {}) {
 		failures.push("working tree is dirty — commit or stash changes on dev before cutting a release");
 	}
 
-	// 3. `dev` must be synced with `origin/dev` (fetch first on live cut unless offline).
-	if (!dryRun && !noNetwork && currentBranch === "dev") {
-		const fetchRes = runGit(io, root, ["fetch", "origin", "dev"]);
-		if (fetchRes.error || fetchRes.status !== 0) {
-			failures.push(
-				`git fetch origin dev failed: ${fetchRes.error ?? (firstMeaningfulLine(fetchRes.stdout, fetchRes.stderr) || `exit ${fetchRes.status}`)}`,
-			);
-		}
-	}
+	const originDevHead = resolveOriginDevHead({ io, root, currentBranch, dryRun, noNetwork, failures });
 	const headRes = runGit(io, root, ["rev-parse", "--verify", "HEAD^{commit}"]);
-	const originDevRes = runGit(io, root, ["rev-parse", "--verify", "origin/dev^{commit}"]);
 	const devHead = !headRes.error && headRes.status === 0 ? headRes.stdout.trim() : null;
-	const originDevHead = !originDevRes.error && originDevRes.status === 0 ? originDevRes.stdout.trim() : null;
 	if (!devHead) {
 		failures.push("cannot resolve local HEAD commit SHA");
-	} else if (!originDevHead) {
+	} else if (!originDevHead && failures.every((f) => !f.includes("origin"))) {
 		failures.push("cannot resolve origin/dev commit SHA — run git fetch origin dev first");
-	} else if (devHead !== originDevHead) {
+	} else if (originDevHead && devHead !== originDevHead) {
 		failures.push(`local dev (${devHead.slice(0, 7)}) is not synced with origin/dev (${originDevHead.slice(0, 7)})`);
 	}
 
-	// 4. Target semver must be strictly greater than current package.json version.
 	let currentVersion = null;
 	try {
 		const pkg = JSON.parse(io.readFile(join(root, "package.json")));
@@ -926,7 +944,6 @@ export function runCutSubcommand(options, rawIo = {}) {
 		failures.push(`cannot parse package.json: ${describeError(error)}`);
 	}
 
-	// 5. Release branch must not already exist locally or on origin.
 	const localRelRes = runGit(io, root, ["rev-parse", "--verify", "--quiet", `refs/heads/${releaseBranch}`]);
 	if (!localRelRes.error && localRelRes.status === 0) {
 		failures.push(`local branch ${releaseBranch} already exists`);
@@ -936,60 +953,43 @@ export function runCutSubcommand(options, rawIo = {}) {
 		failures.push(`remote branch origin/${releaseBranch} already exists`);
 	}
 
-	// 6. CHANGELOG.md must promote cleanly (## Unreleased rename + skip-comment stripping, non-empty).
 	let promotedChangelog = null;
 	try {
-		const changelogText = io.readFile(join(root, "CHANGELOG.md"));
-		promotedChangelog = promoteChangelog(changelogText, version, dateStr);
+		promotedChangelog = promoteChangelog(io.readFile(join(root, "CHANGELOG.md")), version, dateStr);
 	} catch (error) {
 		failures.push(`CHANGELOG promotion check failed: ${describeError(error)}`);
 	}
 
-	// 7. README.md must carry the outgoing current-state version header.
 	let updatedReadme = null;
 	if (currentVersion && isStrictSemver(currentVersion)) {
 		try {
-			const readmeText = io.readFile(join(root, "README.md"));
-			updatedReadme = updateReadmeVersion(readmeText, currentVersion, version);
+			updatedReadme = updateReadmeVersion(io.readFile(join(root, "README.md")), currentVersion, version);
 		} catch (error) {
 			failures.push(`README version check failed: ${describeError(error)}`);
 		}
 	}
 
-	// 8. Semantic release-audit confirmation required for live non-hotfix cuts.
 	if (!dryRun && !hotfix && !auditConfirmed) {
 		failures.push(
 			"semantic release-audit not confirmed — dispatch .pi/brl-subagent/templates/release-audit.md first, then re-run with --audit-confirmed (or --hotfix for emergency patches)",
 		);
 	}
-
-	// 9. Explicit --report must exist if supplied.
 	if (explicitReport && !io.exists(resolve(root, explicitReport))) {
 		failures.push(`explicit --report file not found: ${resolve(root, explicitReport)}`);
 	}
-
 	if (failures.length > 0) {
-		io.err(`release cut: preconditions failed (${failures.length}) — zero changes made:`);
-		for (const f of failures) io.err(`  - ${f}`);
-		return EXIT.FAILED;
+		return { ok: false, kind: "preconditions", failures };
 	}
 
-	// 10. Preflight must be green (still before any mutation!).
 	const preflight = io.runPreflight({ root, hotfix, noNetwork }, rawIo);
 	if (!preflight.ok) {
-		const failedChecks = (preflight.checks ?? []).filter((c) => c.status === "fail");
-		io.err(`release cut: release-preflight failed (${failedChecks.length} failing check(s)) — zero changes made:`);
-		for (const check of failedChecks) {
-			const detailLines = String(check.detail ?? "").split("\n");
-			io.err(`  [FAIL] ${check.id}: ${detailLines[0] ?? ""}`);
-			for (const extra of detailLines.slice(1)) {
-				io.err(`         ${extra}`);
-			}
-		}
-		return EXIT.FAILED;
+		return {
+			ok: false,
+			kind: "preflight",
+			failedChecks: (preflight.checks ?? []).filter((c) => c.status === "fail"),
+		};
 	}
 
-	// Verify any explicit --fixes issues are genuinely still OPEN.
 	let openIssues = [];
 	let closedIgnored = [];
 	try {
@@ -1002,149 +1002,170 @@ export function runCutSubcommand(options, rawIo = {}) {
 		openIssues = resolved.openIssues;
 		closedIgnored = resolved.closedIssues;
 	} catch (error) {
-		io.err(`release cut: ${describeError(error)}`);
+		return { ok: false, kind: "error", message: describeError(error) };
+	}
+
+	return {
+		ok: true,
+		currentVersion,
+		devHead,
+		promotedChangelog,
+		updatedReadme,
+		openIssues,
+		closedIgnored,
+	};
+}
+
+function printCutDryRunPlan({ io, options, releaseBranch, prep }) {
+	const { version, hotfix, auditConfirmed, noNetwork } = options;
+	io.out(`release cut [dry-run]: preconditions PASSED for v${version} (from ${prep.currentVersion} at dev ${prep.devHead.slice(0, 7)})`);
+	if (noNetwork) {
+		io.out("  [NOTE] --no-network set: origin/dev checked against local remote-tracking ref without contacting origin");
+	}
+	if (!hotfix && !auditConfirmed) {
+		io.out("  [NOTE] live cut requires --audit-confirmed after dispatching release-audit (or --hotfix for emergency patches)");
+	}
+	if (prep.closedIgnored.length > 0) {
+		io.out(`  [NOTE] ignoring already-CLOSED issue(s) for Fixes: ${prep.closedIgnored.map((n) => `#${n}`).join(", ")}`);
+	}
+	io.out(`  1. git checkout -b ${releaseBranch} dev`);
+	io.out(`  2. npm version ${version} --no-git-tag-version`);
+	io.out(`  3. README.md **Version:** ${prep.currentVersion} -> ${version} + check-readme-test-count.mjs <report> --bump && --strict`);
+	io.out(
+		`  4. CHANGELOG.md rename "## Unreleased" -> "${prep.promotedChangelog.heading}" (strip ${prep.promotedChangelog.strippedSkipCount} changelog-skip comment(s))`,
+	);
+	io.out("  5. node scripts/check-changelog.mjs --branch main");
+	io.out(`  6. git commit -m "chore: bump version to ${version}" (${RELEASE_FILES.join(", ")})`);
+	io.out(`  7. git push -u origin ${releaseBranch}`);
+	io.out(
+		`  8. gh pr create --base main --head ${releaseBranch} --title "chore: release v${version}" (with pr-evidence --base main; open Fixes: ${prep.openIssues.length > 0 ? prep.openIssues.map((n) => `#${n}`).join(", ") : "none"})`,
+	);
+	io.out("  9. STOP strictly before PR merge.");
+}
+
+function executeCutSteps({ io, options, releaseBranch, prep }) {
+	const { root, version, hotfix, report: explicitReport } = options;
+
+	const preBumpReport = resolveOrCaptureSuiteReport({
+		io,
+		root,
+		explicitReport,
+		expectHead: prep.devHead,
+	});
+
+	requireCommand(runGit(io, root, ["checkout", "-b", releaseBranch, "dev"]), `git checkout -b ${releaseBranch} dev`);
+	requireCommand(
+		io.runCommand("npm", ["version", version, "--no-git-tag-version"], { cwd: root }),
+		`npm version ${version} --no-git-tag-version`,
+	);
+
+	io.writeFile(join(root, "README.md"), prep.updatedReadme.text);
+	requireCommand(
+		io.runCommand(process.execPath, [join(root, "scripts", "check-readme-test-count.mjs"), preBumpReport, "--bump"], { cwd: root }),
+		"node scripts/check-readme-test-count.mjs --bump",
+	);
+	requireCommand(
+		io.runCommand(process.execPath, [join(root, "scripts", "check-readme-test-count.mjs"), preBumpReport, "--strict"], { cwd: root }),
+		"node scripts/check-readme-test-count.mjs --strict",
+	);
+
+	io.writeFile(join(root, "CHANGELOG.md"), prep.promotedChangelog.text);
+	requireCommand(
+		io.runCommand(process.execPath, [join(root, "scripts", "check-changelog.mjs"), "--branch", "main"], { cwd: root }),
+		"node scripts/check-changelog.mjs --branch main",
+	);
+
+	requireCommand(runGit(io, root, ["add", "--", ...RELEASE_FILES]), "git add release files");
+	const stagedFiles = requireCommand(runGit(io, root, ["diff", "--cached", "--name-only"]), "git diff --cached --name-only")
+		.split("\n")
+		.map((l) => l.trim())
+		.filter(Boolean);
+	const allowedSet = new Set(RELEASE_FILES);
+	const unexpected = stagedFiles.filter((f) => !allowedSet.has(f));
+	if (unexpected.length > 0) {
+		throw new Error(`refusing to commit unexpected staged file(s): ${unexpected.join(", ")}`);
+	}
+	requireCommand(
+		runGit(io, root, ["commit", "-m", `chore: bump version to ${version}`]),
+		`git commit chore: bump version to ${version}`,
+	);
+	const bumpHead = requireCommand(runGit(io, root, ["rev-parse", "HEAD"]), "git rev-parse HEAD").trim();
+
+	const evidenceArgs = [join(root, "scripts", "pr-evidence.mjs"), "--emit", "--base", "main"];
+	if (explicitReport) {
+		evidenceArgs.push("--report", resolve(root, explicitReport));
+	} else {
+		requireCommand(
+			io.runCommand(process.execPath, [join(root, "scripts", "suite-report.mjs"), "--capture"], { cwd: root }),
+			"node scripts/suite-report.mjs --capture",
+		);
+	}
+	const prEvidenceBlock = requireCommand(
+		io.runCommand(process.execPath, evidenceArgs, { cwd: root }),
+		"node scripts/pr-evidence.mjs --emit --base main",
+	);
+
+	requireCommand(runGit(io, root, ["push", "-u", "origin", releaseBranch]), `git push -u origin ${releaseBranch}`);
+	const prBody = buildReleasePrBody({
+		version,
+		hotfix,
+		prEvidenceBlock,
+		openIssues: prep.openIssues,
+	});
+	const prUrl = requireCommand(
+		io.runCommand(
+			"gh",
+			[
+				"pr",
+				"create",
+				"--base",
+				"main",
+				"--head",
+				releaseBranch,
+				"--title",
+				`chore: release v${version}`,
+				"--body-file",
+				"-",
+			],
+			{ cwd: root, input: prBody, timeoutMs: GH_COMMAND_TIMEOUT_MS },
+		),
+		`gh pr create (${releaseBranch} -> main)`,
+	).trim();
+
+	return { bumpHead, prUrl };
+}
+
+export function runCutSubcommand(options, rawIo = {}) {
+	const io = makeIo(rawIo);
+	const releaseBranch = `release/v${options.version}`;
+	const dateStr = formatUtcDate(io.now());
+
+	const prep = validateCutPreconditions({ io, rawIo, options, releaseBranch, dateStr });
+	if (!prep.ok) {
+		if (prep.kind === "preconditions") {
+			io.err(`release cut: preconditions failed (${prep.failures.length}) — zero changes made:`);
+			for (const f of prep.failures) io.err(`  - ${f}`);
+		} else if (prep.kind === "preflight") {
+			io.err(`release cut: release-preflight failed (${prep.failedChecks.length} failing check(s)) — zero changes made:`);
+			for (const check of prep.failedChecks) {
+				const detailLines = String(check.detail ?? "").split("\n");
+				io.err(`  [FAIL] ${check.id}: ${detailLines[0] ?? ""}`);
+				for (const extra of detailLines.slice(1)) io.err(`         ${extra}`);
+			}
+		} else {
+			io.err(`release cut: ${prep.message}`);
+		}
 		return EXIT.FAILED;
 	}
 
-	if (dryRun) {
-		io.out(`release cut [dry-run]: preconditions PASSED for v${version} (from ${currentVersion} at dev ${devHead.slice(0, 7)})`);
-		if (!hotfix && !auditConfirmed) {
-			io.out("  [NOTE] live cut requires --audit-confirmed after dispatching release-audit (or --hotfix for emergency patches)");
-		}
-		if (closedIgnored.length > 0) {
-			io.out(`  [NOTE] ignoring already-CLOSED issue(s) for Fixes: ${closedIgnored.map((n) => `#${n}`).join(", ")}`);
-		}
-		io.out(`  1. git checkout -b ${releaseBranch} dev`);
-		io.out(`  2. npm version ${version} --no-git-tag-version`);
-		io.out(`  3. README.md **Version:** ${currentVersion} -> ${version} + check-readme-test-count.mjs <report> --bump && --strict`);
-		io.out(
-			`  4. CHANGELOG.md rename "## Unreleased" -> "${promotedChangelog.heading}" (strip ${promotedChangelog.strippedSkipCount} changelog-skip comment(s))`,
-		);
-		io.out("  5. node scripts/check-changelog.mjs --branch main");
-		io.out(`  6. git commit -m "chore: bump version to ${version}" (${RELEASE_FILES.join(", ")})`);
-		io.out(`  7. git push -u origin ${releaseBranch}`);
-		io.out(
-			`  8. gh pr create --base main --head ${releaseBranch} --title "chore: release v${version}" (with pr-evidence --base main; open Fixes: ${openIssues.length > 0 ? openIssues.map((n) => `#${n}`).join(", ") : "none"})`,
-		);
-		io.out("  9. STOP strictly before PR merge.");
+	if (options.dryRun) {
+		printCutDryRunPlan({ io, options, releaseBranch, prep });
 		return EXIT.OK;
 	}
 
-	// ── Execute release cut mutations ──
 	try {
-		// Resolve or capture a valid suite report while the tree is still clean at devHead.
-		const preBumpReport = resolveOrCaptureSuiteReport({
-			io,
-			root,
-			explicitReport,
-			expectHead: devHead,
-		});
-
-		// 1. Cut release/vX.Y.Z from dev.
-		requireCommand(runGit(io, root, ["checkout", "-b", releaseBranch, "dev"]), `git checkout -b ${releaseBranch} dev`);
-
-		// 2. Bump package.json & package-lock.json.
-		requireCommand(
-			io.runCommand("npm", ["version", version, "--no-git-tag-version"], { cwd: root }),
-			`npm version ${version} --no-git-tag-version`,
-		);
-
-		// 3. Update README.md version header + bump/verify README test count.
-		io.writeFile(join(root, "README.md"), updatedReadme.text);
-		requireCommand(
-			io.runCommand(
-				process.execPath,
-				[join(root, "scripts", "check-readme-test-count.mjs"), preBumpReport, "--bump"],
-				{ cwd: root },
-			),
-			"node scripts/check-readme-test-count.mjs --bump",
-		);
-		requireCommand(
-			io.runCommand(
-				process.execPath,
-				[join(root, "scripts", "check-readme-test-count.mjs"), preBumpReport, "--strict"],
-				{ cwd: root },
-			),
-			"node scripts/check-readme-test-count.mjs --strict",
-		);
-
-		// 4. Promote CHANGELOG.md (rename ## Unreleased, strip skip comments).
-		io.writeFile(join(root, "CHANGELOG.md"), promotedChangelog.text);
-
-		// 5. Run check-changelog.mjs --branch main.
-		requireCommand(
-			io.runCommand(
-				process.execPath,
-				[join(root, "scripts", "check-changelog.mjs"), "--branch", "main"],
-				{ cwd: root },
-			),
-			"node scripts/check-changelog.mjs --branch main",
-		);
-
-		// 6. Stage and commit ONLY the four release files.
-		requireCommand(runGit(io, root, ["add", "--", ...RELEASE_FILES]), "git add release files");
-		const stagedRaw = requireCommand(runGit(io, root, ["diff", "--cached", "--name-only"]), "git diff --cached --name-only");
-		const stagedFiles = stagedRaw
-			.split("\n")
-			.map((l) => l.trim())
-			.filter(Boolean);
-		const allowedSet = new Set(RELEASE_FILES);
-		const unexpected = stagedFiles.filter((f) => !allowedSet.has(f));
-		if (unexpected.length > 0) {
-			throw new Error(`refusing to commit unexpected staged file(s): ${unexpected.join(", ")}`);
-		}
-		requireCommand(
-			runGit(io, root, ["commit", "-m", `chore: bump version to ${version}`]),
-			`git commit chore: bump version to ${version}`,
-		);
-		const bumpHead = requireCommand(runGit(io, root, ["rev-parse", "HEAD"]), "git rev-parse HEAD").trim();
-
-		// Capture suite report at bumpHead (unless explicit --report) so pr-evidence --base main matches HEAD.
-		const evidenceArgs = [join(root, "scripts", "pr-evidence.mjs"), "--emit", "--base", "main"];
-		if (explicitReport) {
-			evidenceArgs.push("--report", resolve(root, explicitReport));
-		} else {
-			requireCommand(
-				io.runCommand(process.execPath, [join(root, "scripts", "suite-report.mjs"), "--capture"], { cwd: root }),
-				"node scripts/suite-report.mjs --capture",
-			);
-		}
-		const prEvidenceBlock = requireCommand(
-			io.runCommand(process.execPath, evidenceArgs, { cwd: root }),
-			"node scripts/pr-evidence.mjs --emit --base main",
-		);
-
-		// Push release branch (never force-push).
-		requireCommand(runGit(io, root, ["push", "-u", "origin", releaseBranch]), `git push -u origin ${releaseBranch}`);
-
-		// Open GitHub release PR targeting main.
-		const prBody = buildReleasePrBody({
-			version,
-			hotfix,
-			prEvidenceBlock,
-			openIssues,
-		});
-		const prUrl = requireCommand(
-			io.runCommand(
-				"gh",
-				[
-					"pr",
-					"create",
-					"--base",
-					"main",
-					"--head",
-					releaseBranch,
-					"--title",
-					`chore: release v${version}`,
-					"--body-file",
-					"-",
-				],
-				{ cwd: root, input: prBody, timeoutMs: GH_COMMAND_TIMEOUT_MS },
-			),
-			`gh pr create (${releaseBranch} -> main)`,
-		).trim();
-
-		io.out(`release cut: OK — v${version}`);
+		const { bumpHead, prUrl } = executeCutSteps({ io, options, releaseBranch, prep });
+		io.out(`release cut: OK — v${options.version}`);
 		io.out(`  branch: ${releaseBranch}`);
 		io.out(`  bump commit: ${bumpHead}`);
 		io.out(`  release PR: ${prUrl}`);
@@ -1157,15 +1178,10 @@ export function runCutSubcommand(options, rawIo = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Subcommand: post-merge (idempotent and resumable)
+// Subcommand: post-merge (decomposed, parentage-verified, idempotent & resumable)
 // ---------------------------------------------------------------------------
 
-export function runPostMergeSubcommand(options, rawIo = {}) {
-	const io = makeIo(rawIo);
-	const { root, version, notesFile, dryRun } = options;
-	const tagName = `v${version}`;
-
-	// ── Preconditions ──
+function validatePostMergeLocalPreconditions({ io, root, notesFile }) {
 	const failures = [];
 	const branchRes = runGit(io, root, ["rev-parse", "--abbrev-ref", "HEAD"]);
 	const currentBranch = !branchRes.error && branchRes.status === 0 ? branchRes.stdout.trim() : null;
@@ -1190,6 +1206,296 @@ export function runPostMergeSubcommand(options, rawIo = {}) {
 		}
 	}
 
+	return { failures, customNotes };
+}
+
+/**
+ * Authoritatively resolve the merge commit `<merge>` for `release/v<X.Y.Z> -> main` and prove:
+ * 1. A unique merged GitHub PR exists for `head=release/v<X.Y.Z>` targeting `base=main`.
+ * 2. Its `mergeCommit.oid` is on `origin/main`'s first-parent history (even if `main` has since advanced).
+ * 3. It is a true merge commit (`2+` parents, never a squash or bump commit).
+ * 4. Its second parent (`parents[1]`) matches the release PR's `headRefOid` and carries `package.json === X.Y.Z`.
+ * 5. Its first parent (`parents[0]`) carried `package.json < X.Y.Z` (proving this merge introduced `vX.Y.Z`,
+ *    so a later unrelated merge commit on `main` can never be tagged).
+ * 6. `<merge>` carries `package.json === X.Y.Z` and a valid main-branch `CHANGELOG.md`.
+ */
+function resolveVerifiedReleaseMerge({ io, root, version, dryRun }) {
+	const releaseBranch = `release/v${version}`;
+
+	if (!dryRun) {
+		requireCommand(runGit(io, root, ["fetch", "origin", "main", "dev", "--tags"]), "git fetch origin main dev --tags");
+	} else {
+		// Read-only staleness check against live origin/main (no local ref mutation).
+		const lsMainRes = runGit(io, root, ["ls-remote", "origin", "refs/heads/main"]);
+		if (!lsMainRes.error && lsMainRes.status === 0) {
+			const remoteMainSha = parseLsRemoteSha(lsMainRes.stdout, "refs/heads/main");
+			const localOriginMainRes = runGit(io, root, ["rev-parse", "--verify", "origin/main^{commit}"]);
+			const localOriginMainSha =
+				!localOriginMainRes.error && localOriginMainRes.status === 0 ? localOriginMainRes.stdout.trim() : null;
+			if (remoteMainSha && localOriginMainSha && remoteMainSha !== localOriginMainSha) {
+				throw new Error(
+					`local origin/main (${localOriginMainSha.slice(0, 7)}) is stale compared to remote origin/main (${remoteMainSha.slice(0, 7)}) — run "git fetch origin main" before dry-run`,
+				);
+			}
+		}
+	}
+
+	const prListRaw = requireCommand(
+		io.runCommand(
+			"gh",
+			[
+				"pr",
+				"list",
+				"--base",
+				"main",
+				"--head",
+				releaseBranch,
+				"--state",
+				"merged",
+				"--json",
+				"number,headRefName,baseRefName,headRefOid,mergeCommit",
+			],
+			{ cwd: root, timeoutMs: GH_COMMAND_TIMEOUT_MS },
+		),
+		`gh pr list --base main --head ${releaseBranch} --state merged`,
+	);
+	let prList;
+	try {
+		prList = JSON.parse(prListRaw);
+	} catch (error) {
+		throw new Error(`invalid JSON from gh pr list for ${releaseBranch}: ${describeError(error)}`);
+	}
+	const matchingPrs = Array.isArray(prList)
+		? prList.filter((pr) => pr?.headRefName === releaseBranch && pr?.baseRefName === "main")
+		: [];
+	if (matchingPrs.length === 0) {
+		throw new Error(`no merged release PR found for ${releaseBranch} -> main`);
+	}
+	if (matchingPrs.length > 1) {
+		throw new Error(
+			`ambiguous release PR history: found ${matchingPrs.length} merged PRs for ${releaseBranch} -> main (${matchingPrs.map((p) => `#${p.number}`).join(", ")})`,
+		);
+	}
+
+	const releasePr = matchingPrs[0];
+	const prMergeSha = typeof releasePr?.mergeCommit?.oid === "string" ? releasePr.mergeCommit.oid.trim() : "";
+	const prHeadSha = typeof releasePr?.headRefOid === "string" ? releasePr.headRefOid.trim() : "";
+	if (!prMergeSha) {
+		throw new Error(`merged release PR #${releasePr.number} (${releaseBranch} -> main) is missing mergeCommit.oid`);
+	}
+
+	const firstParentsRaw = requireCommand(
+		runGit(io, root, ["rev-list", "--first-parent", "origin/main"]),
+		"git rev-list --first-parent origin/main",
+	);
+	const firstParentCommits = new Set(
+		firstParentsRaw
+			.split("\n")
+			.map((l) => l.trim())
+			.filter(Boolean),
+	);
+	if (!firstParentCommits.has(prMergeSha)) {
+		throw new Error(
+			`release PR #${releasePr.number} merge commit ${prMergeSha} is not on origin/main first-parent history (fetch origin/main or verify merge target)`,
+		);
+	}
+
+	const parentsRaw = requireCommand(
+		runGit(io, root, ["rev-list", "--parents", "-n", "1", prMergeSha]),
+		`git rev-list --parents -n 1 ${prMergeSha}`,
+	);
+	const { sha: mergeSha, parents } = parseParentsOutput(parentsRaw);
+	if (!mergeSha || mergeSha !== prMergeSha) {
+		throw new Error(`cannot resolve parents of release merge commit ${prMergeSha}`);
+	}
+	if (parents.length < 2) {
+		throw new Error(
+			`refusing non-merge commit ${mergeSha} for release PR #${releasePr.number} (${parents.length} parent(s)) — release PR must merge with a true merge commit (2+ parents, never squash)`,
+		);
+	}
+	if (prHeadSha && !sameRevision(parents[1], prHeadSha)) {
+		throw new Error(
+			`merge commit ${mergeSha.slice(0, 7)} second parent (${parents[1].slice(0, 7)}) does not match release PR #${releasePr.number} head (${prHeadSha.slice(0, 7)})`,
+		);
+	}
+
+	const mergeVersion = readPackageVersionAtCommit(io, root, mergeSha);
+	if (mergeVersion !== version) {
+		throw new Error(
+			`release merge commit ${mergeSha.slice(0, 7)} has package.json version "${mergeVersion}", expected "${version}"`,
+		);
+	}
+	const parent0Version = readPackageVersionAtCommit(io, root, parents[0]);
+	if (!isStrictSemver(parent0Version) || compareSemver(parent0Version, version) >= 0) {
+		throw new Error(
+			`merge commit ${mergeSha.slice(0, 7)} first parent ${parents[0].slice(0, 7)} already has package.json version "${parent0Version}" (expected < ${version}) — refusing to tag a non-release merge`,
+		);
+	}
+	const parent1Version = readPackageVersionAtCommit(io, root, parents[1]);
+	if (parent1Version !== version) {
+		throw new Error(
+			`merge commit ${mergeSha.slice(0, 7)} second parent ${parents[1].slice(0, 7)} has package.json version "${parent1Version}", expected "${version}"`,
+		);
+	}
+
+	const mainChangelog = requireCommand(
+		runGit(io, root, ["show", `${mergeSha}:CHANGELOG.md`]),
+		`git show ${mergeSha}:CHANGELOG.md`,
+	);
+	const mainChangelogCheck = checkChangelog(mainChangelog, { version, branch: "main" });
+	if (mainChangelogCheck.problems.length > 0) {
+		throw new Error(
+			`release merge commit ${mergeSha.slice(0, 7)} CHANGELOG.md is invalid for v${version}: ${mainChangelogCheck.problems.map((p) => p.code).join(", ")}`,
+		);
+	}
+
+	return { mergeSha, parents, prNumber: releasePr.number, mainChangelog };
+}
+
+function inspectPostMergePlan({ io, root, tagName, mergeSha, mainChangelog }) {
+	const devHead = requireCommand(runGit(io, root, ["rev-parse", "HEAD"]), "git rev-parse HEAD").trim();
+	const mergeIsAncestorOfDev = runGit(io, root, ["merge-base", "--is-ancestor", mergeSha, "HEAD"]).status === 0;
+	const devIsAncestorOfMerge = runGit(io, root, ["merge-base", "--is-ancestor", "HEAD", mergeSha]).status === 0;
+
+	let ffAction;
+	if (mergeIsAncestorOfDev) {
+		ffAction = "noop";
+	} else if (devIsAncestorOfMerge) {
+		ffAction = "fast-forward";
+	} else {
+		throw new Error(
+			`dev (${devHead.slice(0, 7)}) has diverged from release merge ${mergeSha.slice(0, 7)} — cannot fast-forward`,
+		);
+	}
+
+	const effectiveChangelog = ffAction === "fast-forward" ? mainChangelog : io.readFile(join(root, "CHANGELOG.md"));
+	const reopenPlan = reopenUnreleasedChangelog(effectiveChangelog);
+
+	const localTagRes = runGit(io, root, ["rev-parse", "--verify", "--quiet", `refs/tags/${tagName}^{commit}`]);
+	let localTagAction = "create";
+	if (!localTagRes.error && localTagRes.status === 0) {
+		const existingTagSha = localTagRes.stdout.trim();
+		if (existingTagSha !== mergeSha) {
+			throw new Error(`local tag ${tagName} already points to ${existingTagSha}, expected merge commit ${mergeSha}`);
+		}
+		localTagAction = "noop";
+	}
+
+	const remoteTagRes = runGit(io, root, ["ls-remote", "--tags", "origin", `refs/tags/${tagName}`, `refs/tags/${tagName}^{}`]);
+	let remoteTagAction = "push";
+	if (!remoteTagRes.error && remoteTagRes.status === 0 && remoteTagRes.stdout.trim() !== "") {
+		const remoteSha = parseLsRemoteSha(remoteTagRes.stdout, `refs/tags/${tagName}`);
+		if (remoteSha && remoteSha !== mergeSha) {
+			throw new Error(`remote tag ${tagName} on origin points to ${remoteSha}, expected merge commit ${mergeSha}`);
+		}
+		if (remoteSha === mergeSha) remoteTagAction = "noop";
+	}
+
+	const releaseViewRes = io.runCommand(
+		"gh",
+		["release", "view", tagName, "--json", "tagName,isDraft,targetCommitish,url"],
+		{ cwd: root, timeoutMs: GH_COMMAND_TIMEOUT_MS },
+	);
+	let releaseAction = "create-draft";
+	let existingReleaseUrl = null;
+	if (!releaseViewRes.error && releaseViewRes.status === 0) {
+		let relData;
+		try {
+			relData = JSON.parse(releaseViewRes.stdout);
+		} catch (error) {
+			throw new Error(`invalid JSON from gh release view ${tagName}: ${describeError(error)}`);
+		}
+		if (relData?.isDraft !== true) {
+			throw new Error(
+				`GitHub release ${tagName} already exists and is NOT a draft — refusing to mutate a published release`,
+			);
+		}
+		const targetCommitish = typeof relData?.targetCommitish === "string" ? relData.targetCommitish.trim() : "";
+		if (targetCommitish && !sameRevision(targetCommitish, mergeSha)) {
+			throw new Error(
+				`existing draft GitHub release ${tagName} targets "${targetCommitish}", expected merge commit ${mergeSha}`,
+			);
+		}
+		releaseAction = "noop";
+		existingReleaseUrl = relData?.url ?? null;
+	} else if (releaseViewRes.error || !isReleaseNotFound(releaseViewRes)) {
+		const msg =
+			releaseViewRes.error ??
+			(firstMeaningfulLine(releaseViewRes.stdout, releaseViewRes.stderr) || `exit ${releaseViewRes.status}`);
+		throw new Error(`cannot query GitHub release ${tagName}: ${msg}`);
+	}
+
+	return { devHead, ffAction, reopenPlan, localTagAction, remoteTagAction, releaseAction, existingReleaseUrl };
+}
+
+function executePostMergeSteps({ io, root, tagName, mergeSha, plan, notesText }) {
+	let devHead = plan.devHead;
+
+	if (plan.ffAction === "fast-forward") {
+		requireCommand(runGit(io, root, ["merge", "--ff-only", mergeSha]), `git merge --ff-only ${mergeSha}`);
+		devHead = requireCommand(runGit(io, root, ["rev-parse", "HEAD"]), "git rev-parse HEAD").trim();
+	}
+	const originDevAfterFf = runGit(io, root, ["rev-parse", "--verify", "origin/dev^{commit}"]);
+	const originDevSha = !originDevAfterFf.error && originDevAfterFf.status === 0 ? originDevAfterFf.stdout.trim() : "";
+	if (originDevSha !== devHead) {
+		const headAncestorOfOriginDev =
+			originDevSha && runGit(io, root, ["merge-base", "--is-ancestor", devHead, originDevSha]).status === 0;
+		if (!headAncestorOfOriginDev) {
+			requireCommand(runGit(io, root, ["push", "origin", "dev"]), "git push origin dev");
+		}
+	}
+
+	let reopenSha;
+	if (plan.reopenPlan.changed) {
+		io.writeFile(join(root, "CHANGELOG.md"), plan.reopenPlan.text);
+		requireCommand(
+			io.runCommand(process.execPath, [join(root, "scripts", "check-changelog.mjs"), "--branch", "dev"], { cwd: root }),
+			"node scripts/check-changelog.mjs --branch dev",
+		);
+		requireCommand(runGit(io, root, ["add", "--", "CHANGELOG.md"]), "git add CHANGELOG.md");
+		requireCommand(
+			runGit(io, root, ["commit", "-m", `docs(changelog): reopen Unreleased section after ${tagName}`]),
+			"git commit reopen Unreleased",
+		);
+		reopenSha = requireCommand(runGit(io, root, ["rev-parse", "HEAD"]), "git rev-parse HEAD").trim();
+		requireCommand(runGit(io, root, ["push", "origin", "dev"]), "git push origin dev");
+	} else {
+		const reopenLog = runGit(io, root, ["log", `${mergeSha}..HEAD`, "--format=%H", "--", "CHANGELOG.md"]);
+		const commits =
+			!reopenLog.error && reopenLog.status === 0
+				? reopenLog.stdout.split("\n").map((l) => l.trim()).filter(Boolean)
+				: [];
+		reopenSha = commits[commits.length - 1] ?? devHead;
+	}
+
+	if (plan.localTagAction === "create") {
+		requireCommand(runGit(io, root, ["tag", tagName, mergeSha]), `git tag ${tagName} ${mergeSha}`);
+	}
+	if (plan.remoteTagAction === "push") {
+		requireCommand(runGit(io, root, ["push", "origin", `refs/tags/${tagName}`]), `git push origin refs/tags/${tagName}`);
+	}
+
+	let draftUrl = plan.existingReleaseUrl;
+	if (plan.releaseAction === "create-draft") {
+		draftUrl = requireCommand(
+			io.runCommand(
+				"gh",
+				["release", "create", tagName, "--draft", "--target", mergeSha, "--title", tagName, "--notes-file", "-"],
+				{ cwd: root, input: notesText, timeoutMs: GH_COMMAND_TIMEOUT_MS },
+			),
+			`gh release create ${tagName} --draft --target ${mergeSha}`,
+		).trim();
+	}
+
+	return { reopenSha, draftUrl };
+}
+
+export function runPostMergeSubcommand(options, rawIo = {}) {
+	const io = makeIo(rawIo);
+	const { root, version, notesFile, dryRun } = options;
+	const tagName = `v${version}`;
+
+	const { failures, customNotes } = validatePostMergeLocalPreconditions({ io, root, notesFile });
 	if (failures.length > 0) {
 		io.err(`release post-merge: preconditions failed (${failures.length}):`);
 		for (const f of failures) io.err(`  - ${f}`);
@@ -1197,238 +1503,27 @@ export function runPostMergeSubcommand(options, rawIo = {}) {
 	}
 
 	try {
-		if (!dryRun) {
-			requireCommand(runGit(io, root, ["fetch", "origin", "main", "dev", "--tags"]), "git fetch origin main dev --tags");
-		}
-
-		// 1. Verify origin/main is a true merge commit (2+ parents, never squash) for vX.Y.Z.
-		const parentsRaw = requireCommand(
-			runGit(io, root, ["rev-list", "--parents", "-n", "1", "origin/main"]),
-			"git rev-list --parents -n 1 origin/main",
-		);
-		const { sha: mergeSha, parents } = parseParentsOutput(parentsRaw);
-		if (!mergeSha) {
-			throw new Error("cannot resolve origin/main commit SHA");
-		}
-		if (parents.length < 2) {
-			throw new Error(
-				`refusing non-merge commit ${mergeSha} on origin/main (${parents.length} parent(s)) — release PR must merge with a true merge commit (2+ parents, never squash)`,
-			);
-		}
-
-		// Confirm origin/main carries package.json version === X.Y.Z and promoted CHANGELOG.md.
-		const mainPkgRaw = requireCommand(runGit(io, root, ["show", `${mergeSha}:package.json`]), `git show ${mergeSha}:package.json`);
-		let mainPkg;
-		try {
-			mainPkg = JSON.parse(mainPkgRaw);
-		} catch (error) {
-			throw new Error(`cannot parse ${mergeSha}:package.json: ${describeError(error)}`);
-		}
-		if (mainPkg?.version !== version) {
-			throw new Error(
-				`origin/main (${mergeSha.slice(0, 7)}) has package.json version "${String(mainPkg?.version)}", expected "${version}"`,
-			);
-		}
-		const mainChangelog = requireCommand(
-			runGit(io, root, ["show", `${mergeSha}:CHANGELOG.md`]),
-			`git show ${mergeSha}:CHANGELOG.md`,
-		);
-		const mainChangelogCheck = checkChangelog(mainChangelog, { version, branch: "main" });
-		if (mainChangelogCheck.problems.length > 0) {
-			throw new Error(
-				`origin/main (${mergeSha.slice(0, 7)}) CHANGELOG.md is invalid for v${version}: ${mainChangelogCheck.problems.map((p) => p.code).join(", ")}`,
-			);
-		}
-
-		// 2. Determine dev fast-forward state (idempotent!).
-		let devHead = requireCommand(runGit(io, root, ["rev-parse", "HEAD"]), "git rev-parse HEAD").trim();
-		const mergeIsAncestorOfDev =
-			runGit(io, root, ["merge-base", "--is-ancestor", mergeSha, "HEAD"]).status === 0;
-		const devIsAncestorOfMerge =
-			runGit(io, root, ["merge-base", "--is-ancestor", "HEAD", mergeSha]).status === 0;
-
-		let ffAction = "noop";
-		if (mergeIsAncestorOfDev) {
-			ffAction = "noop";
-		} else if (devIsAncestorOfMerge) {
-			ffAction = "fast-forward";
-		} else {
-			throw new Error(
-				`dev (${devHead.slice(0, 7)}) has diverged from origin/main (${mergeSha.slice(0, 7)}) — cannot fast-forward`,
-			);
-		}
-
-		// 3. Determine CHANGELOG reopen state (based on post-ff tree).
-		const effectiveChangelog = ffAction === "fast-forward" ? mainChangelog : io.readFile(join(root, "CHANGELOG.md"));
-		const reopenPlan = reopenUnreleasedChangelog(effectiveChangelog);
-
-		// 4. Inspect local and remote tag state (idempotent if on <merge>, fail closed if elsewhere!).
-		const localTagRes = runGit(io, root, ["rev-parse", "--verify", "--quiet", `refs/tags/${tagName}^{commit}`]);
-		let localTagAction = "create";
-		if (!localTagRes.error && localTagRes.status === 0) {
-			const existingTagSha = localTagRes.stdout.trim();
-			if (existingTagSha !== mergeSha) {
-				throw new Error(
-					`local tag ${tagName} already points to ${existingTagSha}, expected merge commit ${mergeSha}`,
-				);
-			}
-			localTagAction = "noop";
-		}
-
-		const remoteTagRes = runGit(io, root, ["ls-remote", "--tags", "origin", `refs/tags/${tagName}`, `refs/tags/${tagName}^{}`]);
-		let remoteTagAction = "push";
-		if (!remoteTagRes.error && remoteTagRes.status === 0 && remoteTagRes.stdout.trim() !== "") {
-			const remoteLines = remoteTagRes.stdout
-				.trim()
-				.split("\n")
-				.map((l) => l.trim().split(/\s+/))
-				.filter((parts) => parts.length >= 2);
-			const peeled = remoteLines.find(([, ref]) => ref === `refs/tags/${tagName}^{}`);
-			const direct = remoteLines.find(([, ref]) => ref === `refs/tags/${tagName}`);
-			const remoteSha = (peeled ?? direct)?.[0] ?? "";
-			if (remoteSha && remoteSha !== mergeSha) {
-				throw new Error(
-					`remote tag ${tagName} on origin points to ${remoteSha}, expected merge commit ${mergeSha}`,
-				);
-			}
-			if (remoteSha === mergeSha) {
-				remoteTagAction = "noop";
-			}
-		}
-
-		// 5. Check existing GitHub release state (fail closed if published or targeting wrong commit!).
-		const releaseViewRes = io.runCommand(
-			"gh",
-			["release", "view", tagName, "--json", "tagName,isDraft,targetCommitish,url"],
-			{ cwd: root, timeoutMs: GH_COMMAND_TIMEOUT_MS },
-		);
-		let releaseAction = "create-draft";
-		let existingReleaseUrl = null;
-		if (!releaseViewRes.error && releaseViewRes.status === 0) {
-			let relData;
-			try {
-				relData = JSON.parse(releaseViewRes.stdout);
-			} catch (error) {
-				throw new Error(`invalid JSON from gh release view ${tagName}: ${describeError(error)}`);
-			}
-			if (relData?.isDraft !== true) {
-				throw new Error(
-					`GitHub release ${tagName} already exists and is NOT a draft — refusing to mutate a published release`,
-				);
-			}
-			const targetCommitish = typeof relData?.targetCommitish === "string" ? relData.targetCommitish.trim() : "";
-			if (targetCommitish && !sameRevision(targetCommitish, mergeSha)) {
-				throw new Error(
-					`existing draft GitHub release ${tagName} targets "${targetCommitish}", expected merge commit ${mergeSha}`,
-				);
-			}
-			releaseAction = "noop";
-			existingReleaseUrl = relData?.url ?? null;
-		} else if (releaseViewRes.error || !isReleaseNotFound(releaseViewRes)) {
-			const msg =
-				releaseViewRes.error ??
-				(firstMeaningfulLine(releaseViewRes.stdout, releaseViewRes.stderr) || `exit ${releaseViewRes.status}`);
-			throw new Error(`cannot query GitHub release ${tagName}: ${msg}`);
-		}
-
-		// Prepare draft release notes (always validate notes scaffold before mutating anything!).
+		const { mergeSha, parents, prNumber, mainChangelog } = resolveVerifiedReleaseMerge({ io, root, version, dryRun });
+		const plan = inspectPostMergePlan({ io, root, tagName, mergeSha, mainChangelog });
 		const notesText = customNotes ?? scaffoldReleaseNotes(mainChangelog, version);
 
 		if (dryRun) {
-			io.out(`release post-merge [dry-run]: preconditions PASSED for ${tagName}`);
-			io.out(`  merge:  ${mergeSha} (${parents.length} parents — true merge commit)`);
-			io.out(`  step 2 (ff dev -> origin/main): ${ffAction}`);
-			io.out(`  step 3 (reopen ## Unreleased): ${reopenPlan.changed ? "commit + push" : "noop (already present)"}`);
-			io.out(`  step 4 (tag ${tagName} on ${mergeSha.slice(0, 7)}): local=${localTagAction}, remote=${remoteTagAction}`);
-			io.out(
-				`  step 5 (GitHub DRAFT release ${tagName} --draft --target ${mergeSha.slice(0, 7)}): ${releaseAction}`,
-			);
+			io.out(`release post-merge [dry-run]: preconditions PASSED for ${tagName} (release PR #${prNumber})`);
+			io.out(`  merge:  ${mergeSha} (${parents.length} parents — true release merge commit)`);
+			io.out(`  step 2 (ff dev -> ${mergeSha.slice(0, 7)}): ${plan.ffAction}`);
+			io.out(`  step 3 (reopen ## Unreleased): ${plan.reopenPlan.changed ? "commit + push" : "noop (already present)"}`);
+			io.out(`  step 4 (tag ${tagName} on ${mergeSha.slice(0, 7)}): local=${plan.localTagAction}, remote=${plan.remoteTagAction}`);
+			io.out(`  step 5 (GitHub DRAFT release ${tagName} --draft --target ${mergeSha.slice(0, 7)}): ${plan.releaseAction}`);
 			io.out("  step 6 (HANDOFF.md): untouched by script — hand off to release skill.");
 			return EXIT.OK;
 		}
 
-		// ── Execute idempotent mutations ──
-
-		// Step 2: Fast-forward dev to origin/main and push if needed.
-		if (ffAction === "fast-forward") {
-			requireCommand(runGit(io, root, ["merge", "--ff-only", mergeSha]), `git merge --ff-only ${mergeSha}`);
-			devHead = requireCommand(runGit(io, root, ["rev-parse", "HEAD"]), "git rev-parse HEAD").trim();
-		}
-		const originDevAfterFf = runGit(io, root, ["rev-parse", "--verify", "origin/dev^{commit}"]);
-		const originDevSha = !originDevAfterFf.error && originDevAfterFf.status === 0 ? originDevAfterFf.stdout.trim() : "";
-		if (originDevSha !== devHead) {
-			const headAncestorOfOriginDev =
-				originDevSha && runGit(io, root, ["merge-base", "--is-ancestor", devHead, originDevSha]).status === 0;
-			if (!headAncestorOfOriginDev) {
-				requireCommand(runGit(io, root, ["push", "origin", "dev"]), "git push origin dev");
-			}
-		}
-
-		// Step 3: Reopen ## Unreleased on dev in its own commit and push (no-op if already present).
-		let reopenSha = null;
-		if (reopenPlan.changed) {
-			io.writeFile(join(root, "CHANGELOG.md"), reopenPlan.text);
-			requireCommand(
-				io.runCommand(
-					process.execPath,
-					[join(root, "scripts", "check-changelog.mjs"), "--branch", "dev"],
-					{ cwd: root },
-				),
-				"node scripts/check-changelog.mjs --branch dev",
-			);
-			requireCommand(runGit(io, root, ["add", "--", "CHANGELOG.md"]), "git add CHANGELOG.md");
-			requireCommand(
-				runGit(io, root, ["commit", "-m", `docs(changelog): reopen Unreleased section after ${tagName}`]),
-				"git commit reopen Unreleased",
-			);
-			reopenSha = requireCommand(runGit(io, root, ["rev-parse", "HEAD"]), "git rev-parse HEAD").trim();
-			requireCommand(runGit(io, root, ["push", "origin", "dev"]), "git push origin dev");
-		} else {
-			const reopenLog = runGit(io, root, ["log", `${mergeSha}..HEAD`, "--format=%H", "--", "CHANGELOG.md"]);
-			const commits = !reopenLog.error && reopenLog.status === 0
-				? reopenLog.stdout.split("\n").map((l) => l.trim()).filter(Boolean)
-				: [];
-			reopenSha = commits[commits.length - 1] ?? devHead;
-		}
-
-		// Step 4: Tag vX.Y.Z on <merge> (never the bump commit) and push tag.
-		if (localTagAction === "create") {
-			requireCommand(runGit(io, root, ["tag", tagName, mergeSha]), `git tag ${tagName} ${mergeSha}`);
-		}
-		if (remoteTagAction === "push") {
-			requireCommand(runGit(io, root, ["push", "origin", `refs/tags/${tagName}`]), `git push origin refs/tags/${tagName}`);
-		}
-
-		// Step 5: Create GitHub DRAFT release (unconditionally --draft).
-		let draftUrl = existingReleaseUrl;
-		if (releaseAction === "create-draft") {
-			draftUrl = requireCommand(
-				io.runCommand(
-					"gh",
-					[
-						"release",
-						"create",
-						tagName,
-						"--draft",
-						"--target",
-						mergeSha,
-						"--title",
-						tagName,
-						"--notes-file",
-						"-",
-					],
-					{ cwd: root, input: notesText, timeoutMs: GH_COMMAND_TIMEOUT_MS },
-				),
-				`gh release create ${tagName} --draft --target ${mergeSha}`,
-			).trim();
-		}
-
-		// Step 6: Print exact <merge> and <reopen> SHAs and hand off cleanly to release skill.
-		io.out(`release post-merge: OK — ${tagName}`);
+		const { reopenSha, draftUrl } = executePostMergeSteps({ io, root, tagName, mergeSha, plan, notesText });
+		io.out(`release post-merge: OK — ${tagName} (release PR #${prNumber})`);
 		io.out(`  merge:   ${mergeSha} (${mergeSha.slice(0, 7)})`);
 		io.out(`  reopen:  ${reopenSha} (${reopenSha.slice(0, 7)})`);
-		io.out(`  tag:     ${tagName} -> ${mergeSha.slice(0, 7)} (local=${localTagAction}, remote=${remoteTagAction})`);
-		io.out(`  draft:   ${draftUrl || `${tagName} (draft)`} (${releaseAction})`);
+		io.out(`  tag:     ${tagName} -> ${mergeSha.slice(0, 7)} (local=${plan.localTagAction}, remote=${plan.remoteTagAction})`);
+		io.out(`  draft:   ${draftUrl || `${tagName} (draft)`} (${plan.releaseAction})`);
 		io.out("  handoff: .development/HANDOFF.md was NOT modified.");
 		io.out(
 			"  next:    polish draft release notes in v3.0.0 structure, update .development/HANDOFF.md + .development/handoff/state.md, run `node scripts/handoff-verify.mjs`, and hand off to maintainer to publish the draft and approve npm 2FA.",

@@ -1026,9 +1026,9 @@ describe("main — the two streams and the exit codes", () => {
 		// Re-pointed by #727: `merge-guard.sh` added base-aware `resolve_pr_meta` / `resolve_flow_base`
 		// and `release/* -> main` selftest cases (+298 source lines) — 5871 → 6169.
 		// Re-pointed by #729: `sprint-metrics.py` replaced hardcoded `PROJECT` with dynamic checkout-path
-		// slug derivation (`--project` / `BRL_METRICS_PROJECT`) and added project-slug selftest cases
-		// (+136 source lines) — 6169 → 6305.
-		const SKILLS_SOURCE_LOC = 6305;
+		// slug derivation (`--project` / `BRL_METRICS_PROJECT`), exact `--<slug>--` / `*-<slug>--`
+		// session glob boundaries, and project-slug selftest cases (+165 source lines) — 6169 → 6334.
+		const SKILLS_SOURCE_LOC = 6334;
 		const measured = measureSurface(surface("skills"), ROOT);
 		expect(measured.sourceLoc).toBe(SKILLS_SOURCE_LOC);
 		expect(measured.reference).toBeNull();

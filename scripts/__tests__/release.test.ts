@@ -32,6 +32,7 @@ const BUMP_SHA = "2222222222222222222222222222222222222222";
 const MERGE_SHA = "3333333333333333333333333333333333333333";
 const MAIN_PARENT_SHA = "0000000000000000000000000000000000000000";
 const REOPEN_SHA = "4444444444444444444444444444444444444444";
+const LATER_MAIN_MERGE_SHA = "5555555555555555555555555555555555555555";
 
 const SAMPLE_PKG = JSON.stringify({ name: "brl-subagent", version: "3.1.1" });
 const SAMPLE_README = [
@@ -216,6 +217,7 @@ describe("cut subcommand preconditions, --dry-run, and live execution", () => {
 		dirty?: string;
 		devSha?: string;
 		originDevSha?: string;
+		remoteOriginDevSha?: string;
 		pkgVersion?: string;
 		changelog?: string;
 		localBranchExists?: boolean;
@@ -272,6 +274,10 @@ describe("cut subcommand preconditions, --dry-run, and live execution", () => {
 					}
 					if (sub === "fetch origin dev") {
 						return { status: 0, stdout: "", stderr: "", error: null };
+					}
+					if (sub === "ls-remote origin refs/heads/dev") {
+						const remoteSha = overrides.remoteOriginDevSha ?? overrides.originDevSha ?? DEV_SHA;
+						return { status: 0, stdout: `${remoteSha}\trefs/heads/dev\n`, stderr: "", error: null };
 					}
 					if (sub === "rev-parse --verify HEAD^{commit}") {
 						return { status: 0, stdout: `${overrides.devSha ?? DEV_SHA}\n`, stderr: "", error: null };
@@ -346,7 +352,7 @@ describe("cut subcommand preconditions, --dry-run, and live execution", () => {
 		}
 	});
 
-	it("--dry-run validates preconditions and plans steps without mutating files or running checkout/commit/push", () => {
+	it("--dry-run validates preconditions via read-only ls-remote and plans steps without mutating files or running checkout/commit/push", () => {
 		const h = makeCutHarness();
 		const code = main(["cut", "3.2.0", "--dry-run", "--root", h.root], h.io);
 		expect(code).toBe(EXIT.OK);
@@ -354,7 +360,23 @@ describe("cut subcommand preconditions, --dry-run, and live execution", () => {
 		expect(h.outs.join("\n")).toContain("release cut [dry-run]: preconditions PASSED");
 		expect(h.outs.join("\n")).toContain('rename "## Unreleased" -> "## [3.2.0] - 2026-12-27"');
 		expect(h.outs.join("\n")).toContain("strip 1 changelog-skip comment(s)");
+		expect(h.calls.some((c) => c.cmd === "git" && c.args.join(" ").includes("ls-remote origin refs/heads/dev"))).toBe(true);
+		expect(h.calls.some((c) => c.cmd === "git" && c.args.includes("fetch"))).toBe(false);
 		expect(h.calls.some((c) => c.cmd === "npm" || c.cmd === "gh")).toBe(false);
+	});
+
+	it("--dry-run catches stale local origin/dev when remote origin has advanced (without mutating refs)", () => {
+		const h = makeCutHarness({ devSha: DEV_SHA, originDevSha: DEV_SHA, remoteOriginDevSha: BUMP_SHA });
+		const code = main(["cut", "3.2.0", "--dry-run", "--root", h.root], h.io);
+		expect(code).toBe(EXIT.FAILED);
+		expect(h.errs.join("\n")).toContain(`not synced with origin/dev (${BUMP_SHA.slice(0, 7)})`);
+		expect(h.calls.some((c) => c.cmd === "git" && c.args.includes("fetch"))).toBe(false);
+
+		// With --no-network, dry-run skips ls-remote and explicitly notes the offline check.
+		const offline = makeCutHarness({ devSha: DEV_SHA, originDevSha: DEV_SHA, remoteOriginDevSha: BUMP_SHA });
+		expect(main(["cut", "3.2.0", "--dry-run", "--no-network", "--root", offline.root], offline.io)).toBe(EXIT.OK);
+		expect(offline.outs.join("\n")).toContain("--no-network set");
+		expect(offline.calls.some((c) => c.cmd === "git" && c.args.includes("ls-remote"))).toBe(false);
 	});
 
 	it("live cut bumps only the 4 release files, strips skip comments, emits pr-evidence --base main, filters Fixes to OPEN issues only, and stops before merge", () => {
@@ -417,8 +439,21 @@ describe("post-merge subcommand: merge-commit guard, --draft enforcement, and re
 	function makePostMergeHarness(opts: {
 		branch?: string;
 		dirty?: string;
+		mergeSha?: string;
 		mergeParents?: string[];
+		firstParentHistory?: string[];
+		remoteMainSha?: string;
+		localOriginMainSha?: string;
+		mergedPrs?: Array<{
+			number: number;
+			headRefName: string;
+			baseRefName: string;
+			headRefOid: string;
+			mergeCommit: { oid: string } | null;
+		}>;
 		mainVersion?: string;
+		parent0Version?: string;
+		parent1Version?: string;
 		devHead?: string;
 		originDevHead?: string;
 		mergeIsAncestorOfDev?: boolean;
@@ -430,8 +465,19 @@ describe("post-merge subcommand: merge-commit guard, --draft enforcement, and re
 		notesFileContent?: string;
 	} = {}) {
 		const root = "/mock-repo";
+		const targetMergeSha = opts.mergeSha ?? MERGE_SHA;
 		let currentDevHead = opts.devHead ?? DEV_SHA;
 		const mergeParents = opts.mergeParents ?? [MAIN_PARENT_SHA, BUMP_SHA];
+		const firstParentHistory = opts.firstParentHistory ?? [targetMergeSha, MAIN_PARENT_SHA];
+		const mergedPrs = opts.mergedPrs ?? [
+			{
+				number: 740,
+				headRefName: "release/v3.2.0",
+				baseRefName: "main",
+				headRefOid: BUMP_SHA,
+				mergeCommit: { oid: targetMergeSha },
+			},
+		];
 		const written = new Map<string, string>();
 		const files = new Map<string, string>([
 			[join(root, "CHANGELOG.md"), opts.devChangelog ?? SAMPLE_RELEASED_MAIN_CHANGELOG],
@@ -467,10 +513,21 @@ describe("post-merge subcommand: merge-commit guard, --draft enforcement, and re
 					if (sub === "status --porcelain") {
 						return { status: 0, stdout: opts.dirty ?? "", stderr: "", error: null };
 					}
-					if (sub === "rev-list --parents -n 1 origin/main") {
-						return { status: 0, stdout: `${[MERGE_SHA, ...mergeParents].join(" ")}\n`, stderr: "", error: null };
+					if (sub === "ls-remote origin refs/heads/main") {
+						const sha = opts.remoteMainSha ?? firstParentHistory[0];
+						return { status: 0, stdout: `${sha}\trefs/heads/main\n`, stderr: "", error: null };
 					}
-					if (sub === `show ${MERGE_SHA}:package.json`) {
+					if (sub === "rev-parse --verify origin/main^{commit}") {
+						const sha = opts.localOriginMainSha ?? firstParentHistory[0];
+						return { status: 0, stdout: `${sha}\n`, stderr: "", error: null };
+					}
+					if (sub === "rev-list --first-parent origin/main") {
+						return { status: 0, stdout: `${firstParentHistory.join("\n")}\n`, stderr: "", error: null };
+					}
+					if (sub === `rev-list --parents -n 1 ${targetMergeSha}`) {
+						return { status: 0, stdout: `${[targetMergeSha, ...mergeParents].join(" ")}\n`, stderr: "", error: null };
+					}
+					if (sub === `show ${targetMergeSha}:package.json`) {
 						return {
 							status: 0,
 							stdout: JSON.stringify({ name: "brl-subagent", version: opts.mainVersion ?? "3.2.0" }),
@@ -478,7 +535,23 @@ describe("post-merge subcommand: merge-commit guard, --draft enforcement, and re
 							error: null,
 						};
 					}
-					if (sub === `show ${MERGE_SHA}:CHANGELOG.md`) {
+					if (mergeParents[0] && sub === `show ${mergeParents[0]}:package.json`) {
+						return {
+							status: 0,
+							stdout: JSON.stringify({ name: "brl-subagent", version: opts.parent0Version ?? "3.1.1" }),
+							stderr: "",
+							error: null,
+						};
+					}
+					if (mergeParents[1] && sub === `show ${mergeParents[1]}:package.json`) {
+						return {
+							status: 0,
+							stdout: JSON.stringify({ name: "brl-subagent", version: opts.parent1Version ?? "3.2.0" }),
+							stderr: "",
+							error: null,
+						};
+					}
+					if (sub === `show ${targetMergeSha}:CHANGELOG.md`) {
 						return { status: 0, stdout: SAMPLE_RELEASED_MAIN_CHANGELOG, stderr: "", error: null };
 					}
 					if (sub === "rev-parse HEAD") {
@@ -487,24 +560,24 @@ describe("post-merge subcommand: merge-commit guard, --draft enforcement, and re
 					if (sub === "rev-parse --verify origin/dev^{commit}") {
 						return { status: 0, stdout: `${opts.originDevHead ?? currentDevHead}\n`, stderr: "", error: null };
 					}
-					if (sub === `merge-base --is-ancestor ${MERGE_SHA} HEAD`) {
+					if (sub === `merge-base --is-ancestor ${targetMergeSha} HEAD`) {
 						return { status: opts.mergeIsAncestorOfDev ? 0 : 1, stdout: "", stderr: "", error: null };
 					}
-					if (sub === `merge-base --is-ancestor HEAD ${MERGE_SHA}`) {
+					if (sub === `merge-base --is-ancestor HEAD ${targetMergeSha}`) {
 						return { status: (opts.devIsAncestorOfMerge ?? !opts.mergeIsAncestorOfDev) ? 0 : 1, stdout: "", stderr: "", error: null };
 					}
 					if (sub.startsWith("merge-base --is-ancestor ")) {
 						return { status: 1, stdout: "", stderr: "", error: null };
 					}
-					if (sub === `merge --ff-only ${MERGE_SHA}`) {
-						currentDevHead = MERGE_SHA;
+					if (sub === `merge --ff-only ${targetMergeSha}`) {
+						currentDevHead = targetMergeSha;
 						return { status: 0, stdout: "Fast-forward\n", stderr: "", error: null };
 					}
 					if (sub.startsWith("commit -m ")) {
 						currentDevHead = REOPEN_SHA;
 						return { status: 0, stdout: "", stderr: "", error: null };
 					}
-					if (sub.startsWith(`log ${MERGE_SHA}..HEAD`)) {
+					if (sub.startsWith(`log ${targetMergeSha}..HEAD`)) {
 						return { status: 0, stdout: `${REOPEN_SHA}\n`, stderr: "", error: null };
 					}
 					if (sub === "rev-parse --verify --quiet refs/tags/v3.2.0^{commit}") {
@@ -520,6 +593,9 @@ describe("post-merge subcommand: merge-commit guard, --draft enforcement, and re
 					return { status: 0, stdout: "", stderr: "", error: null };
 				}
 
+				if (cmd === "gh" && args[0] === "pr" && args[1] === "list") {
+					return { status: 0, stdout: JSON.stringify(mergedPrs), stderr: "", error: null };
+				}
 				if (cmd === "gh" && args[0] === "release" && args[1] === "view") {
 					if (opts.existingRelease) {
 						return {
@@ -541,13 +617,55 @@ describe("post-merge subcommand: merge-commit guard, --draft enforcement, and re
 		return { root, io, calls, written, outs, errs };
 	}
 
-	it("FALSIFIER: refuses a non-merge (1-parent squash/bump) commit on origin/main before mutating anything", () => {
+	it("FALSIFIER: refuses a non-merge (1-parent squash/bump) commit for the release PR before mutating anything", () => {
 		const h = makePostMergeHarness({ mergeParents: [MAIN_PARENT_SHA] });
 		const code = main(["post-merge", "3.2.0", "--root", h.root], h.io);
 		expect(code).toBe(EXIT.FAILED);
 		expect(h.errs.join("\n")).toContain("refusing non-merge commit");
-		expect(h.calls.some((c) => c.args.includes("tag") || c.cmd === "gh")).toBe(false);
+		expect(h.calls.some((c) => c.args.includes("tag") || (c.cmd === "gh" && c.args[0] === "release"))).toBe(false);
 		expect(h.written.size).toBe(0);
+	});
+
+	it("FALSIFIER (P5): tags the release PR merge commit, NOT a later unrelated merge commit when origin/main has advanced", () => {
+		const h = makePostMergeHarness({
+			mergeSha: MERGE_SHA,
+			firstParentHistory: [LATER_MAIN_MERGE_SHA, MERGE_SHA, MAIN_PARENT_SHA],
+			remoteMainSha: LATER_MAIN_MERGE_SHA,
+			localOriginMainSha: LATER_MAIN_MERGE_SHA,
+		});
+		const code = main(["post-merge", "3.2.0", "--root", h.root], h.io);
+		expect(code).toBe(EXIT.OK);
+
+		const tagCall = h.calls.find((c) => c.cmd === "git" && c.args.includes("tag") && c.args.includes("v3.2.0"));
+		expect(tagCall).toBeDefined();
+		expect(tagCall!.args).toContain(MERGE_SHA);
+		expect(tagCall!.args).not.toContain(LATER_MAIN_MERGE_SHA);
+
+		const releaseCreate = h.calls.find((c) => c.cmd === "gh" && c.args[0] === "release" && c.args[1] === "create");
+		expect(releaseCreate).toBeDefined();
+		expect(releaseCreate!.args).toContain(MERGE_SHA);
+		expect(releaseCreate!.args).not.toContain(LATER_MAIN_MERGE_SHA);
+	});
+
+	it("FALSIFIER (P5): refuses when no merged release/vX.Y.Z PR exists, headRefOid mismatches, or parent[0] already carried X.Y.Z", () => {
+		const noPr = makePostMergeHarness({ mergedPrs: [] });
+		expect(main(["post-merge", "3.2.0", "--root", noPr.root], noPr.io)).toBe(EXIT.FAILED);
+		expect(noPr.errs.join("\n")).toContain("no merged release PR found");
+
+		const badSecondParent = makePostMergeHarness({ mergeParents: [MAIN_PARENT_SHA, LATER_MAIN_MERGE_SHA] });
+		expect(main(["post-merge", "3.2.0", "--root", badSecondParent.root], badSecondParent.io)).toBe(EXIT.FAILED);
+		expect(badSecondParent.errs.join("\n")).toContain("does not match release PR #740 head");
+
+		const nonTransition = makePostMergeHarness({ parent0Version: "3.2.0" });
+		expect(main(["post-merge", "3.2.0", "--root", nonTransition.root], nonTransition.io)).toBe(EXIT.FAILED);
+		expect(nonTransition.errs.join("\n")).toContain("refusing to tag a non-release merge");
+
+		const staleDryRun = makePostMergeHarness({
+			localOriginMainSha: MAIN_PARENT_SHA,
+			remoteMainSha: MERGE_SHA,
+		});
+		expect(main(["post-merge", "3.2.0", "--dry-run", "--root", staleDryRun.root], staleDryRun.io)).toBe(EXIT.FAILED);
+		expect(staleDryRun.errs.join("\n")).toContain("is stale compared to remote origin/main");
 	});
 
 	it("FALSIFIER: fails closed if tag vX.Y.Z already points to a non-merge (bump) commit", () => {

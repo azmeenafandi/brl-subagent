@@ -212,15 +212,32 @@ def resolve_project_slug(project=None, *, env=None, repo_root=None) -> str:
 
 
 def resolve_session_glob(project=None, *, env=None, repo_root=None, agent_dir=None) -> str:
-    """Build `<agent_dir>/sessions/*<slug>*/*.jsonl` using dynamic slug resolution (respects PI_CODING_AGENT_DIR)."""
-    slug = resolve_project_slug(project, env=env, repo_root=repo_root)
+    """Build `<agent_dir>/sessions/<dir-pattern>/*.jsonl` without prefix-overmatching sibling checkouts.
+
+    Pi encodes each cwd as `--<slug>--` under `<agent_dir>/sessions/`.
+    - Derived checkout path (default): matches exact `--<derived-slug>--` so `brl-subagent` never
+      overmatches `brl-subagent-dev` or any sibling checkout.
+    - Explicit `--project` / `BRL_METRICS_PROJECT`: strips optional surrounding `--` and matches
+      exact `--<slug>--` if the override was wrapped in `--...--`, else `*-<slug>--` (segment-bounded
+      suffix match, so both full slugs like `home-alice-brl-subagent` and leaf names like
+      `brl-subagent` match `--home-alice-brl-subagent--` without overmatching `brl-subagent-dev`).
+    """
     environ = os.environ if env is None else env
+    explicit_override = project is not None or bool(str(environ.get(PROJECT_ENV_VAR, "") or "").strip())
+    slug = resolve_project_slug(project, env=environ, repo_root=repo_root)
     base_agent_dir = (
         os.fspath(agent_dir)
         if agent_dir is not None
         else (environ.get("PI_CODING_AGENT_DIR") or os.path.expanduser("~/.pi/agent"))
     )
-    return os.path.join(os.path.expanduser(base_agent_dir), "sessions", f"*{glob.escape(slug)}*", "*.jsonl")
+    if not explicit_override:
+        dir_pattern = f"--{glob.escape(slug)}--"
+    elif slug.startswith("--") and slug.endswith("--") and len(slug) > 4:
+        dir_pattern = glob.escape(slug)
+    else:
+        trimmed = slug.strip("-")
+        dir_pattern = f"*-{glob.escape(trimmed)}--" if trimmed else f"--{glob.escape(slug)}--"
+    return os.path.join(os.path.expanduser(base_agent_dir), "sessions", dir_pattern, "*.jsonl")
 
 # The extension's spawn log (issue #489). It is cwd-local: it lives where the
 # extension runs (the cockpit), so a worktree does not have one and the reconcile
@@ -1141,11 +1158,12 @@ def run_project_slug_selftest():
             "; ".join(prec_problems) or "flag > env > derived verified",
         ))
 
-        # 3. Real glob isolation under a temp PI_CODING_AGENT_DIR with two distinct checkouts.
+        # 3. Real glob isolation under a temp PI_CODING_AGENT_DIR, including prefix-related sibling checkouts
+        # (`brl-subagent` must NEVER overmatch `brl-subagent-dev`).
         with tempfile.TemporaryDirectory() as tmp:
             sessions_root = Path(tmp) / "sessions"
-            dir_a = sessions_root / "--home-alice-repo-a--"
-            dir_b = sessions_root / "--home-alice-repo-b--"
+            dir_a = sessions_root / "--home-alice-brl-subagent--"
+            dir_b = sessions_root / "--home-alice-brl-subagent-dev--"
             dir_a.mkdir(parents=True)
             dir_b.mkdir(parents=True)
             log_a = dir_a / "s1.jsonl"
@@ -1153,21 +1171,32 @@ def run_project_slug_selftest():
             log_a.write_text("{}\n", encoding="utf-8")
             log_b.write_text("{}\n", encoding="utf-8")
 
-            glob_a = resolve_session_glob(None, env={"PI_CODING_AGENT_DIR": tmp},
-                                          repo_root="/home/alice/repo-a")
-            glob_b = resolve_session_glob("home-alice-repo-b", env={"PI_CODING_AGENT_DIR": tmp},
-                                          repo_root="/home/alice/repo-a")
-            matched_a = sorted(glob.glob(glob_a))
-            matched_b = sorted(glob.glob(glob_b))
+            glob_derived_a = resolve_session_glob(None, env={"PI_CODING_AGENT_DIR": tmp},
+                                                  repo_root="/home/alice/brl-subagent")
+            glob_derived_b = resolve_session_glob(None, env={"PI_CODING_AGENT_DIR": tmp},
+                                                  repo_root="/home/alice/brl-subagent-dev")
+            glob_override_a = resolve_session_glob("brl-subagent", env={"PI_CODING_AGENT_DIR": tmp},
+                                                   repo_root="/home/alice/brl-subagent-dev")
+            glob_override_b = resolve_session_glob("home-alice-brl-subagent-dev",
+                                                   env={"PI_CODING_AGENT_DIR": tmp},
+                                                   repo_root="/home/alice/brl-subagent")
+            matched_derived_a = sorted(glob.glob(glob_derived_a))
+            matched_derived_b = sorted(glob.glob(glob_derived_b))
+            matched_override_a = sorted(glob.glob(glob_override_a))
+            matched_override_b = sorted(glob.glob(glob_override_b))
             glob_problems = []
-            if matched_a != [str(log_a)]:
-                glob_problems.append(f"repo-a matched {matched_a!r}")
-            if matched_b != [str(log_b)]:
-                glob_problems.append(f"--project override matched {matched_b!r}")
+            if matched_derived_a != [str(log_a)]:
+                glob_problems.append(f"derived brl-subagent overmatched: {matched_derived_a!r}")
+            if matched_derived_b != [str(log_b)]:
+                glob_problems.append(f"derived brl-subagent-dev matched: {matched_derived_b!r}")
+            if matched_override_a != [str(log_a)]:
+                glob_problems.append(f"--project brl-subagent overmatched: {matched_override_a!r}")
+            if matched_override_b != [str(log_b)]:
+                glob_problems.append(f"--project full slug matched: {matched_override_b!r}")
             checks.append((
-                "resolve_session_glob isolates sessions per checkout path and honours --project override",
+                "resolve_session_glob isolates prefix-related checkouts (brl-subagent vs brl-subagent-dev) and honours --project",
                 not glob_problems,
-                "; ".join(glob_problems) or "2 checkouts isolated cleanly",
+                "; ".join(glob_problems) or "prefix-related checkouts isolated cleanly",
             ))
     except Exception as exc:  # noqa: BLE001 — named selftest failure
         checks.append(("project-slug derivation", False, f"{type(exc).__name__}: {exc}"))
