@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 0009430 (2026-12-31)
-In flight: #737 — C1 brief revised after 2 critique rounds; awaiting user verification of the brief before implementer dispatch
+In flight: #737 — implementation in flight (impl-737, agent c7e70912, branch feat/737-live-budget-circuit-breaker)
 Next action: #737 (open)
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
