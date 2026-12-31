@@ -492,6 +492,37 @@ describe("F11 — persistence-failure containment", () => {
 		expect(mocks.session.abort).not.toHaveBeenCalled();
 	});
 
+	it("cleans liveBudget, abort callback and subscription when settleCancelledRetry finalization throws", async () => {
+		const { armRetry, cancelArmedRetry } = await import("../retry-armed");
+		const { pi, sessionEntries } = makePi();
+		const ctx = makeCtx(sessionEntries);
+		const state = new SessionState();
+		pi.appendEntry.mockImplementation((type: string, data: Record<string, unknown>) => {
+			if (type === "brl-subagent-run" && data.status === "failed") {
+				throw new Error("cancelled-retry terminal write failed");
+			}
+			sessionEntries.push({ type: "custom", customType: type, data: { ...data } });
+		});
+		const sourceId = "11111111-1111-4111-8111-111111111111";
+		expect(armRetry({ parentId: sourceId, attempt: 2, armedAt: new Date().toISOString() })).toBe(true);
+		expect(cancelArmedRetry(sourceId, 2)).toBe("cancelled");
+
+		const agent = await spawnBackgroundSession(pi as never, ctx, {
+			task: "cancelled retry",
+			budgetState: state,
+			effectiveSessionLimit: 0,
+			resumeOf: sourceId,
+			attempt: 2,
+			retryCause: "transport",
+		});
+		expect(agent.status).toBe("stopped");
+		expect(state.liveBudget.size).toBe(0);
+		expect(mocks.listeners).toHaveLength(0);
+		mocks.session.abort.mockClear();
+		state.broadcastBudgetBreach({ kind: "session_cost", observed: 2, limit: 1 });
+		expect(mocks.session.abort).not.toHaveBeenCalled();
+	});
+
 	it("keeps liveBudget and subscription fail-closed after a deadline snapshot and reflects post-deadline spend once", async () => {
 		const { pi, sessionEntries } = makePi();
 		const ctx = makeCtx(sessionEntries);

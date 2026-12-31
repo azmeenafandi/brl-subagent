@@ -3023,6 +3023,9 @@ export async function spawnBackgroundSession(
       );
     }
     agent._sessionRef = undefined;  // outside every try — cannot throw, must always run
+    // Issue #737: release the live budget entry, abort callback and subscription
+    // even when the cancelled-retry terminal write above threw.
+    releaseLiveBudget();
   };
 
   // Start transcript for this agent. Issue #447 (S2): a throw here used to
