@@ -108,6 +108,18 @@ predicates, and `## Facts` is the fourth part of the contract whose provenance a
 The worktree skill documents the format an author needs:
 [`../worktree/SKILL.md`](../worktree/SKILL.md), "Writing a brief".
 
+### Mirroring a settled milestone comment
+
+A settled GitHub milestone comment using the canonical four-part format (`## Want`, `## Facts`,
+`## Settled decisions`, `confirmed: YYYY-MM-DD by <name>`) can be mirrored verbatim into
+`briefs/<slug>.md` without rewriting — keep the settled wording rather than re-authoring it.
+
+### Optional Live Smoke Checklist
+
+Milestone briefs may add a short **Live Smoke Checklist** of 3–4 real-environment checks covering
+gaps mocked unit tests miss — for example a target repo with a non-gitignored `.pi/`, or live
+Kitty CSI-u Escape key behavior. Keep it optional and concrete; it is a brief section, not a gate.
+
 ## The refusal — the brief is what a code-writing dispatch may not skip
 
 The brief is not advice. A project that opts into `{"brl-subagent": {"processChecks": true}}` makes

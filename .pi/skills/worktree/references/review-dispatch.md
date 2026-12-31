@@ -145,6 +145,33 @@ watches the monitor and pings when done), **copies the reviewer's
 verifying it agrees with the final message rather than re-typing the verdict —
 and presents it for the user loop.
 
+## Cross-machine review record handoff (external / remote reviewer)
+
+An external or remote reviewer posts the record on the PR, and the local conductor pulls it into the
+private cache before running `merge-guard.sh`:
+
+1. **Remote reviewer — post the exact `scripts/review-record.mjs` output as a PR review comment.**
+   Use `gh pr review <n> --comment --body-file <root>/review-<n>/REVIEW_<n>.md`. Posting the
+   canonical `# Review record — PR #<n>` block as a comment is the handoff; GitHub refuses
+   `--approve` / `--request-changes` by the PR author's same account with HTTP 422, so the
+   disposition lives in the record block (`Verdict:`), not in the GitHub review state.
+2. **Local conductor — pull the latest canonical record into the private cache with one command:**
+
+   ```bash
+   node scripts/review-record.mjs --from-pr <n>
+   node scripts/review-record.mjs --from-pr <n> --new-head
+   ```
+
+   It fetches via `gh pr view <n> --json headRefOid,reviews,comments`, selects the latest
+   `# Review record — PR #<n>` review/comment, validates it through
+   `scripts/lib/record-fields.mjs` (PR number, verdict, `Risk class`, `Reviewed head` against the
+   PR's current head), and writes it atomically into `<root>/review-<n>/REVIEW_<n>.md` under the
+   same lock and `--new-head` supersede rules as the generator. A missing canonical record, a
+   malformed record, or a stale head exits non-zero and leaves any existing cache record
+   untouched. Pass `--new-head` when the cache already covers an older head.
+3. Run `bash .pi/skills/worktree/merge-guard.sh --check-record <root>/review-<n>/REVIEW_<n>.md --pr <n> --head <sha>`
+   (or the full gate) as usual.
+
 ## The review record is a contract — it is merge-gated
 
 `merge-guard.sh <pr> <record>` (lifecycle step 7) reads the record with a script, so the
@@ -197,6 +224,11 @@ script writes cannot fail the gate on a field rule. Do not re-type the fields, a
 field the gate reads, empty findings under `approve-with-nits`/`changes-requested`, a head
 change without `--new-head`, or a held lock), 2 bad invocation or unreadable inputs (including
 `--new-head` without `--findings` when no prior findings body exists).
+- **`--from-pr <n> [--new-head]`** pulls the latest canonical `# Review record — PR #<n>`
+review/comment from GitHub through `gh pr view`, validates it through
+`scripts/lib/record-fields.mjs`, and writes it atomically into the private cache under the same
+lock and supersede rules (see *Cross-machine review record handoff* above). A missing, malformed,
+or stale-head record exits non-zero and writes nothing.
 - **`--new-head`** is the only way to re-mint a record that already covers a DIFFERENT head:
 the old head is kept on a `Superseded head:` line, so a retry cannot silently mint a newer
 record. If `--findings` is omitted on `--new-head`, the prior record's findings body is carried

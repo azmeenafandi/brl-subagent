@@ -65,6 +65,19 @@ passes the PR's head as the expected provenance, so a report captured at another
 (`provenance-mismatch`), and a report whose count has no assertion results behind it is exit 2
 (`hollow-report`) — neither can become a passing `suite:` line.
 
+### Pre-handoff gate — behavioral PRs
+
+Before requesting review on a behavioral PR, run this sequence and paste the result into Evidence:
+
+```bash
+node scripts/suite-report.mjs --capture && node scripts/pr-evidence.mjs --apply --pr <n> && node scripts/pr-evidence.mjs --check --pr <n>
+```
+
+`--capture` refuses a dirty tree, so commit first. `--apply` rewrites the PR body's generated block
+from the tree, and `--check` must exit 0 before handoff — leaving a missing or stale block for the
+reviewer is merge-time rework (as on #712). The reviewer treats `--check --pr <n>` as Gate 0 and
+blocks Round 1 on a non-zero exit.
+
 **A hand-typed count is a process gap, not a style nit.** Outside the block, a line that
 states a count (`N files`, `N tests`, `N lines`) drifts as `unattributed-count`; quote an
 old value inside a fenced block or a blockquote instead. The `← <command>` half of each
@@ -95,6 +108,16 @@ an honest state while an unmarked claim is not. A review record cites these line
   surface, an unmerged sibling unit?
 - **Ramifications:** the one thing a future reader must know (ordering/invariant, or
   why a tempting alternative was rejected).
+
+### Budget and gate-override declarations
+
+When a PR spends past a budget or modifies a CI/budget/guard ceiling, declare it on a bare line so
+a reviewer can tell an authorized override from accidental gate weakening:
+
+- `Test budget: <reason>` — the existing convention for a test-flow over-allowance.
+- `Gate override: <symbol/threshold> — authorized by @<owner> (<reason>)` — whenever the PR
+  modifies a CI/budget/guard ceiling (for example `WALL_CEILING_MS`), naming the symbol or
+  threshold, the maintainer who authorized it, and why.
 
 ## 4. Issue linkage — mandatory
 
