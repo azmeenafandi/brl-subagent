@@ -83,6 +83,7 @@ import {
 	type EvaluatedDispatch,
 } from "./policy";
 import { formatPresetRestriction, formatToolRestriction } from "./presets";
+import { tightestSessionLimit } from "./budget";
 import { buildSubagentPrompt } from "./prompt";
 import { newDispatchIdentity } from "./recovery";
 import { clearInflightRun } from "./run-registry";
@@ -441,6 +442,7 @@ export function createBackgroundPipeline(
 			policy: EffectivePolicy;
 			policyEffective: EvaluatedDispatch;
 			policySnapshot?: SubagentRun["policy"];
+			effectiveSessionLimit: number;
 		};
 
 		const fanOutTasks: FanOutTask[] = [];
@@ -577,6 +579,10 @@ export function createBackgroundPipeline(
 				sandboxNetwork: unitEffective.sandboxNetwork,
 				policy: unitPolicy,
 				policyEffective: unitEffective,
+				effectiveSessionLimit: tightestSessionLimit([
+					effectiveSessionLimit,
+					effectiveSessionCostLimit(state.config.sessionCostLimit, unitPolicy).value,
+				]),
 				...(policySnapshot ? { policySnapshot } : {}),
 			});
 		}
@@ -627,6 +633,7 @@ export function createBackgroundPipeline(
 				sandbox: taskSandbox,
 				sandboxNetwork: taskSandboxNetwork,
 				policySnapshot: taskPolicySnapshot,
+				effectiveSessionLimit: taskEffectiveSessionLimit,
 			} = fanOutTasks[i];
 			// Issue #434: called with the dispatch's `unitShape`, which is
 			// "background" here — a detached unit's deadline is the legitimate
@@ -711,7 +718,7 @@ export function createBackgroundPipeline(
 					}),
 					sanitizeCwd: merged.effectiveCwd,
 					recoveryPosture: state.config.recovery,
-					effectiveSessionLimit,
+					effectiveSessionLimit: taskEffectiveSessionLimit,
 					...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
 					...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
 				});

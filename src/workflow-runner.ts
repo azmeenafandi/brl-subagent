@@ -25,6 +25,7 @@ import {
 	type EffectivePolicy,
 	type EvaluatedDispatch,
 } from "./policy";
+import { tightestSessionLimit } from "./budget";
 import { resolveDelivery, sendCompletionNotification, type CompletionMessagePayload, type CompletionStatus } from "./notify-completion";
 import { buildSubagentPrompt } from "./prompt";
 import { currentProcessOwner } from "./recovery";
@@ -489,6 +490,8 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 			...(d.force ? { force: true } : {}),
 			...(d.priorityExplicit !== false && d.priority ? { priority: d.priority } : {}),
 			...(d.timeout !== undefined ? { timeout: d.timeout } : {}),
+			...(d.maxRunCostUsd !== undefined ? { maxRunCostUsd: d.maxRunCostUsd } : {}),
+			...(d.maxTokens !== undefined ? { maxTokens: d.maxTokens } : {}),
 			...(d.systemPrompt !== undefined ? { systemPrompt: d.systemPrompt } : {}),
 			...(d.inheritSystemPrompt !== undefined ? { inheritSystemPrompt: d.inheritSystemPrompt } : {}),
 			...(d.tools ? { tools: d.tools } : {}),
@@ -545,6 +548,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 				policy?: EffectivePolicy;
 				policyEffective?: EvaluatedDispatch;
 				merged: MergedSubTaskParams;
+				effectiveSessionLimit: number;
 			}
 		>,
 		globalParams: {
@@ -589,6 +593,14 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 		let pendingSpawns = 0;
 		const hasGlobalCapacity = (): boolean =>
 			resolvedCap > 0 ? state.activeSubagents + pendingSpawns < resolvedCap : true;
+		// Issue #737: session-cap breach broadcast halts the workflow and wakes
+		// any loop parked in waitForSlotOrStop. Unregistered in finally.
+		const workflowBudgetKey = `workflow:${record.id}`;
+		const workflowBudgetAbort = (): void => {
+			active.stopped = true;
+			flushSlotWaiters(active);
+		};
+		state.registerBudgetAbort(workflowBudgetKey, workflowBudgetAbort);
 
 		try {
 			const sm = await deps.loadSessionManager();
@@ -756,7 +768,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 						sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
 						...(globalParams.resolvedDryRun && isLeaf ? { dryRun: true } : {}),
 						...(policySnapshot ? { policy: policySnapshot } : {}),
-						effectiveSessionLimit,
+						effectiveSessionLimit: unit.effectiveSessionLimit,
 						...(unit.merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: unit.merged.maxRunCostUsd } : {}),
 						...(unit.merged.maxTokens !== undefined ? { maxTokens: unit.merged.maxTokens } : {}),
 					});
@@ -781,6 +793,10 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 					if (wtState.record.repoRoot) node.repoRoot = wtState.record.repoRoot;
 				}
 				releaseReservedSlot();
+
+				// Issue #737: re-check after the spawn await — a sibling session-cap
+				// breach may have tripped while startBackgroundAgent was pending.
+				haltIfSessionBreached();
 
 				// P1-4: If stopWorkflow ran while startBackgroundAgent was awaiting,
 				// stop the newly spawned child immediately instead of orphaning it.
@@ -855,9 +871,13 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 				if (result?.usage) node.usage = result.usage;
 
 				if (failed) {
-					node.status = settledAgent.status === "stopped" ? "stopped" : "failed";
+					const nodeErrorCategory = result?.errorCategory ?? settledAgent.errorCategory ?? "exit_error";
+					node.status =
+						settledAgent.status === "stopped" && nodeErrorCategory !== "budget_exceeded"
+							? "stopped"
+							: "failed";
 					node.errorMessage = result?.errorMessage ?? settledAgent.error ?? "Node failed";
-					node.errorCategory = result?.errorCategory ?? settledAgent.errorCategory ?? "exit_error";
+					node.errorCategory = nodeErrorCategory;
 					persistRecord(record);
 					markTransitiveDependentsSkipped(record, node.id);
 				} else {
@@ -915,7 +935,9 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 				record.status = "stopped";
 			} else if (record.nodes.some((n) => n.status === "failed" || n.status === "stopped" || n.status === "skipped")) {
 				record.status = "failed";
-				const firstFailed = record.nodes.find((n) => n.status === "failed");
+				const firstFailed = record.nodes.find(
+					(n) => n.status === "failed" || n.errorCategory === "budget_exceeded",
+				);
 				if (firstFailed?.errorMessage) {
 					record.errorMessage = `Node "${firstFailed.id}" failed: ${firstFailed.errorMessage}`;
 				}
@@ -945,6 +967,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 			persistRecord(record);
 			emitTerminalWake(record);
 		} finally {
+			state.unregisterBudgetAbort(workflowBudgetKey, workflowBudgetAbort);
 			activeWorkflows.delete(record.id);
 			if (activeWorkflows.size === 0) unsubscribeListeners();
 		}
@@ -995,6 +1018,9 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 		});
 		if (!pro.ok) return pro.error;
 		const { globalParams, resolvedCwd } = pro;
+		const sessionLimitForPolicy = (policy: EffectivePolicy | undefined): number =>
+			policy ? effectiveSessionCostLimit(state.config.sessionCostLimit, policy).value : 0;
+		const modeEffectiveSessionLimit = sessionLimitForPolicy(pro.policy);
 
 		const approvalRejected = rejectApprovalAlwaysInBackground(globalParams.resolvedApprovalMode);
 		if (approvalRejected) return approvalRejected;
@@ -1112,6 +1138,10 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 			params.thinkingLevel !== undefined
 				? (params.thinkingLevel as WorkflowDispatchSnapshot["thinkingLevel"])
 				: undefined;
+		const dispatchCaps: Pick<WorkflowDispatchSnapshot, "maxRunCostUsd" | "maxTokens"> = {
+			...(globalParams.maxRunCostUsd !== undefined ? { maxRunCostUsd: globalParams.maxRunCostUsd } : {}),
+			...(globalParams.maxTokens !== undefined ? { maxTokens: globalParams.maxTokens } : {}),
+		};
 
 		const record: WorkflowRecord = existingRecord
 			? {
@@ -1122,6 +1152,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 					completedAt: undefined,
 					interruptedAt: undefined,
 					errorMessage: undefined,
+					dispatch: { ...existingRecord.dispatch, ...dispatchCaps },
 					nodes: existingRecord.nodes.map((n) =>
 						n.status === "completed"
 							? n
@@ -1172,6 +1203,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 						...(params.noBuiltinTools !== undefined ? { noBuiltinTools: params.noBuiltinTools } : {}),
 						...(params.outputFile ? { outputFile: params.outputFile } : {}),
 						...(params.outputSchema ? { outputSchema: params.outputSchema } : {}),
+						...dispatchCaps,
 					},
 					nodes:
 						kind === "chain"
@@ -1221,6 +1253,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 				policy?: EffectivePolicy;
 				policyEffective?: EvaluatedDispatch;
 				merged: MergedSubTaskParams;
+				effectiveSessionLimit: number;
 			}
 		>();
 		for (let i = 0; i < unitPass.units.length; i++) {
@@ -1238,12 +1271,19 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 				policy: u.policy,
 				policyEffective: u.policyEffective,
 				merged: u.merged,
+				effectiveSessionLimit: tightestSessionLimit([
+					modeEffectiveSessionLimit,
+					sessionLimitForPolicy(u.policy),
+				]),
 			});
 		}
 
 		// Launch async orchestrator loop without blocking the delegate_task call.
 		void piArg;
-		const effectiveSessionLimit = effectiveSessionCostLimit(state.config.sessionCostLimit, pro.policy).value;
+		const workflowEffectiveSessionLimit = tightestSessionLimit([
+			modeEffectiveSessionLimit,
+			...unitPass.units.map((u) => sessionLimitForPolicy(u.policy)),
+		]);
 		void runWorkflowLoop(
 			ctx,
 			record,
@@ -1260,7 +1300,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 			},
 			subagentModel,
 			guard,
-			effectiveSessionLimit,
+			workflowEffectiveSessionLimit,
 		);
 
 		const policyNote = formatPolicyNotesFor(unitPass.units.map((u) => u.policyEffective?.applied ?? []));
@@ -1331,6 +1371,8 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 			...(overrideParams.gitMode !== undefined ? { gitMode: overrideParams.gitMode } : {}),
 			...(overrideParams.worktreePolicy !== undefined ? { worktreePolicy: overrideParams.worktreePolicy } : {}),
 			...(overrideParams.force !== undefined ? { force: overrideParams.force } : {}),
+			...(overrideParams.maxRunCostUsd !== undefined ? { maxRunCostUsd: overrideParams.maxRunCostUsd } : {}),
+			...(overrideParams.maxTokens !== undefined ? { maxTokens: overrideParams.maxTokens } : {}),
 			background: true,
 		};
 		return prepareAndLaunch(piArg, ctx, rebuiltParams, existing.kind, guard, existing);

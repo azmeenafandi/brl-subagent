@@ -113,6 +113,8 @@ export interface WorkflowDispatchSnapshot {
 	priority?: Priority;
 	priorityExplicit?: boolean;
 	timeout?: number;
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 	systemPrompt?: string;
 	inheritSystemPrompt?: boolean;
 	tools?: string[];

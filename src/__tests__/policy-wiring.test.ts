@@ -680,6 +680,68 @@ describe("policy wiring falsifiers (#704 Unit 2)", () => {
 		expect(h.runSubagent).not.toHaveBeenCalled();
 	});
 
+	it("applies per-unit policy maxCostUsd to foreground multi-unit dispatches and background fan-out", async () => {
+		await startSession({ maxParallel: 4, approvalMode: "writes", sessionCostLimit: 5 });
+		const tightDir = join(env.testCwd, "unit-tight");
+		const looseDir = join(env.testCwd, "unit-loose");
+		mkdirSync(tightDir, { recursive: true });
+		mkdirSync(looseDir, { recursive: true });
+		writeJson(join(tightDir, ".pi", "brl-subagent", "policy.json"), {
+			version: 1,
+			maxCostUsd: 1,
+		});
+		const foregroundLimits = () =>
+			h.runSubagent.mock.calls.map(
+				(call) => (call[18] as { effectiveSessionLimit: number }).effectiveSessionLimit,
+			);
+
+		const parallel = await execute({
+			background: false,
+			tasks: [
+				{ task: "tight unit", cwd: tightDir },
+				{ task: "loose unit", cwd: looseDir },
+			],
+		});
+		expect(parallel.isError).toBeFalsy();
+		expect(foregroundLimits()).toEqual([1, 5]);
+		h.runSubagent.mockClear();
+
+		const chain = await execute({
+			background: false,
+			chain: [
+				{ task: "tight unit", cwd: tightDir },
+				{ task: "loose unit", cwd: looseDir },
+			],
+		});
+		expect(chain.isError).toBeFalsy();
+		expect(foregroundLimits()).toEqual([1, 5]);
+		h.runSubagent.mockClear();
+
+		const graph = await execute({
+			background: false,
+			graph: [
+				{ id: "a", task: "tight unit", cwd: tightDir },
+				{ id: "b", task: "loose unit", cwd: looseDir },
+			],
+		});
+		expect(graph.isError).toBeFalsy();
+		expect(foregroundLimits().sort((a, b) => a - b)).toEqual([1, 5]);
+
+		h.spawnBackgroundSession.mockClear();
+		const fanOut = await executeBg({
+			background: true,
+			tasks: [
+				{ task: "tight unit", cwd: tightDir },
+				{ task: "loose unit", cwd: looseDir },
+			],
+		});
+		expect(fanOut.isError).toBeFalsy();
+		const spawnLimits = h.spawnBackgroundSession.mock.calls.map(
+			(call) => (call[2] as { effectiveSessionLimit?: number }).effectiveSessionLimit,
+		);
+		expect(spawnLimits).toEqual([1, 5]);
+	});
+
 	it("unit retry re-adopts a policy floor instead of restoring a config-derived sandbox as explicit", async () => {
 		await startSession({ sandbox: "os", approvalMode: "writes" });
 		writePolicy("repo", { version: 1, minSandbox: "docker" });
