@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 0009430 (2026-12-31)
-In flight: #737 — final nit fixes in flight (impl-737-r3, agent bd8fa3d3, PR #741 head eab1567); external review next
+In flight: #737 — final nits fixed at b0d207f; awaiting maintainer external LLM review (PR #741)
 Next action: #737 (open)
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
