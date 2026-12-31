@@ -570,6 +570,14 @@ describe("F14 — validation fail-closed", () => {
 		},
 	);
 
+	it("prefixed per-unit budget validation error carries the prefix exactly once", () => {
+		const err = invalidBudgetCapsRejection({ maxRunCostUsd: 0 }, 'Task 1 ("foo")');
+		expect(err?.isError).toBe(true);
+		const text = err?.content[0].text ?? "";
+		expect(text).toContain('Task 1 ("foo"): Invalid maxRunCostUsd');
+		expect(text.match(/Task 1/g) ?? []).toHaveLength(1);
+	});
+
 	it("rejects invalid preset frontmatter caps at load-time validation", () => {
 		expect(validatePreset({ name: "p", maxRunCostUsd: "0" }, "p.md").join(" ")).toContain("maxRunCostUsd");
 		expect(validatePreset({ name: "p", maxRunCostUsd: "nope" }, "p.md").join(" ")).toContain("maxRunCostUsd");

@@ -458,7 +458,7 @@ export function invalidBudgetCapsRejection(
 	prefix?: string,
 ): ToolResult<undefined> | undefined {
 	const error = validateBudgetCaps(caps, prefix);
-	return error ? rejection(`${prefix ? `${prefix}: ` : ""}${error}`) : undefined;
+	return error ? rejection(error) : undefined;
 }
 
 // ── Gate 0b: worktree mode & policy guards ──────────────────────────────
