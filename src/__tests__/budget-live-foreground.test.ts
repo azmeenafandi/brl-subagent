@@ -11,8 +11,11 @@ import { runSubagent, usageTotalsFrom } from "../runner";
 import {
 	checkRunBudget,
 	formatBudgetBreach,
+	mergeUsageGroups,
 	parseCapsFrontmatter,
+	sumUsageGroups,
 	validateBudgetCaps,
+	usageGroupsFromSession,
 	usageTotalsFrom as budgetUsageTotalsFrom,
 } from "../budget";
 import { gateSessionCost, invalidBudgetCapsRejection, validateUnitPrePass } from "../prelude";
@@ -489,6 +492,31 @@ describe("F9 — settlement continuity and single contribution", () => {
 		expect(budgetUsageTotalsFrom([oldMsg, newMsg], [], "p/m").cost).toBeCloseTo(0.07, 10);
 		// The runner re-export is the same implementation.
 		expect(usageTotalsFrom([newMsg], entries, "p/m").cost).toBeCloseTo(0.07, 10);
+	});
+
+	it("folds raw message entries plus unmatched live messages, deduping by identity and turn identity", () => {
+		const raw = { role: "assistant", provider: "p", model: "m", timestamp: 100, usage: hostUsage(0.03) };
+		const clone = { ...raw, content: [{ type: "text", text: "edited" }] };
+		const live = { role: "assistant", provider: "p", model: "m", timestamp: 200, usage: hostUsage(0.05) };
+		const entries = [{ type: "message", message: raw }];
+
+		// A projected clone of the raw turn (turn identity) is not double-counted,
+		// while the live message_end turn with no raw entry yet IS counted.
+		const totals = budgetUsageTotalsFrom([clone, live], entries, "p/m");
+		expect(totals.cost).toBeCloseTo(0.08, 10);
+		expect(totals.turns).toBe(2);
+
+		// Same-object identity dedupe.
+		expect(budgetUsageTotalsFrom([raw, live], entries, "p/m").cost).toBeCloseTo(0.08, 10);
+		// The footer groups agree with the unified fold.
+		expect(sumUsageGroups(usageGroupsFromSession([clone, live], entries, "p/m")).cost).toBeCloseTo(0.08, 10);
+
+		// Merge helper sums carried + current groups by provider/model.
+		const merged = mergeUsageGroups(
+			usageGroupsFromSession([raw], entries, "p/m"),
+			usageGroupsFromSession([live], [], "p/m"),
+		);
+		expect(sumUsageGroups(merged).cost).toBeCloseTo(0.08, 10);
 	});
 });
 

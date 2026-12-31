@@ -233,7 +233,63 @@ function foldMessageUsage(
 	}
 }
 
-/** Fold a unified source list: raw message entries exclusively when present, else projected messages. */
+/** Stable turn identity for a message when it carries one (used to dedupe raw vs projected). */
+function messageIdentity(msg: Record<string, unknown>): string | undefined {
+	const role = nonEmptyString(msg.role);
+	if (!role) return undefined;
+	if (typeof msg.timestamp === "number" && Number.isFinite(msg.timestamp)) {
+		return `${role}\u0000${msg.timestamp}\u0000${nonEmptyString(msg.toolCallId) ?? ""}`;
+	}
+	return undefined;
+}
+
+/**
+ * Fold source messages: raw session message entries plus any projected messages
+ * they do not already represent (object identity or turn identity). A live
+ * `message_end` turn may not have its `entry_appended` record yet, so selecting
+ * raw entries exclusively would silently drop it.
+ */
+function resolveMessageSource(
+	messages: ReadonlyArray<unknown> | undefined,
+	entries: ReadonlyArray<unknown> | undefined,
+): unknown[] {
+	const rawMessages = messageEntries(entries);
+	if (rawMessages.length === 0) return [...(messages ?? [])];
+	if (!messages || messages.length === 0) return rawMessages;
+	const combined: unknown[] = [...rawMessages];
+	const rawObjects = new Set<unknown>(rawMessages);
+	const rawIdentityCounts = new Map<string, number>();
+	for (const raw of rawMessages) {
+		if (!isRecord(raw)) continue;
+		const identity = messageIdentity(raw);
+		if (identity) rawIdentityCounts.set(identity, (rawIdentityCounts.get(identity) ?? 0) + 1);
+	}
+	for (const msg of messages) {
+		if (rawObjects.has(msg)) {
+			if (isRecord(msg)) {
+				const identity = messageIdentity(msg);
+				if (identity) {
+					rawIdentityCounts.set(identity, Math.max(0, (rawIdentityCounts.get(identity) ?? 0) - 1));
+				}
+			}
+			continue;
+		}
+		if (isRecord(msg)) {
+			const identity = messageIdentity(msg);
+			if (identity) {
+				const remaining = rawIdentityCounts.get(identity) ?? 0;
+				if (remaining > 0) {
+					rawIdentityCounts.set(identity, remaining - 1);
+					continue;
+				}
+			}
+		}
+		combined.push(msg);
+	}
+	return combined;
+}
+
+/** Fold a unified source list: raw message entries plus unmatched projected messages. */
 function foldSources(
 	messages: ReadonlyArray<unknown> | undefined,
 	entries: ReadonlyArray<unknown> | undefined,
@@ -241,8 +297,7 @@ function foldSources(
 	log?: Logger,
 ): Map<string, GroupSlot> {
 	const groups = new Map<string, GroupSlot>();
-	const rawMessages = messageEntries(entries);
-	const messageSource = rawMessages.length > 0 ? rawMessages : messages;
+	const messageSource = resolveMessageSource(messages, entries);
 	const attribution = provenanceAttribution(messageSource, fallbackModel);
 	foldMessageUsage(groups, messageSource, attribution, log);
 	for (const entry of entries ?? []) {
@@ -317,8 +372,7 @@ export function usageTotalsFrom(
 		totals.cost += group.usage.cost.total;
 		totals.tokens += group.usage.totalTokens;
 	}
-	const rawMessages = messageEntries(entries);
-	const messageSource = rawMessages.length > 0 ? rawMessages : (messages ?? []);
+	const messageSource = resolveMessageSource(messages, entries);
 	for (const msg of messageSource) {
 		if (!isRecord(msg) || msg.role !== "assistant" || !msg.usage) continue;
 		totals.turns++;
@@ -354,9 +408,37 @@ export function isEmptyUsageGroups(groups: ReadonlyArray<SubagentUsageGroup>): b
 	return groups.length === 0;
 }
 
+/** Sum multiple group lists by (provider, model) — used to carry usage across timeout retries. */
+export function mergeUsageGroups(
+	...lists: ReadonlyArray<ReadonlyArray<SubagentUsageGroup>>
+): SubagentUsageGroup[] {
+	const groups = new Map<string, GroupSlot>();
+	for (const list of lists) {
+		for (const group of list) {
+			if (!isRecord(group)) continue;
+			foldUsage(
+				groups,
+				nonEmptyString(group.provider) ?? "unknown",
+				nonEmptyString(group.model) ?? "unknown",
+				group.usage,
+			);
+		}
+	}
+	return finalizeGroups(groups);
+}
+
 // ---------------------------------------------------------------------------
 // Live budget entries and breaches
 // ---------------------------------------------------------------------------
+
+export interface LiveBudgetUsage {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	turns: number;
+	groups: SubagentUsageGroup[];
+}
 
 export interface LiveBudgetEntry {
 	cost: number;
@@ -367,6 +449,8 @@ export interface LiveBudgetEntry {
 	maxTokens?: number;
 	/** Frozen after a failed snapshot write — fail-closed until settle/reset. */
 	frozen?: boolean;
+	/** Foreground usage carry for a same-runId timeout retry. */
+	usage?: LiveBudgetUsage;
 }
 
 export type BudgetBreachKind = "run_cost" | "run_tokens" | "session_cost";
