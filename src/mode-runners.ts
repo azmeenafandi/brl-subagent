@@ -45,7 +45,8 @@ import {
 	resolveModeModel,
 	validateUnitPrePass,
 } from "./prelude";
-import { buildRunPolicySnapshot, tightestConcurrencyPolicy, type EffectivePolicy } from "./policy";
+import { buildRunPolicySnapshot, effectiveSessionCostLimit, tightestConcurrencyPolicy, type EffectivePolicy } from "./policy";
+import { tightestSessionLimit } from "./budget";
 import { buildSubagentPrompt, describePromptMode } from "./prompt";
 import { currentProcessOwner } from "./recovery";
 import { runSubagent } from "./runner";
@@ -447,6 +448,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			hasPerUnitOutputSchema: anyUnitHasOutputSchema(chainSteps),
 		});
 		if (!pro.ok) return pro.error;
+		const effectiveSessionLimit = effectiveSessionCostLimit(state.config.sessionCostLimit, pro.policy).value;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
 		const originalSandboxForRetry = explicitOriginalParamsSandbox(params, globalParams);
 
@@ -562,6 +564,10 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			for (let i = 0; i < chainSteps.length; i++) {
 				const step = chainSteps[i];
 				const unit = stepPass.units[i];
+				const unitEffectiveSessionLimit = tightestSessionLimit([
+					effectiveSessionLimit,
+					unit.policy ? effectiveSessionCostLimit(state.config.sessionCostLimit, unit.policy).value : 0,
+				]);
 				const isLeaf = i === chainSteps.length - 1;
 
 				// Merge params for this step
@@ -787,6 +793,13 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 									...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
 								}
 							: undefined,
+						{
+							state,
+							ctx,
+							effectiveSessionLimit: unitEffectiveSessionLimit,
+							...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
+							...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
+						},
 					);
 
 					if (worktreeHandle) {
@@ -1041,6 +1054,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			hasPerUnitOutputSchema: anyUnitHasOutputSchema(taskList),
 		});
 		if (!pro.ok) return pro.error;
+		const effectiveSessionLimit = effectiveSessionCostLimit(state.config.sessionCostLimit, pro.policy).value;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
 		const originalSandboxForRetry = explicitOriginalParamsSandbox(params, globalParams);
 
@@ -1139,6 +1153,10 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			unitRepoRoot: string | undefined,
 		): Promise<boolean> => {
 			const unit = taskPass.units[index];
+			const unitEffectiveSessionLimit = tightestSessionLimit([
+				effectiveSessionLimit,
+				unit.policy ? effectiveSessionCostLimit(state.config.sessionCostLimit, unit.policy).value : 0,
+			]);
 			const declaredTimeout = merged.timeout;
 
 			// Issue #434: the unit projection of the dispatch pre-flight. Applied
@@ -1320,6 +1338,13 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 								...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
 							}
 						: undefined,
+					{
+						state,
+						ctx,
+						effectiveSessionLimit: unitEffectiveSessionLimit,
+						...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
+						...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
+					},
 				);
 
 				if (worktreeHandle) {
@@ -1605,6 +1630,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			},
 		});
 		if (!pro.ok) return pro.error;
+		const effectiveSessionLimit = effectiveSessionCostLimit(state.config.sessionCostLimit, pro.policy).value;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
 		const originalSandboxForRetry = explicitOriginalParamsSandbox(params, globalParams);
 
@@ -1784,6 +1810,10 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 
 					const merged = mergeSubTaskParams(globalParams, subTaskParams, state.config.maxThinkingLevel);
 					const unit = nodeUnits.get(graphTask.id);
+					const unitEffectiveSessionLimit = tightestSessionLimit([
+						effectiveSessionLimit,
+						unit?.policy ? effectiveSessionCostLimit(state.config.sessionCostLimit, unit.policy).value : 0,
+					]);
 					// Issue #222: the node's OWN validated cwd (pre-pass);
 					// resolvedCwd (the mode-level cwd) is the guaranteed
 					// fallback, so a node that declares none still resolves.
@@ -2053,6 +2083,13 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 										...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
 									}
 								: undefined,
+							{
+								state,
+								ctx,
+								effectiveSessionLimit: unitEffectiveSessionLimit,
+								...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
+								...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
+							},
 						);
 
 						let nodeCommitSha: string | undefined;

@@ -15,6 +15,7 @@ Read the **Quick jump** table below first, then skip directly to the section you
 | Handle background wakes, avoid polling, verify run status | Wake contract, `completionNotify`, `get_subagent_result` | [Completion wakes and status](#completion-wakes-and-status) |
 | Set timeouts, retry failed/interrupted runs, resume workflows | `timeout`, `retryRunId`, `resumeWorkflowId`, `retryOnTimeout` | [Deadlines and retries](#deadlines-and-retries) |
 | Pick presets, templates, approval mode, or check pre-flight guards | `preset`, `template`, `approvalMode`, `force` | [Presets, templates, and defaults](#presets-templates-and-defaults) |
+| Bound spend or tokens per run, or understand live budget aborts | `maxRunCostUsd`, `maxTokens`, `sessionCostLimit`, `policy.json` | [Budget ceilings and live circuit breaker](#budget-ceilings-and-live-circuit-breaker) |
 
 ---
 
@@ -118,9 +119,21 @@ Use `sandbox` to isolate subagent execution. Both sandbox tiers **fail closed pr
 
 ---
 
+## Budget ceilings and live circuit breaker
+
+Pre-flight cost gating is backed by **live mid-run enforcement** for both foreground subprocesses and background SDK sessions:
+
+- **Session cap:** `sessionCostLimit` / Policy v1 `maxCostUsd` is checked against **uncapped settled session spend + live in-flight spend** across every active run in the session, using the tightest effective session limit across the current dispatch and all active runs. A session-cap breach aborts **all** in-flight runs with `errorCategory: "budget_exceeded"` and halts remaining durable workflow waves; new spawns are rejected while the breach holds. Raising the limit above settled spend or resetting the session recovers (no permanent latch).
+- **Per-run caps:** `maxRunCostUsd` (positive finite USD) and `maxTokens` (positive integer cumulative total tokens, counting assistant turns, toolResult usage, `type: "usage"` entries, and compaction/branch-summary usage) are accepted on `delegate_task` call level, per-unit `chain[]`/`tasks[]`/`graph[]` overrides, and preset frontmatter. Invalid values reject pre-spawn naming the field. A per-run breach aborts **only** that run.
+- **Abort behavior:** Foreground breaches take the deterministic hard-abort path (`SIGTERM` → grace → `SIGKILL`). Background breaches stamp `"budget_exceeded"`, persist a terminal snapshot carrying the observed spend/tokens, then call `session.abort()` with persistence and abort independently contained.
+- **Classification and retries:** `errorCategory: "budget_exceeded"` is never overwritten by the SDK's `"aborted"` stopReason, is counted as an SLA failure, and is **never** auto-retried by the transport-retry machinery. Declared `maxRunCostUsd`/`maxTokens` are retained in `originalParams` and restored by an explicit `retryRunId` retry. A foreground `retryOnTimeout` retry carries the prior attempt's spend into the same run total.
+- **Zero behavior change:** with `sessionCostLimit: 0`, no Policy v1 `maxCostUsd`, and neither per-run cap set, dispatch behavior and existing limits are unchanged.
+
+---
+
 ## Presets, templates, and defaults
 
-- **Presets (`preset`):** Prefer a preset when the task fits a standard role (`code-reviewer`, `security-auditor`, `test-engineer`, `tech-writer`, `debugger`, `refactorer`, `data-analyst`, `rapid-prototyper`, or `dev-agent` as fallback). Explicit parameters override preset defaults. Verify tool restrictions before combining read-only presets with `outputFile` (which requires `write`).
+- **Presets (`preset`):** Prefer a preset when the task fits a standard role (`code-reviewer`, `security-auditor`, `test-engineer`, `tech-writer`, `debugger`, `refactorer`, `data-analyst`, `rapid-prototyper`, or `dev-agent` as fallback). Explicit parameters override preset defaults. Verify tool restrictions before combining read-only presets with `outputFile` (which requires `write`). Presets may also declare `maxRunCostUsd` / `maxTokens` per-run budget ceilings.
 - **Templates (`template` + `params`):** Use for recurring task shapes.
 - **Approval modes (`approvalMode`):** `"auto"` (default; enables background defaults), `"writes"` (foreground default; auto-approves if explicitly forced to background), `"always"` (foreground only; rejected in background and `tasks` fan-out).
 - **Pre-flight guards:** `delegate_task` rejects `outputFile` without `write`, and rejects clear task/toolset mismatches (e.g., run/test/compile tasks without `bash`, exploration without `find`/`ls`/`grep`/`bash`; `force: true` overrides only the capability mismatch, never `outputFile` without `write`).

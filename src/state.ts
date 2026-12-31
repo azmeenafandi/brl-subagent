@@ -44,6 +44,14 @@ import {
 import { cleanupRuns } from "./history";
 import { drainPendingQueue } from "./concurrency";
 import { persistRunRecord, persistSettledRunRecord, type InflightRunKind } from "./run-registry";
+import {
+	checkRunBudget,
+	tightestSessionLimit,
+	type BudgetAbortCallback,
+	type BudgetBreach,
+	type LiveBudgetEntry,
+	type LiveBudgetUsage,
+} from "./budget";
 
 // ---------------------------------------------------------------------------
 // Live-monitor staleness sweep (issue #52 part 2)
@@ -238,6 +246,16 @@ export class SessionState {
 
 	/** Live subagent sessions for the monitor dashboard */
 	subagentSessions = new Map<string, LiveSubagent>();
+
+	/**
+	 * Issue #737: per-run live in-flight spend, keyed by run ID. One source of
+	 * truth for both foreground and background runs; cleared on settlement so a
+	 * run is represented exactly once (live entry OR persisted record).
+	 */
+	liveBudget = new Map<string, LiveBudgetEntry>();
+
+	/** Issue #737: active-run abort callbacks for session-cap broadcast. */
+	private budgetAbortCallbacks = new Map<string, BudgetAbortCallback>();
 
 	/**
 	 * Issue #133: multi-unit mode breakdown for the status bar — set by
@@ -744,6 +762,163 @@ export class SessionState {
 	// -------------------------------------------------------------------
 	// Reset
 	// -------------------------------------------------------------------
+	// -------------------------------------------------------------------
+	// Issue #737: live budget accounting and session-cap enforcement
+	// -------------------------------------------------------------------
+
+	/** Update one run's live cumulative spend (absolute values from the runner's fold). */
+	updateLiveBudget(
+		runId: string,
+		cost: number,
+		tokens: number,
+		opts: {
+			effectiveSessionLimit: number;
+			maxRunCostUsd?: number;
+			maxTokens?: number;
+			usage?: LiveBudgetUsage;
+		},
+	): LiveBudgetEntry {
+		const existing = this.liveBudget.get(runId);
+		const entry: LiveBudgetEntry = existing ?? {
+			cost: 0,
+			tokens: 0,
+			effectiveSessionLimit: opts.effectiveSessionLimit,
+		};
+		entry.effectiveSessionLimit = opts.effectiveSessionLimit;
+		if (opts.maxRunCostUsd !== undefined) entry.maxRunCostUsd = opts.maxRunCostUsd;
+		if (opts.maxTokens !== undefined) entry.maxTokens = opts.maxTokens;
+		if (!entry.frozen) {
+			entry.cost = Number.isFinite(cost) && cost >= 0 ? cost : 0;
+			entry.tokens = Number.isFinite(tokens) && tokens >= 0 ? tokens : 0;
+			if (opts.usage) entry.usage = opts.usage;
+		}
+		this.liveBudget.set(runId, entry);
+		return entry;
+	}
+
+	getLiveBudget(runId: string): LiveBudgetEntry | undefined {
+		return this.liveBudget.get(runId);
+	}
+
+	/** Freeze a live entry after a failed budget-snapshot write (fail-closed). */
+	freezeLiveBudget(runId: string): void {
+		const entry = this.liveBudget.get(runId);
+		if (entry) entry.frozen = true;
+	}
+
+	/** Settlement / cleanup: drop the live entry and its abort callback. */
+	clearLiveBudget(runId: string): void {
+		this.liveBudget.delete(runId);
+		this.budgetAbortCallbacks.delete(runId);
+	}
+
+	registerBudgetAbort(runId: string, callback: BudgetAbortCallback): void {
+		this.budgetAbortCallbacks.set(runId, callback);
+	}
+
+	unregisterBudgetAbort(runId: string, callback?: BudgetAbortCallback): void {
+		if (!callback || this.budgetAbortCallbacks.get(runId) === callback) {
+			this.budgetAbortCallbacks.delete(runId);
+		}
+	}
+
+	/** Session-cap breach broadcast: invoke every active run's abort callback. */
+	broadcastBudgetBreach(breach: BudgetBreach): void {
+		for (const callback of [...this.budgetAbortCallbacks.values()]) {
+			try {
+				callback(breach);
+			} catch (err) {
+				this.log?.warn("Budget abort callback failed", {
+					runId: breach.runId,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
+	}
+
+	/**
+	 * The uncapped settled cost: the same logical projection as
+	 * `getSessionTotalCost`, WITHOUT the `maxHistoryEntries` display prune, plus
+	 * one live-or-persisted representation per run id. A run that still has a
+	 * live entry (including a deadline snapshot waiting on its settle amendment)
+	 * counts its current live spend, floored by its persisted terminal snapshot
+	 * cost, so snapshot and live can never both count.
+	 */
+	getSharedSessionCost(ctx: ExtensionContext): number {
+		const logical = projectLogicalRuns(this.readRunEntries(ctx));
+		let total = 0;
+		const countedLive = new Set<string>();
+		for (const run of logical) {
+			if (run.status === "running") continue;
+			const persisted = Number.isFinite(run.cost) ? (run.cost ?? 0) : 0;
+			const live = this.liveBudget.get(run.id);
+			if (live) {
+				total += Math.max(persisted, live.cost);
+				countedLive.add(run.id);
+			} else {
+				total += persisted;
+			}
+		}
+		for (const [id, live] of this.liveBudget) {
+			if (countedLive.has(id)) continue;
+			total += live.cost;
+		}
+		return total;
+	}
+
+	/** The tightest session limit across the current dispatch and active live runs. */
+	reconciledSessionCostLimit(currentDispatchLimit: number): number {
+		const limits: number[] = [currentDispatchLimit];
+		for (const entry of this.liveBudget.values()) limits.push(entry.effectiveSessionLimit);
+		return tightestSessionLimit(limits);
+	}
+
+	/**
+	 * Shared session-cap check (pre-spawn gate + live runners). Returns the
+	 * breach when `shared total + additionalCost` strictly exceeds the reconciled
+	 * tightest effective session limit; 0 everywhere is unlimited.
+	 */
+	checkSessionBudget(input: {
+		ctx: ExtensionContext;
+		effectiveSessionLimit: number;
+		additionalCost?: number;
+		runId?: string;
+	}): BudgetBreach | undefined {
+		const limit = this.reconciledSessionCostLimit(input.effectiveSessionLimit);
+		if (limit <= 0) return undefined;
+		const observed = this.getSharedSessionCost(input.ctx) + (input.additionalCost ?? 0);
+		if (observed > limit) {
+			return { kind: "session_cost", observed, limit, ...(input.runId ? { runId: input.runId } : {}) };
+		}
+		return undefined;
+	}
+
+	/** Evaluate per-run and session budgets for one live run (session takes precedence). */
+	evaluateLiveBudget(input: {
+		runId: string;
+		ctx: ExtensionContext;
+		effectiveSessionLimit: number;
+	}): BudgetBreach | undefined {
+		const sessionBreach = this.checkSessionBudget({
+			ctx: input.ctx,
+			effectiveSessionLimit: input.effectiveSessionLimit,
+			runId: input.runId,
+		});
+		if (sessionBreach) return sessionBreach;
+		const entry = this.liveBudget.get(input.runId);
+		if (!entry) return undefined;
+		return checkRunBudget(input.runId, entry);
+	}
+
+	/** Session shutdown/reset: clear the live-spend map and abort-callback registry. */
+	clearBudgetState(): void {
+		this.liveBudget.clear();
+		this.budgetAbortCallbacks.clear();
+	}
+
+	// -------------------------------------------------------------------
+	// Reset
+	// -------------------------------------------------------------------
 
 	reset(): void {
 		this.config.model = undefined;
@@ -763,6 +938,7 @@ export class SessionState {
 		this.config.slaTrackingEnabled = false;
 		this.config.slaWindowSize = 50;
 		this.config.lastSLAMetrics = undefined;
+		this.clearBudgetState();
 	}
 }
 

@@ -1,4 +1,5 @@
 // Purpose: Background execution: SDK sessions (`createAgentSession`), agent records, timeouts, steering, and settle paths.
+import type { SessionState } from './state';
 import type { WorktreeRecord } from './worktree-state';
 import { randomUUID } from 'crypto';
 import { basename, dirname, join, resolve } from 'path';
@@ -31,6 +32,7 @@ import {
 	type WorktreePolicy,
 } from './types';
 import { sumUsageGroups, usageGroupsFromSession } from './runner';
+import { formatBudgetBreach, usageTotalsFrom, type BudgetBreach } from './budget';
 import * as eventBus from './event-bus';
 import * as transcript from './transcript';
 import { createEvent } from './event-bus';
@@ -1846,6 +1848,13 @@ export async function spawnBackgroundSession(
     sandboxNetwork?: boolean;
     /** Extra host read-only paths admitted into a sandbox. */
     sandboxReadOnlyPaths?: string[];
+    /** Issue #737: session live-spend registry. Omitted by legacy/test callers (no live enforcement). */
+    budgetState?: SessionState;
+    /** Issue #737: effective session cost limit for this dispatch (0 = unlimited). */
+    effectiveSessionLimit?: number;
+    /** Issue #737: per-run budget caps. */
+    maxRunCostUsd?: number;
+    maxTokens?: number;
   }
 ): Promise<BackgroundAgent> {
   // Serialize access to pi API to prevent concurrent import races
@@ -2392,6 +2401,21 @@ export async function spawnBackgroundSession(
    * so a second terminal call cannot append the run's spend twice.
    */
   let snapshot: SubagentRun | undefined;
+  /** Issue #737: live-budget subscription + cleanup. */
+  let unsubscribeBudget: (() => void) | undefined;
+  const budgetState: SessionState | undefined = params.budgetState;
+
+  /** Issue #737: a successful terminal write owns the run's single representation. */
+  const releaseLiveBudget = (): void => {
+    if (!budgetState) return;
+    budgetState.clearLiveBudget(id);
+    try {
+      unsubscribeBudget?.();
+    } catch {
+      // unsubscribe is best-effort cleanup
+    }
+    unsubscribeBudget = undefined;
+  };
 
   /**
    * Issue #648 (Q4/C): the child session's own entries. The child's footer sums
@@ -2536,6 +2560,7 @@ export async function spawnBackgroundSession(
         fullOutput: finalOutput || undefined,
       };
       persistSettledRunRecord(pi, amended, terminalUsageGroups());
+      releaseLiveBudget();
       // Issue #648 review r2: the latch is CONSUMED by the write that used it.
       // Leaving the snapshot set let a LATER terminal call (the catch-all after a
       // settle-handler step threw — a read-only transcript, a throwing emit) amend
@@ -2593,6 +2618,14 @@ export async function spawnBackgroundSession(
     persistSettledRunRecord(pi, entry, terminal?.snapshot ? [] : terminalUsageGroups(), {
       deferRetire: terminal?.deferRetire,
     });
+    // Issue #737 / round-1 minor: a deadline classification snapshot must keep
+    // the live entry and budget subscription fail-closed until the settle
+    // amendment or cleanup — a cooperative-abort-ignoring session may keep
+    // spending. A budget-breach snapshot IS the run's single representation, so
+    // it releases the live entry here.
+    if (!terminal?.snapshot || errorCategory === 'budget_exceeded') {
+      releaseLiveBudget();
+    }
     // Issue #453: set only AFTER the append resolved. A throwing write therefore
     // leaves `entryWritten === false`, so a later settle still classifies the run
     // instead of amending a record that was never written (mutant M3).
@@ -2869,6 +2902,9 @@ export async function spawnBackgroundSession(
         { error: thrownMessage(err) }));
     }
     agent._sessionRef = undefined;  // outside every try — cannot throw, must always run
+    // Issue #737 / round-2 P2: release the live budget entry, abort callback and
+    // subscription even when the pre-start terminal write above threw.
+    releaseLiveBudget();
     // STEP D (#546) — retire LAST, and only when the flip is durable. Retiring a
     // run whose record is still `running` is the whole defect: the registry entry
     // is the only thing a fresh process can read, so keeping it turns this crash
@@ -2987,6 +3023,9 @@ export async function spawnBackgroundSession(
       );
     }
     agent._sessionRef = undefined;  // outside every try — cannot throw, must always run
+    // Issue #737: release the live budget entry, abort callback and subscription
+    // even when the cancelled-retry terminal write above threw.
+    releaseLiveBudget();
   };
 
   // Start transcript for this agent. Issue #447 (S2): a throw here used to
@@ -3040,17 +3079,13 @@ export async function spawnBackgroundSession(
   const recordSessionUsage = (): void => {
     try {
       const messages = session.messages ?? [];
-      const groups = usageGroupsFromSession(messages, childEntries(), run.model);
-      const totals = sumUsageGroups(groups);
+      // Issue #737: ONE unified fold over raw entries + projected messages (raw
+      // message entries take precedence, so pre-compaction spend is counted and
+      // the projection is never double-counted). Live and settled agree by construction.
+      const totals = usageTotalsFrom(messages, childEntries(), run.model, log);
       const usage: UsageStats = { ...EMPTY_USAGE };
-      for (const msg of messages) {
-        if (msg.role !== 'assistant' || !msg.usage) continue;
-        // Issue #179 (D3): a turn is an assistant message that CARRIES usage —
-        // the same rule `accumulateUsage` applies, so "did nothing" stays 0.
-        usage.turns++;
-        const totalTokens = (msg.usage as { totalTokens?: number } | undefined)?.totalTokens;
-        if (totalTokens) usage.contextTokens = totalTokens;
-      }
+      usage.turns = totals.turns;
+      usage.contextTokens = totals.contextTokens;
       usage.input = totals.input;
       usage.output = totals.output;
       usage.cacheRead = totals.cacheRead;
@@ -3076,6 +3111,156 @@ export async function spawnBackgroundSession(
       // flip, the finalize, or the ref release.
     }
   };
+
+  // Issue #737: live budget enforcement over the subscribed SDK session. One
+  // unified fold over raw entries + projected messages, recomputed on every
+  // usage-bearing event; a breach stamps terminal classification, persists a
+  // snapshot carrying the observed breach values BEFORE aborting, and keeps
+  // persistence and abort independently contained.
+  const backgroundBudgetOpts = {
+    effectiveSessionLimit: params.effectiveSessionLimit ?? 0,
+    ...(params.maxRunCostUsd !== undefined ? { maxRunCostUsd: params.maxRunCostUsd } : {}),
+    ...(params.maxTokens !== undefined ? { maxTokens: params.maxTokens } : {}),
+  };
+  let budgetAborted = false;
+
+  const applyBackgroundBudgetBreach = (breach: BudgetBreach): void => {
+    if (!budgetState || budgetAborted) return;
+    budgetAborted = true;
+    const message = formatBudgetBreach(breach);
+    if (deadlineHandle) {
+      clearTimeout(deadlineHandle);
+      deadlineHandle = undefined;
+    }
+    try {
+      stampAgentKind(agent, 'budget_exceeded', 'error');
+    } catch {
+      // best-effort kind stamp
+    }
+    // Record usage BEFORE emitting subagent:stopped so listeners observe the
+    // breaching turn's usage, not the previous stale value.
+    try {
+      recordSessionUsage();
+    } catch {
+      // usage fold is best-effort; the snapshot still carries the last observed values
+    }
+    try {
+      updateAgentStatus(id, 'stopped', message);
+    } catch (err) {
+      safeLog(() =>
+        log.warn(`spawnBackgroundSession: budget record flip failed for ${id}`, {
+          error: thrownMessage(err),
+        }),
+      );
+    }
+    try {
+      transcript.completeTranscript(id, 'stopped');
+    } catch (err) {
+      safeLog(() =>
+        log.warn(`spawnBackgroundSession: budget transcript note failed for ${id}`, {
+          error: thrownMessage(err),
+        }),
+      );
+    }
+    // Persist the terminal budget SNAPSHOT before calling abort. On success the
+    // snapshot + live entry become ONE representation (finalizeRunEntry clears
+    // the live entry); on failure the live entry stays frozen (fail-closed).
+    try {
+      const snap = finalizeRunEntry('failed', message, {
+        stopReason: 'error',
+        errorCategory: 'budget_exceeded',
+        prune: false,
+        snapshot: true,
+      });
+      if (snap) {
+        snapshot = snap;
+      } else {
+        budgetState.freezeLiveBudget(id);
+      }
+    } catch (err) {
+      budgetState.freezeLiveBudget(id);
+      safeLog(() =>
+        log.warn(`spawnBackgroundSession: budget snapshot write failed for ${id}`, {
+          error: thrownMessage(err),
+        }),
+      );
+    }
+    // Independent of persistence above — exactly one abort attempt, a sync
+    // throw or rejected promise is logged and contained.
+    try {
+      const abortPromise = session.abort();
+      void Promise.resolve(abortPromise).catch((err: unknown) => {
+        log.warn(`spawnBackgroundSession: budget abort rejected for ${id}`, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    } catch (err) {
+      log.warn(`spawnBackgroundSession: budget abort failed to start for ${id}`, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const refreshBackgroundBudget = (): void => {
+    if (!budgetState) return;
+    try {
+      const totals = usageTotalsFrom(session.messages ?? [], childEntries(), run.model, log);
+      budgetState.updateLiveBudget(id, totals.cost, totals.tokens, backgroundBudgetOpts);
+      const liveRow = budgetState.subagentSessions.get(id);
+      if (liveRow) {
+        budgetState.updateLiveSubagent(id, liveRow.liveOutput, totals.input, totals.output);
+      }
+    } catch {
+      // live fold is best-effort; never crash the session event listener
+    }
+  };
+
+  const handleBackgroundBudgetEvent = (): void => {
+    if (!budgetState || budgetAborted) return;
+    // A deadline classification snapshot keeps the live entry + subscription
+    // fail-closed while the session may keep spending, so refresh the live fold
+    // even after `entryWritten`; the shared cost prefers this live entry over
+    // the snapshot (one representation per run). Breach handling does not run
+    // again after the deadline snapshot — that snapshot owns classification and
+    // is consumed by the settle amendment, not by a re-abort.
+    refreshBackgroundBudget();
+    if (entryWritten) return;
+    const breach = budgetState.evaluateLiveBudget({
+      runId: id,
+      ctx,
+      effectiveSessionLimit: backgroundBudgetOpts.effectiveSessionLimit,
+    });
+    if (!breach) return;
+    if (breach.kind === 'session_cost') {
+      budgetState.broadcastBudgetBreach(breach);
+    } else {
+      applyBackgroundBudgetBreach(breach);
+    }
+  };
+
+  if (budgetState) {
+    budgetState.updateLiveBudget(id, 0, 0, backgroundBudgetOpts);
+    budgetState.registerBudgetAbort(id, applyBackgroundBudgetBreach);
+    if (typeof session.subscribe === 'function') {
+      try {
+        unsubscribeBudget = session.subscribe((event: { type?: string }) => {
+          if (!event || typeof event.type !== 'string') return;
+          if (
+            event.type === 'message_end' ||
+            event.type === 'entry_appended' ||
+            event.type === 'compaction_end' ||
+            event.type === 'agent_settled'
+          ) {
+            handleBackgroundBudgetEvent();
+          }
+        });
+      } catch (err) {
+        log.warn(`spawnBackgroundSession: budget subscription failed for ${id}`, {
+          error: thrownMessage(err),
+        });
+      }
+    }
+  }
 
   // W4 (issue #28): git isolation — create a work branch BEFORE the prompt so
   // the background agent's file writes land on the branch, never on the
@@ -3322,7 +3507,12 @@ export async function spawnBackgroundSession(
     // deadline timeout ('Timed out after Xms' → 'timeout'); a user cancel
     // (stop_subagent) sets no error, so fall back to the honest user-abort
     // stamp (→ 'aborted') instead of the old ambiguous 'Aborted or timed out'.
-    finalizeRunEntry('failed', agent.error ?? SUBAGENT_ABORTED_MESSAGE, { stopReason });
+    finalizeRunEntry('failed', agent.error ?? SUBAGENT_ABORTED_MESSAGE, {
+      stopReason,
+      ...(agent.errorCategory === 'budget_exceeded'
+        ? { errorCategory: 'budget_exceeded' as ErrorCategory }
+        : {}),
+    });
   };
 
   // Issue #53: the settle handlers (.then/.catch below) run in promise
@@ -3379,6 +3569,9 @@ export async function spawnBackgroundSession(
       finalizeRunEntry(
         agent.status === 'completed' ? 'done' : 'failed',
         agent.error ?? SUBAGENT_ABORTED_MESSAGE,
+        agent.errorCategory === 'budget_exceeded'
+          ? { errorCategory: 'budget_exceeded' as ErrorCategory }
+          : undefined,
       );
       // Issue #31: the live session ref must not survive terminal paths —
       // including this catch-all, which fires when a settle handler throws.

@@ -62,6 +62,9 @@ import { createTerminalNotifier } from "./terminal-notifier";
 export function cleanupSessionState(state: SessionState): void {
 	// Clear all live subagent sessions
 	state.subagentSessions.clear();
+	// Issue #737: the live-spend map and abort-callback registry must not
+	// outlive the session.
+	state.clearBudgetState();
 	// Drop pending finalize claims too (PR #71 review: the claim set must
 	// not outlive the map it guards — a fresh session could otherwise
 	// no-op on an id a stale claim still remembers).

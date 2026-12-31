@@ -93,6 +93,7 @@ import {
 	formatValidationWarnings,
 	gateSessionCost,
 	invalidDryRunRejection,
+	invalidBudgetCapsRejection,
 	invalidOutputSchemaRejection,
 	invalidSandboxRejection,
 	invalidThinkingLevelRejection,
@@ -104,7 +105,14 @@ import {
 	validateSandboxPreflight,
 	validateWorktreePreflight,
 } from "./prelude";
-import { buildRunPolicySnapshot, effectiveMaxDepth, type EffectivePolicy, type EvaluatedDispatch, type RunPolicySnapshot } from "./policy";
+import {
+	buildRunPolicySnapshot,
+	effectiveMaxDepth,
+	effectiveSessionCostLimit,
+	type EffectivePolicy,
+	type EvaluatedDispatch,
+	type RunPolicySnapshot,
+} from "./policy";
 import { loadBuiltinPresets, formatPresetRestriction, formatToolRestriction } from "./presets";
 import { resolveTerminalRunEntry, type SessionState } from "./state";
 import { makeLiveOnUpdate, pruneHistoryIfNeeded, registerLiveRun } from "./unit-run";
@@ -1008,6 +1016,11 @@ interface ForegroundPrepared {
 	resolvedOutputFile: string | undefined;
 	/** Issue #705 M1: validated output schema (call-level > preset), if any. */
 	resolvedOutputSchema: Record<string, unknown> | undefined;
+	/** Issue #737: resolved per-run budget caps (call > preset). */
+	resolvedMaxRunCostUsd?: number;
+	resolvedMaxTokens?: number;
+	/** Issue #737: effective session cost limit for this dispatch (0 = unlimited). */
+	effectiveSessionLimit: number;
 	/** The H1 warnings note appended to the returned text (empty when clean). */
 	warningsNote: string;
 	/** The resolved model — provider/id, precedence already applied. */
@@ -1052,6 +1065,12 @@ function prepareForeground(
 	const loadedPolicy = loadDispatchPolicy(policyCwdForDispatch(params.cwd, ctx.cwd));
 	if (!loadedPolicy.ok) return { ok: false, result: loadedPolicy.error };
 	const policy = loadedPolicy.policy;
+
+	const rawBudgetError = invalidBudgetCapsRejection({
+		maxRunCostUsd: params.maxRunCostUsd,
+		maxTokens: params.maxTokens,
+	});
+	if (rawBudgetError) return { ok: false, result: rawBudgetError };
 
 	// R5: Check session cost limit before spawning
 	// Use a default per-task estimate of $0.05 if no perTaskCostEstimate is set
@@ -1106,10 +1125,17 @@ function prepareForeground(
 		autoRoutedPreset,
 		autoRouteKeyword,
 		outputSchema: resolvedOutputSchema,
+		maxRunCostUsd: resolvedMaxRunCostUsd,
+		maxTokens: resolvedMaxTokens,
 	} = resolveSubagentParams({ ...params, task: singleTask }, state, ctx, log);
 
 	const outputSchemaError = invalidOutputSchemaRejection(resolvedOutputSchema);
 	if (outputSchemaError) return { ok: false, result: outputSchemaError };
+	const resolvedBudgetError = invalidBudgetCapsRejection({
+		maxRunCostUsd: resolvedMaxRunCostUsd,
+		maxTokens: resolvedMaxTokens,
+	});
+	if (resolvedBudgetError) return { ok: false, result: resolvedBudgetError };
 
 	// F1: Validate CWD
 	const cwdResult = validateCwd(effectiveCwd, ctx.cwd);
@@ -1257,6 +1283,10 @@ function prepareForeground(
 		? buildRunPolicySnapshot({ model: modelStr, effective: policyEffective })
 		: undefined;
 	const policyNote = formatPolicyNotesFor([policyEffective.applied]);
+	const effectiveSessionLimit = effectiveSessionCostLimit(
+		state.config.sessionCostLimit,
+		policy,
+	).value;
 
 	return {
 		ok: true,
@@ -1282,6 +1312,9 @@ function prepareForeground(
 			resolvedCwd,
 			resolvedOutputFile,
 			resolvedOutputSchema,
+			...(resolvedMaxRunCostUsd !== undefined ? { resolvedMaxRunCostUsd } : {}),
+			...(resolvedMaxTokens !== undefined ? { resolvedMaxTokens } : {}),
+			effectiveSessionLimit,
 			warningsNote,
 			subagentModel,
 			currentDepth,
@@ -1455,6 +1488,16 @@ async function runForeground(
 					}
 				: undefined;
 
+		const foregroundBudget = {
+			state,
+			ctx,
+			effectiveSessionLimit: prepared.effectiveSessionLimit,
+			...(prepared.resolvedMaxRunCostUsd !== undefined
+				? { maxRunCostUsd: prepared.resolvedMaxRunCostUsd }
+				: {}),
+			...(prepared.resolvedMaxTokens !== undefined ? { maxTokens: prepared.resolvedMaxTokens } : {}),
+		};
+
 		let result = await runSubagent(
 			childCwd,
 			input.subagentPrompt,
@@ -1482,6 +1525,7 @@ async function runForeground(
 							: {}),
 					}
 				: undefined,
+			foregroundBudget,
 		);
 
 		// Auto-retry on timeout
@@ -1543,6 +1587,7 @@ async function runForeground(
 								: {}),
 						}
 					: undefined,
+				foregroundBudget,
 			);
 		}
 
@@ -1879,6 +1924,12 @@ function registerForegroundRun(
 			...params,
 			...(prepared.resolvedOutputSchema !== undefined
 				? { outputSchema: prepared.resolvedOutputSchema }
+				: {}),
+			...(prepared.resolvedMaxRunCostUsd !== undefined
+				? { maxRunCostUsd: prepared.resolvedMaxRunCostUsd }
+				: {}),
+			...(prepared.resolvedMaxTokens !== undefined
+				? { maxTokens: prepared.resolvedMaxTokens }
 				: {}),
 		}),
 		dispatchId: identity.dispatchId,
@@ -2270,10 +2321,17 @@ function finalizeForegroundResult(
 		...run.originalParams,
 		errorCategory: result.errorCategory,
 	};
-	// Issue #648 (Q6): the terminal write carries the run's spend through the
-	// required-payload choke point — `result` is the LAST attempt's result, so the
-	// same-id timeout re-entry appends the retry's groups exactly once.
-	state.persistSettledRun(pi, run, usageGroupsFrom(result.messages));
+	// Issue #737: a budget breach carries the category on BOTH surfaces so
+	// downstream consumers (SLA breakdown, isAbortedRun) agree.
+	if (result.errorCategory === "budget_exceeded") run.errorCategory = "budget_exceeded";
+	// Issue #648 (Q6) / #737: the terminal write carries the run's spend through
+	// the required-payload choke point. `result` is the LAST attempt's result;
+	// when it carries unified groups (raw entries / timeout carryover), prefer
+	// them over a projection-only fold so the footer agrees with run.cost.
+	state.persistSettledRun(pi, run, result.usageGroups ?? usageGroupsFrom(result.messages));
+	// Issue #737: settlement owns the run's single representation — clear the
+	// live entry after the persisted record lands.
+	state.clearLiveBudget(run.id);
 
 	// R2: Prune old run entries
 	pruneHistoryIfNeeded(state, ctx, log);
@@ -2461,6 +2519,7 @@ function finalizeCrashedRun(err: unknown, run: SubagentRun, deps: CrashDeps): To
 	// Issue #648: a crash carries no assistant turns of its own; the crash
 	// result's (empty) messages are the measured source.
 	state.persistSettledRun(pi, run, usageGroupsFrom(result.details.messages));
+	state.clearLiveBudget(run.id);
 
 	return result;
 }

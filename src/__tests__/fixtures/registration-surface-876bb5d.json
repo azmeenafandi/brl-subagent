@@ -93,6 +93,14 @@
 						"type": "number",
 						"description": "Maximum time in milliseconds the subagent is allowed to run. A **background** run with no valid timeout (none passed, or normalized away) gets the 30-minute default deadline; a **foreground** run has no default. An explicit **positive** timeout is honored as given, except values that normalize to no timeout (a raw value `≥ 2^31-1` or a nonpositive value; a background run then gets the 30-minute default, a foreground run has none) and the opt-in `processChecks` high/xhigh foreground switch, which may drop an explicit timeout. **Foreground expiry** kills the process (SIGTERM, 5s grace, then SIGKILL); the expired attempt's result is a timeout error, and with `retryOnTimeout: true` the tool may retry automatically and return the later result. **Background expiry** requests a cooperative abort — a prompt that ignores it keeps running; the run's **timeout snapshot** (`failed`/`timeout`) is written at expiry, and a later settle **amends** that record (never re-classifies it)."
 					},
+					"maxRunCostUsd": {
+						"type": "number",
+						"description": "Per-run budget cap in USD (positive finite number). Live usage crossing it aborts the run with errorCategory 'budget_exceeded' and an honest error naming the cap, observed cost, and limit. Per-unit overrides on chain/tasks/graph take precedence."
+					},
+					"maxTokens": {
+						"type": "number",
+						"description": "Per-run cumulative total-token cap (positive integer). Live usage crossing it aborts the run with errorCategory 'budget_exceeded' and an honest error naming the cap, observed tokens, and limit. Per-unit overrides on chain/tasks/graph take precedence."
+					},
 					"cwd": {
 						"type": "string",
 						"description": "Working directory for the subagent. Must be an existing directory. Defaults to the conductor's current working directory."
@@ -134,7 +142,7 @@
 					},
 					"retryRunId": {
 						"type": "string",
-						"description": "ID of a previously failed subagent run to retry. The retry rebuilds the parameter object from a fixed field set, falling back to the original run's recorded values, with explicit values on this call winning: task, label, model, preset, systemPrompt, inheritSystemPrompt, thinkingLevel, priority, outputFile, timeout, cwd, tools, excludeTools, noBuiltinTools, background, gitMode, approvalMode, force. The execution-shape fields ARE restored: a retried background run stays background (with its completion wake), and a retried branch-mode run keeps its work branch, its approvalMode gating and its force override. Qualify that by the effective gitMode - when neither the record nor this call carries one, the configured default applies, which may still be 'branch'. Not restored: chain/tasks/graph and params, so a retried multi-step run silently degrades to a single task - re-issue it fresh. retryOnTimeout is explicit-only: never restored, honoured when passed. template is asymmetric: the original's template is NOT restored, but a template passed on the retry call DOES take effect (it is resolved before the retry merge). Fan-out units (parallel/chain/graph origin) record no background, so retrying one is a single foreground run - pass background: true for a background retry. Only works with runs that ended in failure (exitCode != 0, timeout, error, or abort)."
+						"description": "ID of a previously failed subagent run to retry. The retry rebuilds the parameter object from a fixed field set, falling back to the original run's recorded values, with explicit values on this call winning: task, label, model, preset, systemPrompt, inheritSystemPrompt, thinkingLevel, priority, outputFile, timeout, cwd, tools, excludeTools, noBuiltinTools, maxRunCostUsd, maxTokens, background, gitMode, approvalMode, force. The execution-shape fields ARE restored: a retried background run stays background (with its completion wake), and a retried branch-mode run keeps its work branch, its approvalMode gating and its force override. Qualify that by the effective gitMode - when neither the record nor this call carries one, the configured default applies, which may still be 'branch'. Not restored: chain/tasks/graph and params, so a retried multi-step run silently degrades to a single task - re-issue it fresh. retryOnTimeout is explicit-only: never restored, honoured when passed. template is asymmetric: the original's template is NOT restored, but a template passed on the retry call DOES take effect (it is resolved before the retry merge). Fan-out units (parallel/chain/graph origin) record no background, so retrying one is a single foreground run - pass background: true for a background retry. Only works with runs that ended in failure (exitCode != 0, timeout, error, or abort)."
 					},
 					"resumeWorkflowId": {
 						"type": "string",
@@ -268,6 +276,14 @@
 								"timeout": {
 									"type": "number"
 								},
+								"maxRunCostUsd": {
+									"type": "number",
+									"description": "Per-run budget cap for this unit (positive finite USD). Live usage crossing it aborts only this unit with errorCategory 'budget_exceeded'."
+								},
+								"maxTokens": {
+									"type": "number",
+									"description": "Per-run cumulative total-token cap for this unit (positive integer). Live usage crossing it aborts only this unit with errorCategory 'budget_exceeded'."
+								},
 								"outputFile": {
 									"type": "string"
 								},
@@ -379,6 +395,14 @@
 								"timeout": {
 									"type": "number"
 								},
+								"maxRunCostUsd": {
+									"type": "number",
+									"description": "Per-run budget cap for this unit (positive finite USD). Live usage crossing it aborts only this unit with errorCategory 'budget_exceeded'."
+								},
+								"maxTokens": {
+									"type": "number",
+									"description": "Per-run cumulative total-token cap for this unit (positive integer). Live usage crossing it aborts only this unit with errorCategory 'budget_exceeded'."
+								},
 								"outputFile": {
 									"type": "string"
 								},
@@ -484,6 +508,14 @@
 								},
 								"timeout": {
 									"type": "number"
+								},
+								"maxRunCostUsd": {
+									"type": "number",
+									"description": "Per-run budget cap for this unit (positive finite USD). Live usage crossing it aborts only this unit with errorCategory 'budget_exceeded'."
+								},
+								"maxTokens": {
+									"type": "number",
+									"description": "Per-run cumulative total-token cap for this unit (positive integer). Live usage crossing it aborts only this unit with errorCategory 'budget_exceeded'."
 								},
 								"outputFile": {
 									"type": "string"

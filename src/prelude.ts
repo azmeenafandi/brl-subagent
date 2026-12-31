@@ -88,6 +88,7 @@ import {
 	type PolicyTier,
 } from "./policy";
 import { modelIsAvailable, parseModelString } from "./model-availability";
+import { validateBudgetCaps } from "./budget";
 
 /** The standard rejection result shape shared by these gates. */
 export function rejection(text: string): ToolResult<undefined> {
@@ -447,6 +448,19 @@ export function invalidOutputSchemaRejection(
 	return rejection(`${prefix ? `${prefix}: ` : ""}Invalid outputSchema: ${validated.error}.`);
 }
 
+/**
+ * Issue #737: fail-closed validation for the per-run budget caps. Omitted is
+ * allowed; a present value must be a positive finite USD number / positive
+ * integer token count.
+ */
+export function invalidBudgetCapsRejection(
+	caps: { maxRunCostUsd?: unknown; maxTokens?: unknown },
+	prefix?: string,
+): ToolResult<undefined> | undefined {
+	const error = validateBudgetCaps(caps, prefix);
+	return error ? rejection(error) : undefined;
+}
+
 // ── Gate 0b: worktree mode & policy guards ──────────────────────────────
 
 /** Modes historically excluding `gitMode: "worktree"` (lifted by #705 M2). */
@@ -705,22 +719,24 @@ export function gateSessionCost(input: {
 		? effectiveSessionCostLimit(configLimit, input.policy)
 		: { value: configLimit };
 	const limit = effective.value;
-	const policyTightened = Boolean(
-		input.policy?.maxCostUsd && (configLimit === 0 || input.policy.maxCostUsd.value < configLimit),
-	);
-	const exceeded = policyTightened
-		? limit !== 0 && state.getSessionTotalCost(ctx) + estimate > limit
-		: state.checkCostLimit(estimate, ctx);
-	if (exceeded) {
-		const currentTotal = state.getSessionTotalCost(ctx);
+	// Issue #737: ONE shared session-cap check — uncapped settled spend +
+	// live in-flight spend + this dispatch's estimate against the reconciled
+	// tightest effective limit across the dispatch and active live runs.
+	const breach = state.checkSessionBudget({
+		ctx,
+		effectiveSessionLimit: limit,
+		additionalCost: estimate,
+	});
+	if (breach) {
+		const currentTotal = state.getSharedSessionCost(ctx);
 		log.warn(`${label}: session cost limit reached`, {
 			currentTotal,
 			estimatedCost: estimate,
-			limit,
+			limit: breach.limit,
 		});
 		return rejection(
 			`Cannot delegate: session cost limit reached ` +
-			`($${currentTotal.toFixed(4)} spent of $${limit.toFixed(2)} limit). ` +
+			`($${currentTotal.toFixed(4)} spent of $${breach.limit.toFixed(2)} limit). ` +
 			`Increase the limit via /brl-subagent costlimit or set to 0 for unlimited.`,
 		);
 	}
@@ -857,6 +873,8 @@ export interface UnitPrePassSource {
 	effectiveCwd: string;
 	outputFile?: string;
 	outputSchema?: Record<string, unknown>;
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 	thinkingLevel: ThinkingLevel;
 	toolOptions?: SubagentToolOptions;
 	timeout?: number;
@@ -996,6 +1014,12 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 
 		const outputSchemaError = invalidOutputSchemaRejection(merged.outputSchema, display.prefix);
 		if (outputSchemaError) return { ok: false, error: outputSchemaError };
+
+		const budgetError = invalidBudgetCapsRejection(
+			{ maxRunCostUsd: merged.maxRunCostUsd, maxTokens: merged.maxTokens },
+			display.prefix,
+		);
+		if (budgetError) return { ok: false, error: budgetError };
 
 		const targets = validateDelegationTargets({
 			ctx,

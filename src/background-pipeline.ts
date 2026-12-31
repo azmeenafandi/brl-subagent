@@ -55,6 +55,7 @@ import {
 	formatValidationWarnings,
 	gateSessionCost,
 	invalidDryRunRejection,
+	invalidBudgetCapsRejection,
 	invalidOutputSchemaRejection,
 	invalidSandboxRejection,
 	invalidThinkingLevelRejection,
@@ -77,10 +78,12 @@ import {
 	buildRunPolicySnapshot,
 	derivePolicyExplicitFlags,
 	effectiveMaxDepth,
+	effectiveSessionCostLimit,
 	type EffectivePolicy,
 	type EvaluatedDispatch,
 } from "./policy";
 import { formatPresetRestriction, formatToolRestriction } from "./presets";
+import { tightestSessionLimit } from "./budget";
 import { buildSubagentPrompt } from "./prompt";
 import { newDispatchIdentity } from "./recovery";
 import { clearInflightRun } from "./run-registry";
@@ -197,6 +200,10 @@ export interface BackgroundAgentSpawnRequest {
 	dryRun?: boolean;
 	// #704: policy-tightened effective values + rule provenance on the run record.
 	policy?: SubagentRun["policy"];
+	/** Issue #737: per-run budget caps and effective session limit for live enforcement. */
+	maxRunCostUsd?: number;
+	maxTokens?: number;
+	effectiveSessionLimit?: number;
 }
 
 /**
@@ -284,11 +291,18 @@ export function createBackgroundPipeline(
 		// #704: load policy fresh for this dispatch before cost/subsequent gates.
 		const loadedPolicy = loadDispatchPolicy(policyCwdForDispatch(params.cwd, ctx.cwd));
 		if (!loadedPolicy.ok) return loadedPolicy.error;
+		const effectiveSessionLimit = effectiveSessionCostLimit(state.config.sessionCostLimit, loadedPolicy.policy).value;
 		if (loadedPolicy.policy.maxDepth) {
 			const currentDepth = getCurrentDepth();
 			const maxDepth = effectiveMaxDepth(state.config.maxSubagentDepth, loadedPolicy.policy).value;
 			if (currentDepth >= maxDepth) return depthLimitRejection(currentDepth, maxDepth);
 		}
+
+		const fanOutRawBudgetError = invalidBudgetCapsRejection({
+			maxRunCostUsd: params.maxRunCostUsd,
+			maxTokens: params.maxTokens,
+		});
+		if (fanOutRawBudgetError) return fanOutRawBudgetError;
 
 		// Session cost limit gates the WHOLE batch before any spawn — same
 		// estimate/limit logic as runParallelMode, scaled by task count.
@@ -306,6 +320,11 @@ export function createBackgroundPipeline(
 		const globalParams = resolveSubagentParams(params, state, ctx, log);
 		const outputSchemaError = invalidOutputSchemaRejection(globalParams.outputSchema);
 		if (outputSchemaError) return outputSchemaError;
+		const fanOutGlobalBudgetError = invalidBudgetCapsRejection({
+			maxRunCostUsd: globalParams.maxRunCostUsd,
+			maxTokens: globalParams.maxTokens,
+		});
+		if (fanOutGlobalBudgetError) return fanOutGlobalBudgetError;
 
 		// Resolve the global model once (per-call model beats preset/config).
 		// ADR 0027 (S3): the retired `resolveSubagentModel` wrapper called the
@@ -423,6 +442,7 @@ export function createBackgroundPipeline(
 			policy: EffectivePolicy;
 			policyEffective: EvaluatedDispatch;
 			policySnapshot?: SubagentRun["policy"];
+			effectiveSessionLimit: number;
 		};
 
 		const fanOutTasks: FanOutTask[] = [];
@@ -447,6 +467,11 @@ export function createBackgroundPipeline(
 				taskPrefix,
 			);
 			if (taskOutputSchemaError) return taskOutputSchemaError;
+			const taskBudgetError = invalidBudgetCapsRejection(
+				{ maxRunCostUsd: merged.maxRunCostUsd, maxTokens: merged.maxTokens },
+				taskPrefix,
+			);
+			if (taskBudgetError) return taskBudgetError;
 
 			// Per-task model override wins; the global model is the fallback.
 			const stepModel = resolveStepModel(ctx, merged.model, globalModel);
@@ -554,6 +579,10 @@ export function createBackgroundPipeline(
 				sandboxNetwork: unitEffective.sandboxNetwork,
 				policy: unitPolicy,
 				policyEffective: unitEffective,
+				effectiveSessionLimit: tightestSessionLimit([
+					effectiveSessionLimit,
+					effectiveSessionCostLimit(state.config.sessionCostLimit, unitPolicy).value,
+				]),
 				...(policySnapshot ? { policySnapshot } : {}),
 			});
 		}
@@ -604,6 +633,7 @@ export function createBackgroundPipeline(
 				sandbox: taskSandbox,
 				sandboxNetwork: taskSandboxNetwork,
 				policySnapshot: taskPolicySnapshot,
+				effectiveSessionLimit: taskEffectiveSessionLimit,
 			} = fanOutTasks[i];
 			// Issue #434: called with the dispatch's `unitShape`, which is
 			// "background" here — a detached unit's deadline is the legitimate
@@ -671,6 +701,8 @@ export function createBackgroundPipeline(
 						priority: unitPriority,
 						outputFile: merged.outputFile,
 						...(merged.outputSchema !== undefined ? { outputSchema: merged.outputSchema } : {}),
+						...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
+						...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
 						timeout: merged.timeout,
 						cwd: merged.effectiveCwd,
 						tools: merged.toolOptions?.tools,
@@ -686,6 +718,9 @@ export function createBackgroundPipeline(
 					}),
 					sanitizeCwd: merged.effectiveCwd,
 					recoveryPosture: state.config.recovery,
+					effectiveSessionLimit: taskEffectiveSessionLimit,
+					...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
+					...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
 				});
 			} catch (err) {
 				const message = sanitizeErrorMessage(
@@ -806,6 +841,13 @@ export function createBackgroundPipeline(
 			sandboxReadOnlyPaths: spawn.sandboxReadOnlyPaths,
 			dryRun: spawn.dryRun,
 			...(spawn.policy ? { policy: spawn.policy } : {}),
+			// Issue #737: live budget enforcement context (session live-spend registry).
+			budgetState: state,
+			...(spawn.effectiveSessionLimit !== undefined
+				? { effectiveSessionLimit: spawn.effectiveSessionLimit }
+				: {}),
+			...(spawn.maxRunCostUsd !== undefined ? { maxRunCostUsd: spawn.maxRunCostUsd } : {}),
+			...(spawn.maxTokens !== undefined ? { maxTokens: spawn.maxTokens } : {}),
 		});
 		
 		// -----------------------------------------------------------------
@@ -1148,6 +1190,12 @@ export function createBackgroundPipeline(
 		const bgSandboxError = invalidSandboxRejection(params.sandbox);
 		if (bgSandboxError) return bgSandboxError;
 
+		const bgRawBudgetError = invalidBudgetCapsRejection({
+			maxRunCostUsd: params.maxRunCostUsd,
+			maxTokens: params.maxTokens,
+		});
+		if (bgRawBudgetError) return bgRawBudgetError;
+
 		const bgDryRunError = invalidDryRunRejection({
 			dryRun: params.dryRun,
 			gitMode: params.gitMode,
@@ -1161,6 +1209,11 @@ export function createBackgroundPipeline(
 		const bgResolved = resolveSubagentParams({ ...params, task: singleTask }, state, ctx, log);
 		const bgOutputSchemaError = invalidOutputSchemaRejection(bgResolved.outputSchema);
 		if (bgOutputSchemaError) return bgOutputSchemaError;
+		const bgBudgetError = invalidBudgetCapsRejection({
+			maxRunCostUsd: bgResolved.maxRunCostUsd,
+			maxTokens: bgResolved.maxTokens,
+		});
+		if (bgBudgetError) return bgBudgetError;
 		const {
 			resolvedPreset: bgResolvedPreset,
 			autoRoutedPreset: bgAutoRoutedPreset,
@@ -1169,6 +1222,7 @@ export function createBackgroundPipeline(
 		// #704: load policy fresh before the model/cost/target gates.
 		const loadedPolicy = loadDispatchPolicy(policyCwdForDispatch(params.cwd, ctx.cwd));
 		if (!loadedPolicy.ok) return loadedPolicy.error;
+		const bgEffectiveSessionLimit = effectiveSessionCostLimit(state.config.sessionCostLimit, loadedPolicy.policy).value;
 		if (loadedPolicy.policy.maxDepth) {
 			const currentDepth = getCurrentDepth();
 			const maxDepth = effectiveMaxDepth(state.config.maxSubagentDepth, loadedPolicy.policy).value;
@@ -1367,12 +1421,16 @@ export function createBackgroundPipeline(
 							...snapshotOriginalParams({
 								...params,
 								...(bgResolved.outputSchema ? { outputSchema: bgResolved.outputSchema } : {}),
+								...(bgResolved.maxRunCostUsd !== undefined ? { maxRunCostUsd: bgResolved.maxRunCostUsd } : {}),
+								...(bgResolved.maxTokens !== undefined ? { maxTokens: bgResolved.maxTokens } : {}),
 							}),
 							task: singleTask,
 						}
 					: snapshotOriginalParams({
 							...params,
 							...(bgResolved.outputSchema ? { outputSchema: bgResolved.outputSchema } : {}),
+							...(bgResolved.maxRunCostUsd !== undefined ? { maxRunCostUsd: bgResolved.maxRunCostUsd } : {}),
+							...(bgResolved.maxTokens !== undefined ? { maxTokens: bgResolved.maxTokens } : {}),
 						}),
 				sanitizeCwd: bgResolved.effectiveCwd,
 				dispatchId: bgIdentity.dispatchId,
@@ -1380,6 +1438,9 @@ export function createBackgroundPipeline(
 				attempt: bgIdentity.attempt,
 				retryCause: bgIdentity.retryCause,
 				recoveryPosture: state.config.recovery,
+				effectiveSessionLimit: bgEffectiveSessionLimit,
+				...(bgResolved.maxRunCostUsd !== undefined ? { maxRunCostUsd: bgResolved.maxRunCostUsd } : {}),
+				...(bgResolved.maxTokens !== undefined ? { maxTokens: bgResolved.maxTokens } : {}),
 			});
 
 			// Retire-on-retry (O3 fold, decision 2026-10-11): the source interrupted

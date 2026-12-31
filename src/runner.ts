@@ -10,13 +10,14 @@
  * - Temp file management
  */
 
+import type { SessionState } from "./state";
 import type { TranscriptMessage, TranscriptContentBlock, TranscriptToolCallBlock } from "./transcript-tail";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { Usage } from "@earendil-works/pi-ai";
 import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
+import { withFileMutationQueue, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { wrapTask } from "./prompt";
 import {
 	EMPTY_USAGE,
@@ -63,6 +64,7 @@ import {
 import { probeSandboxTier } from "./prelude";
 import { SANDBOX_POLICY_ENV_KEY, removeSandboxManifest, resolveSandboxPolicy, writeSandboxManifest } from "./sandbox-policy";
 import { SCRATCH_ENV_KEY, prepareRunScratch } from "./scratch-spawn";
+import { formatBudgetBreach, mergeUsageGroups, usageTotalsFrom, type BudgetBreach, type LiveBudgetUsage } from "./budget";
 import { extractMessages, formatPendingMessages, type Intercom } from "./messaging";
 
 /**
@@ -611,237 +613,17 @@ export function accumulateUsage(
 // Issue #648: per-model usage groups (the footer's subagent spend)
 // ---------------------------------------------------------------------------
 
-/**
- * Is this value a JSON object (a message, an entry, a usage record)?
- * Kept local: the grouping helpers read untyped stream/session records.
- */
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null;
-}
-
-/** The model half of a usage record may be `model` or the responses-API `responseModel`. */
-function nonEmptyString(value: unknown): string | undefined {
-	return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function emptyHostUsage(): Usage {
-	return {
-		input: 0,
-		output: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-		totalTokens: 0,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-	};
-}
-
-/** Add one host `Usage` onto an accumulated group. Absent fields contribute 0. */
-function addHostUsage(target: Usage, src: Record<string, unknown>): void {
-	const cost = isRecord(src.cost) ? src.cost : {};
-	target.input += typeof src.input === "number" ? src.input : 0;
-	target.output += typeof src.output === "number" ? src.output : 0;
-	target.cacheRead += typeof src.cacheRead === "number" ? src.cacheRead : 0;
-	target.cacheWrite += typeof src.cacheWrite === "number" ? src.cacheWrite : 0;
-	target.totalTokens += typeof src.totalTokens === "number" ? src.totalTokens : 0;
-	target.cost.input += typeof cost.input === "number" ? cost.input : 0;
-	target.cost.output += typeof cost.output === "number" ? cost.output : 0;
-	target.cost.cacheRead += typeof cost.cacheRead === "number" ? cost.cacheRead : 0;
-	target.cost.cacheWrite += typeof cost.cacheWrite === "number" ? cost.cacheWrite : 0;
-	target.cost.total += typeof cost.total === "number" ? cost.total : 0;
-}
-
-/** "entirely zero" = every token bucket AND every cost component is 0 (the drop rule). */
-function isZeroHostUsage(usage: Usage): boolean {
-	return (
-		usage.input === 0 &&
-		usage.output === 0 &&
-		usage.cacheRead === 0 &&
-		usage.cacheWrite === 0 &&
-		usage.totalTokens === 0 &&
-		usage.cost.input === 0 &&
-		usage.cost.output === 0 &&
-		usage.cost.cacheRead === 0 &&
-		usage.cost.cacheWrite === 0 &&
-		usage.cost.total === 0
-	);
-}
-
-/** A group addressable by the host's own `${provider}/${model}` breakdown key. */
-interface GroupSlot {
-	provider: string;
-	model: string;
-	usage: Usage;
-}
-
-function groupKey(provider: string, model: string): string {
-	return `${provider}\u0000${model}`;
-}
-
-/** Fold one usage record into the group map. A record without usage is skipped. */
-function foldUsage(
-	groups: Map<string, GroupSlot>,
-	provider: string,
-	model: string,
-	usage: unknown,
-): void {
-	if (!isRecord(usage)) return;
-	const key = groupKey(provider, model);
-	let group = groups.get(key);
-	if (!group) {
-		group = { provider, model, usage: emptyHostUsage() };
-		groups.set(key, group);
-	}
-	addHostUsage(group.usage, usage);
-}
-
-/** pi's breakdown key uses `responseModel ?? model`; absent names degrade honestly. */
-function messageModel(msg: Record<string, unknown>): { provider: string; model: string } {
-	return {
-		provider: nonEmptyString(msg.provider) ?? "unknown",
-		model: nonEmptyString(msg.responseModel) ?? nonEmptyString(msg.model) ?? "unknown",
-	};
-}
-
-/** The model a compaction/branch-summary call is attributed to (it carries no model). */
-function lastAssistantModel(
-	messages: ReadonlyArray<unknown> | undefined,
-): { provider: string; model: string } | undefined {
-	const list = messages ?? [];
-	for (let index = list.length - 1; index >= 0; index--) {
-		const msg = list[index];
-		if (isRecord(msg) && msg.role === "assistant") return messageModel(msg);
-	}
-	return undefined;
-}
-
-/** `provider/model-id` (the run record's folded model string) → its two halves. */
-function parseModelString(model: string | undefined): { provider: string; model: string } | undefined {
-	if (!model) return undefined;
-	const slash = model.indexOf("/");
-	if (slash <= 0 || slash === model.length - 1) return undefined;
-	return { provider: model.slice(0, slash), model: model.slice(slash + 1) };
-}
-
-function finalizeGroups(groups: Map<string, GroupSlot>): SubagentUsageGroup[] {
-	return [...groups.values()].filter((group) => !isZeroHostUsage(group.usage));
-}
-
-/** The model a usage record that names no model is attributed to (it carries none). */
-function provenanceAttribution(
-	messages: ReadonlyArray<unknown> | undefined,
-	fallbackModel?: string,
-): { provider: string; model: string } {
-	return (
-		lastAssistantModel(messages) ??
-		parseModelString(fallbackModel) ??
-		{ provider: "unknown", model: "unknown" }
-	);
-}
-
-/**
- * Fold one message list into the group map (one rule, two callers).
- *
- * Assistant turns key their OWN `provider` + `responseModel ?? model`. A
- * `toolResult` message carries `Usage` (the tool's side spend) but NO model, so
- * it joins the group of the run's last assistant message — the attribution rule
- * the spec already accepts for compaction, and the same `Tools/summaries` bucket
- * the host's own breakdown files it under (issue #648 review r2). Dropping it
- * under-counts the money the footer exists to report.
- */
-function foldMessageUsage(
-	groups: Map<string, GroupSlot>,
-	messages: ReadonlyArray<unknown> | undefined,
-	attribution: { provider: string; model: string },
-): void {
-	for (const msg of messages ?? []) {
-		if (!isRecord(msg)) continue;
-		if (msg.role === "assistant") {
-			const { provider, model } = messageModel(msg);
-			foldUsage(groups, provider, model, msg.usage);
-		} else if (msg.role === "toolResult" && msg.usage) {
-			foldUsage(groups, attribution.provider, attribution.model, msg.usage);
-		}
-	}
-}
-
-/**
- * Issue #648 (Q3): group a run's messages into the host footer's per-model key
- * — `provider` + `responseModel ?? model` — and sum each group's usage in the
- * host's `Usage` shape. Groups whose usage is entirely zero are DROPPED: a run
- * that measured nothing contributes no footer entry.
- *
- * Two sources come from `messages`: assistant turns, and `toolResult` usage (a
- * tool's own spend, attributed like compaction — see {@link foldMessageUsage}).
- * Pure: no I/O, no clock. The foreground path passes `result.messages`.
- */
-export function usageGroupsFrom(messages: ReadonlyArray<unknown> | undefined): SubagentUsageGroup[] {
-	const groups = new Map<string, GroupSlot>();
-	foldMessageUsage(groups, messages, provenanceAttribution(messages));
-	return finalizeGroups(groups);
-}
-
-/**
- * Issue #648 (Q4/C): the BACKGROUND path's grouping. The child's own footer sums
- * FOUR sources — assistant messages, `toolResult` usage, `type: "usage"` entries
- * and `compaction`/`branch_summary` usage — so a run's recorded spend must
- * include all four or it cannot equal what the child would have reported.
- *
- * A `usage` entry names its own provider/model. A compaction/branch-summary
- * entry does NOT, so it is attributed to the model of the run's last assistant
- * message (falling back to `fallbackModel`, the run record's folded
- * `provider/model-id`); the spec states this so the number stays explainable.
- * `toolResult` messages take the same attribution — {@link foldMessageUsage}.
- * Pure, like {@link usageGroupsFrom}.
- */
-export function usageGroupsFromSession(
-	messages: ReadonlyArray<unknown> | undefined,
-	entries: ReadonlyArray<unknown> | undefined,
-	fallbackModel?: string,
-): SubagentUsageGroup[] {
-	const groups = new Map<string, GroupSlot>();
-	const attribution = provenanceAttribution(messages, fallbackModel);
-	foldMessageUsage(groups, messages, attribution);
-	for (const entry of entries ?? []) {
-		if (!isRecord(entry)) continue;
-		if (entry.type === "usage") {
-			foldUsage(
-				groups,
-				nonEmptyString(entry.provider) ?? attribution.provider,
-				nonEmptyString(entry.model) ?? attribution.model,
-				entry.usage,
-			);
-		} else if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) {
-			foldUsage(groups, attribution.provider, attribution.model, entry.usage);
-		}
-	}
-	return finalizeGroups(groups);
-}
-
-/** Token/cost totals for a group list — the run record's `cost`/`tokensIn`/… derive from this. */
-export interface UsageGroupTotals {
-	input: number;
-	output: number;
-	cacheRead: number;
-	cacheWrite: number;
-	cost: number;
-}
-
-/**
- * Sum the groups into the flattened totals our run record stores. Deriving the
- * record's numbers from the SAME groups the footer receives is what makes the
- * two agree by construction (issue #648).
- */
-export function sumUsageGroups(groups: ReadonlyArray<SubagentUsageGroup>): UsageGroupTotals {
-	const totals: UsageGroupTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
-	for (const group of groups) {
-		totals.input += group.usage.input;
-		totals.output += group.usage.output;
-		totals.cacheRead += group.usage.cacheRead;
-		totals.cacheWrite += group.usage.cacheWrite;
-		totals.cost += group.usage.cost.total;
-	}
-	return totals;
-}
+// The unified fold lives in src/budget.ts (issue #737) so live and settled
+// accounting share one implementation. Re-exported here to preserve the
+// historical runner import surface.
+export {
+	usageGroupsFrom,
+	usageGroupsFromSession,
+	sumUsageGroups,
+	usageTotalsFrom,
+	type UsageGroupTotals,
+	type UsageTotals,
+} from "./budget";
 
 // ---------------------------------------------------------------------------
 // Abort handler
@@ -860,8 +642,13 @@ function attachAbortHandler(
 		// stamped message + category survive the classifyError re-run at the tail
 		// of runSubagent (the "aborted" pattern) — before this, the abort was a
 		// blind kill with no result access at all.
-		result.errorMessage = SUBAGENT_ABORTED_MESSAGE;
-		result.errorCategory = "aborted";
+		// Issue #737: a budget breach already stamped its honest message/category
+		// before requesting the abort — do not overwrite it with the generic
+		// user-abort stamp.
+		if (result.errorCategory !== "budget_exceeded") {
+			result.errorMessage = SUBAGENT_ABORTED_MESSAGE;
+			result.errorCategory = "aborted";
+		}
 		// Issue #303: use childTarget's default REAL-exit check. `child.killed`
 		// only records that SIGTERM was SENT, so gating the SIGKILL on it declared
 		// a SIGTERM-ignoring child dead and skipped the force-kill. The same
@@ -1252,12 +1039,24 @@ function pushLiveTranscriptMessage(
 	result.liveTranscript = builder.messages;
 }
 
+export interface SubagentLineHooks {
+	/** Called after a `message_end` message is pushed (assistant / toolResult / other). */
+	onMessageEnd?: (msg: Record<string, unknown>) => void;
+	/** Called after a `tool_result_end` message is pushed. */
+	onToolResultEnd?: (msg: Record<string, unknown>) => void;
+	/** Called for foreground stream entries (`entry_appended`), preserving raw pre-compaction records. */
+	onRawEntry?: (entry: unknown) => void;
+	/** Called on `compaction_end`. */
+	onCompactionEnd?: () => void;
+}
+
 export function parseSubagentLine(
 	line: string,
 	result: SubagentResult,
 	onUpdate: ((partial: AgentToolResult<SubagentResult>) => void) | undefined,
 	getFinalOutputFn: (messages: Array<Record<string, unknown>>) => string,
 	log?: Logger,
+	hooks?: SubagentLineHooks,
 ): void {
 	if (!line.trim()) return;
 	let event: Record<string, unknown>;
@@ -1272,6 +1071,16 @@ export function parseSubagentLine(
 
 	if (event.type === "message_update") {
 		handleMessageUpdate(event, result, onUpdate, getFinalOutputFn);
+		return;
+	}
+
+	if (event.type === "entry_appended" && event.entry !== undefined) {
+		hooks?.onRawEntry?.(event.entry);
+		return;
+	}
+
+	if (event.type === "compaction_end") {
+		hooks?.onCompactionEnd?.();
 		return;
 	}
 
@@ -1302,6 +1111,7 @@ export function parseSubagentLine(
 		}
 
 		emitSubagentUpdate(result, onUpdate, getFinalOutputFn);
+		hooks?.onMessageEnd?.(msg);
 	}
 
 	if (event.type === "tool_result_end" && event.message) {
@@ -1310,6 +1120,7 @@ export function parseSubagentLine(
 		// Issue #105: keep the toolResult echo in the live transcript.
 		pushLiveTranscriptMessage(result, getLiveBuilder(result), msg);
 		emitSubagentUpdate(result, onUpdate, getFinalOutputFn);
+		hooks?.onToolResultEnd?.(msg);
 	}
 }
 
@@ -1393,6 +1204,16 @@ export interface RunSubagentOutputContractOptions {
 	outputFile?: string;
 }
 
+/** Issue #737: live budget enforcement context passed by foreground dispatch sites. */
+export interface RunBudgetOptions {
+	state: SessionState;
+	ctx: ExtensionContext;
+	/** Effective session cost limit for this dispatch (0 = unlimited). */
+	effectiveSessionLimit: number;
+	maxRunCostUsd?: number;
+	maxTokens?: number;
+}
+
 export async function runSubagent(
 	cwd: string,
 	systemPrompt: string,
@@ -1422,6 +1243,7 @@ export async function runSubagent(
 	runId?: string,
 	sandboxOptions?: RunSubagentSandboxOptions,
 	outputContract?: RunSubagentOutputContractOptions,
+	budget?: RunBudgetOptions,
 ): Promise<SubagentResult> {
 	// Issue #511 (U2): resolve the scratch root, create this run's directory and
 	// admit `BRL_SCRATCH` into the child's environment — HERE, at the one
@@ -1460,6 +1282,107 @@ export async function runSubagent(
 		exitCode: 0,
 		stderr: "",
 		...(sandboxTier ? { sandbox: sandboxTier } : {}),
+	};
+
+	// Issue #737: internal per-run abort controller composed with the caller's
+	// signal, live budget tracking (raw entries included) and breach handler.
+	const internalController = budget ? new AbortController() : undefined;
+	const effectiveSignal = budget
+		? signal
+			? AbortSignal.any([signal, internalController!.signal])
+			: internalController!.signal
+		: signal;
+	const budgetKey = budget ? (runId ?? subagentId) : undefined;
+	const rawEntries: unknown[] = [];
+	let budgetRegistered = false;
+	let budgetBreached = false;
+	const existingLive = budget && budgetKey ? budget.state.getLiveBudget(budgetKey) : undefined;
+	const carriedCost = existingLive?.cost ?? 0;
+	const carriedTokens = existingLive?.tokens ?? 0;
+	const carriedUsage = existingLive?.usage;
+	const budgetOpts =
+		budget && budgetKey
+			? {
+					effectiveSessionLimit: budget.effectiveSessionLimit,
+					maxRunCostUsd: budget.maxRunCostUsd ?? existingLive?.maxRunCostUsd,
+					maxTokens: budget.maxTokens ?? existingLive?.maxTokens,
+				}
+			: undefined;
+
+	const triggerBudgetBreach = (breach: BudgetBreach): void => {
+		if (budgetBreached) return;
+		budgetBreached = true;
+		result.errorCategory = "budget_exceeded";
+		result.errorMessage = formatBudgetBreach(breach);
+		if (internalController && !internalController.signal.aborted) internalController.abort();
+	};
+
+	const applyForegroundUsage = (check: boolean): void => {
+		const totals = usageTotalsFrom(result.messages, rawEntries, result.model, log);
+		const totalCost = carriedCost + totals.cost;
+		const totalTokens = carriedTokens + totals.tokens;
+		const totalInput = (carriedUsage?.input ?? 0) + totals.input;
+		const totalOutput = (carriedUsage?.output ?? 0) + totals.output;
+		const totalCacheRead = (carriedUsage?.cacheRead ?? 0) + totals.cacheRead;
+		const totalCacheWrite = (carriedUsage?.cacheWrite ?? 0) + totals.cacheWrite;
+		const totalTurns = (carriedUsage?.turns ?? 0) + totals.turns;
+		const combinedGroups =
+			carriedUsage && carriedUsage.groups.length > 0
+				? mergeUsageGroups(carriedUsage.groups, totals.groups)
+				: totals.groups;
+		const usageCarry: LiveBudgetUsage = {
+			input: totalInput,
+			output: totalOutput,
+			cacheRead: totalCacheRead,
+			cacheWrite: totalCacheWrite,
+			turns: totalTurns,
+			groups: combinedGroups,
+		};
+		result.usage.cost = totalCost;
+		result.usage.input = totalInput;
+		result.usage.output = totalOutput;
+		result.usage.cacheRead = totalCacheRead;
+		result.usage.cacheWrite = totalCacheWrite;
+		result.usage.turns = totalTurns;
+		if (totals.contextTokens > 0) result.usage.contextTokens = totals.contextTokens;
+		if (rawEntries.length > 0 || carriedUsage) result.usageGroups = combinedGroups;
+		if (budget && budgetKey && budgetOpts) {
+			budget.state.updateLiveBudget(budgetKey, totalCost, totalTokens, { ...budgetOpts, usage: usageCarry });
+			if (check && !budgetBreached) {
+				const breach = budget.state.evaluateLiveBudget({
+					runId: budgetKey,
+					ctx: budget.ctx,
+					effectiveSessionLimit: budget.effectiveSessionLimit,
+				});
+				if (breach) {
+					if (breach.kind === "session_cost") {
+						budget.state.broadcastBudgetBreach(breach);
+					} else {
+						triggerBudgetBreach(breach);
+					}
+				}
+			}
+		}
+	};
+
+	const lineHooks: SubagentLineHooks = {
+		onMessageEnd: (msg) => {
+			// Issue #737: check after EVERY usage-bearing message_end — assistant
+			// AND toolResult (the SDK emits message_end for tool results too).
+			if (msg.usage !== undefined || msg.role === "toolResult" || msg.role === "assistant") {
+				if (budget) applyForegroundUsage(true);
+			}
+		},
+		onToolResultEnd: () => {
+			if (budget) applyForegroundUsage(true);
+		},
+		onRawEntry: (entry) => {
+			rawEntries.push(entry);
+			if (budget) applyForegroundUsage(true);
+		},
+		onCompactionEnd: () => {
+			if (budget) applyForegroundUsage(true);
+		},
 	};
 
 	try {
@@ -1620,6 +1543,14 @@ ${msgBlock}`;
 			...(sandboxTier ? { sandbox: sandboxTier } : {}),
 		});
 
+		if (budget && budgetKey) {
+			budget.state.registerBudgetAbort(budgetKey, triggerBudgetBreach);
+			budgetRegistered = true;
+			// Seed liveBudget at spawn: policy-limit reconciliation must see this run
+			// before turn 1, and a same-runId timeout retry preserves attempt-1 spend.
+			budget.state.updateLiveBudget(budgetKey, carriedCost, carriedTokens, budgetOpts!);
+		}
+
 		const exitCode = await new Promise<number>((resolve) => {
 				const invocation = getPiInvocation(args);
 				const subDepth = depth !== undefined ? depth : undefined;
@@ -1673,7 +1604,7 @@ ${msgBlock}`;
 					const lines = buffer.split("\n");
 					buffer = lines.pop() ?? "";
 					for (const line of lines) {
-						parseSubagentLine(line, result, onUpdate, getFinalOutputFn, log);
+						parseSubagentLine(line, result, onUpdate, getFinalOutputFn, log, lineHooks);
 					}
 				});
 
@@ -1702,7 +1633,7 @@ ${msgBlock}`;
 				proc.on("close", (code, signal) => {
 					activeChildren.delete(registryToken);
 					if (buffer.trim()) {
-						parseSubagentLine(buffer, result, onUpdate, getFinalOutputFn, log);
+						parseSubagentLine(buffer, result, onUpdate, getFinalOutputFn, log, lineHooks);
 					}
 					log?.info("Subagent process exited", { exitCode: code, signal, pid: proc.pid });
 					// Issue #295: Node gives NO numeric code for a signal death
@@ -1740,8 +1671,8 @@ ${msgBlock}`;
 					resolve(1);
 				});
 
-				if (signal) {
-					attachAbortHandler(proc, signal, result);
+				if (effectiveSignal) {
+					attachAbortHandler(proc, effectiveSignal, result);
 				}
 
 				if (timeout && timeout > 0) {
@@ -1765,6 +1696,10 @@ ${msgBlock}`;
 			});
 
 			result.exitCode = exitCode;
+			// Issue #737: derive settled foreground cost/tokens from the SAME unified
+			// fold (assistant + toolResult + entries/compaction), including any
+			// carried spend from a same-runId timeout retry.
+			applyForegroundUsage(false);
 			// Issue #120 (Track 2): capture whatever provider-status diagnostics are
 			// reachable at the subagent-output boundary (recon: the raw HTTP status is
 			// not a separate field — see enrichFailureDiagnostics) — with an honest
@@ -1788,6 +1723,9 @@ ${msgBlock}`;
 				}
 			}
 		} finally {
+			if (budget && budgetKey && budgetRegistered) {
+				budget.state.unregisterBudgetAbort(budgetKey, triggerBudgetBreach);
+			}
 			if (tmpDir && tmpFilePath) {
 				cleanupTempDir(tmpDir, tmpFilePath);
 			}

@@ -56,7 +56,7 @@ import { normalizeTimeout } from "./validate";
  */
 export const KNOWN_DELEGATE_KEYS = new Set([
 	"task", "systemPrompt", "inheritSystemPrompt", "thinkingLevel",
-	"outputFile", "outputSchema", "label", "model", "timeout", "cwd", "tools",
+	"outputFile", "outputSchema", "label", "model", "timeout", "maxRunCostUsd", "maxTokens", "cwd", "tools",
 	"excludeTools", "noBuiltinTools", "preset", "template", "params",
 	"retryRunId", "resumeWorkflowId", "gitMode", "worktreePolicy", "sandbox", "sandboxNetwork",
 	"sandboxReadOnlyPaths", "dryRun", "retryOnTimeout", "approvalMode", "background",
@@ -106,6 +106,8 @@ export function snapshotOriginalParams(params: SnapshotParams): Record<string, u
 		priority: params.priority,
 		outputFile: params.outputFile,
 		...(params.outputSchema !== undefined ? { outputSchema: params.outputSchema } : {}),
+		...(params.maxRunCostUsd !== undefined ? { maxRunCostUsd: params.maxRunCostUsd } : {}),
+		...(params.maxTokens !== undefined ? { maxTokens: params.maxTokens } : {}),
 		timeout: params.timeout,
 		cwd: params.cwd,
 		tools: params.tools,
@@ -463,6 +465,8 @@ export type ResolveInputParams = Pick<
 	| "thinkingLevel"
 	| "outputFile"
 	| "outputSchema"
+	| "maxRunCostUsd"
+	| "maxTokens"
 	| "timeout"
 	| "cwd"
 	| "tools"
@@ -615,6 +619,8 @@ export function resolveSubagentParams(
 	const mergedInheritSP = params.inheritSystemPrompt ?? preset?.inheritSystemPrompt;
 	const mergedOutputFile = params.outputFile ?? preset?.outputFile;
 	const mergedOutputSchema = params.outputSchema ?? preset?.outputSchema;
+	const mergedMaxRunCostUsd = params.maxRunCostUsd ?? preset?.maxRunCostUsd;
+	const mergedMaxTokens = params.maxTokens ?? preset?.maxTokens;
 	const mergedTimeout = normalizeTimeout(params.timeout ?? preset?.timeout);
 	const mergedTools = params.tools ?? preset?.tools;
 	// Fix: edit depends on write in pi's tool system.
@@ -669,6 +675,8 @@ export function resolveSubagentParams(
 		customSP: mergedSystemPrompt,
 		outputFile: mergedOutputFile,
 		outputSchema: mergedOutputSchema,
+		...(mergedMaxRunCostUsd !== undefined ? { maxRunCostUsd: mergedMaxRunCostUsd } : {}),
+		...(mergedMaxTokens !== undefined ? { maxTokens: mergedMaxTokens } : {}),
 		timeout: mergedTimeout,
 		effectiveCwd: params.cwd || ctx.cwd,
 		thinkingLevel,

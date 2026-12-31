@@ -232,7 +232,9 @@ Leaving `background` omitted resolves the execution mode from the effective `app
 
 Background sessions have no interactive approval prompt, so `approvalMode: "always"` is rejected up front and `"writes"` auto-approves with a logged warning. For security, background sessions disable extension discovery, project skills, and global skills from disk — the only exceptions are an explicitly configured `brl-subagent.backgroundGuard` project extension and hidden internal extensions registered by the runtime. Tasks that depend on installed skills or third-party extension tools should run in the foreground instead.
 
-Session cost limits are enforced before spawning in both modes. For a background `tasks` fan-out or workflow, the entire batch is validated and cost-checked up front before any subagent starts.
+Session cost limits are enforced before spawning in both modes **and live mid-run**. For a background `tasks` fan-out or workflow, the entire batch is validated and cost-checked up front before any subagent starts, and durable workflow waves halt when a session-cap breach trips.
+
+**Live budget circuit breaker:** The session cap (`sessionCostLimit` or Policy v1 `maxCostUsd`) sums uncapped settled session spend plus live in-flight spend across all active foreground and background runs, evaluated against the tightest effective session limit among the current dispatch and active runs. A session-cap breach aborts **all** in-flight runs with `errorCategory: "budget_exceeded"` and rejects new spawns while the breach holds; raising the limit above settled spend or resetting the session recovers. Per-run caps `maxRunCostUsd` (positive finite USD) and `maxTokens` (positive integer cumulative total tokens across assistant turns, toolResult usage, usage entries, and compaction/branch-summary usage) are available on `delegate_task`, per-unit `chain`/`tasks`/`graph` entries, and preset frontmatter; a per-run breach aborts only that run. Foreground breaches use the hard-abort escalation path; background breaches persist a terminal budget snapshot before calling `session.abort()`. Invalid caps fail closed pre-spawn naming the field. `budget_exceeded` is never auto-retried, is counted as an SLA failure, and declared caps survive explicit `retryRunId` retries. When `sessionCostLimit` and Policy `maxCostUsd` are 0 and no per-run cap is set, behavior is unchanged.
 
 ### Git Isolation and Dry-Run Previews
 
@@ -345,6 +347,8 @@ All settings configured through slash commands persist across sessions.
 | `outputFile` | string | None | Path where the subagent writes full findings while returning a summary. |
 | `outputSchema` | object | None | JSON Schema object (top-level `type: "object"`) validating `structuredOutput`; per-unit value overrides call/preset. |
 | `timeout` | number | 30m (bg) | Maximum duration in milliseconds (no default cap for foreground runs). |
+| `maxRunCostUsd` | number | None | Per-run live budget cap (positive finite USD). Crossing it aborts the run with `errorCategory: "budget_exceeded"`; per-unit override on `chain`/`tasks`/`graph` and preset frontmatter. |
+| `maxTokens` | number | None | Per-run live cumulative total-token cap (positive integer). Crossing it aborts the run with `errorCategory: "budget_exceeded"`; per-unit override and preset frontmatter. |
 | `cwd` | string | Conductor cwd | Working directory for the delegated subagent. |
 | `background` | boolean | Conditional | Run asynchronously; defaults to `true` for single/`tasks` under `approvalMode: "auto"`. |
 | `priority` | string | `"normal"` | Queue priority: `critical`, `high`, `normal`, or `low` (also valid per item in `tasks`/`graph`). |
