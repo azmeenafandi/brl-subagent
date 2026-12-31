@@ -44,7 +44,14 @@ import {
 import { cleanupRuns } from "./history";
 import { drainPendingQueue } from "./concurrency";
 import { persistRunRecord, persistSettledRunRecord, type InflightRunKind } from "./run-registry";
-import { checkRunBudget, tightestSessionLimit, type BudgetAbortCallback, type BudgetBreach, type LiveBudgetEntry, type LiveBudgetUsage } from "./budget";
+import {
+	checkRunBudget,
+	tightestSessionLimit,
+	type BudgetAbortCallback,
+	type BudgetBreach,
+	type LiveBudgetEntry,
+	type LiveBudgetUsage,
+} from "./budget";
 
 // ---------------------------------------------------------------------------
 // Live-monitor staleness sweep (issue #52 part 2)
