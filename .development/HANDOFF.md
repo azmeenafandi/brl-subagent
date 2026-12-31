@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 80ed2af (2026-12-27)
-In flight: running brl-subagent switched to dev checkout — pending user /reload; v3.1.1 remains live on npm
+In flight: nothing — running brl-subagent is the dev checkout; /reload complete 2026-12-31; v3.1.1 remains live on npm
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
