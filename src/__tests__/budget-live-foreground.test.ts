@@ -560,6 +560,42 @@ describe("F9 — settlement continuity and single contribution", () => {
 		);
 		expect(sumUsageGroups(merged).cost).toBeCloseTo(0.08, 10);
 	});
+
+	it("dedupe probes A/B/C: ref+clone, identity-less clone, and distinct same-timestamp turns", () => {
+		const raw = { role: "assistant", provider: "p", model: "m", timestamp: 100, usage: hostUsage(0.03) };
+		const entries = [{ type: "message", message: raw }];
+
+		// Probe A: the same turn appears both as the raw reference and as a clone.
+		const clone = { ...raw, content: [{ type: "text", text: "cloned" }] };
+		expect(budgetUsageTotalsFrom([raw, clone], entries, "p/m").cost).toBeCloseTo(0.03, 10);
+		expect(budgetUsageTotalsFrom([clone, clone], entries, "p/m").cost).toBeCloseTo(0.03, 10);
+
+		// Probe B: an identity-less (timestamp-free) duplicate is not added again.
+		const identitylessClone = { role: "assistant", provider: "p", model: "m", usage: hostUsage(0.03) };
+		expect(budgetUsageTotalsFrom([identitylessClone], entries, "p/m").cost).toBeCloseTo(0.03, 10);
+		const identitylessRaw = { role: "assistant", provider: "p", model: "m", usage: hostUsage(0.03) };
+		const identitylessEntries = [{ type: "message", message: identitylessRaw }];
+		expect(
+			budgetUsageTotalsFrom([{ ...identitylessRaw }], identitylessEntries, "p/m").cost,
+		).toBeCloseTo(0.03, 10);
+
+		// Probe C: distinct turns sharing a timestamp remain distinct (.03 + .05 = .08).
+		const sameTimestampDistinct = {
+			role: "assistant",
+			provider: "p",
+			model: "m",
+			timestamp: 100,
+			usage: hostUsage(0.05),
+		};
+		expect(budgetUsageTotalsFrom([raw, sameTimestampDistinct], entries, "p/m").cost).toBeCloseTo(0.08, 10);
+		const sameTimestampEntries = [
+			{ type: "message", message: raw },
+			{ type: "message", message: sameTimestampDistinct },
+		];
+		expect(
+			budgetUsageTotalsFrom([{ ...raw }, { ...sameTimestampDistinct }], sameTimestampEntries, "p/m").cost,
+		).toBeCloseTo(0.08, 10);
+	});
 });
 
 describe("F10 — timeout-retry carryover (same run ID)", () => {

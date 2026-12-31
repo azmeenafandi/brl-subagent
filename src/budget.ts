@@ -233,21 +233,51 @@ function foldMessageUsage(
 	}
 }
 
-/** Stable turn identity for a message when it carries one (used to dedupe raw vs projected). */
-function messageIdentity(msg: Record<string, unknown>): string | undefined {
+/** Canonical fingerprint of a message's billed usage, so distinct turns sharing a timestamp stay distinct. */
+function usageFingerprint(msg: Record<string, unknown>): string {
+	const usage = isRecord(msg.usage) ? msg.usage : undefined;
+	if (!usage) return "";
+	const cost = isRecord(usage.cost) ? usage.cost : {};
+	const num = (value: unknown): string =>
+		typeof value === "number" && Number.isFinite(value) ? String(value) : "";
+	return [
+		num(usage.input),
+		num(usage.output),
+		num(usage.cacheRead),
+		num(usage.cacheWrite),
+		num(usage.totalTokens),
+		num(cost.input),
+		num(cost.output),
+		num(cost.cacheRead),
+		num(cost.cacheWrite),
+		num(cost.total),
+	].join(",");
+}
+
+/** Timestamp-free turn identity — the fallback that also dedupes identity-less clones. */
+function messageLooseIdentity(msg: Record<string, unknown>): string | undefined {
 	const role = nonEmptyString(msg.role);
 	if (!role) return undefined;
+	return `${role}\u0000${nonEmptyString(msg.toolCallId) ?? ""}\u0000${usageFingerprint(msg)}`;
+}
+
+/** Full turn identity when the message carries a timestamp (used to dedupe raw vs projected). */
+function messageIdentity(msg: Record<string, unknown>): string | undefined {
+	const loose = messageLooseIdentity(msg);
+	if (!loose) return undefined;
 	if (typeof msg.timestamp === "number" && Number.isFinite(msg.timestamp)) {
-		return `${role}\u0000${msg.timestamp}\u0000${nonEmptyString(msg.toolCallId) ?? ""}`;
+		return `${loose}\u0000${msg.timestamp}`;
 	}
 	return undefined;
 }
 
 /**
  * Fold source messages: raw session message entries plus any projected messages
- * they do not already represent (object identity or turn identity). A live
- * `message_end` turn may not have its `entry_appended` record yet, so selecting
- * raw entries exclusively would silently drop it.
+ * they do not already represent (object identity, full turn identity, or — for
+ * identity-less projections — the timestamp-free turn identity). Matching is
+ * by presence, not by consuming a per-identity budget, so any number of clones
+ * (with or without a raw reference beside them) add zero extra copies while
+ * distinct same-timestamp turns with different billed usage stay distinct.
  */
 function resolveMessageSource(
 	messages: ReadonlyArray<unknown> | undefined,
@@ -258,31 +288,32 @@ function resolveMessageSource(
 	if (!messages || messages.length === 0) return rawMessages;
 	const combined: unknown[] = [...rawMessages];
 	const rawObjects = new Set<unknown>(rawMessages);
-	const rawIdentityCounts = new Map<string, number>();
+	const rawFullIdentities = new Set<string>();
+	const rawLooseIdentities = new Set<string>();
+	const rawIdentitylessLooseIdentities = new Set<string>();
 	for (const raw of rawMessages) {
 		if (!isRecord(raw)) continue;
-		const identity = messageIdentity(raw);
-		if (identity) rawIdentityCounts.set(identity, (rawIdentityCounts.get(identity) ?? 0) + 1);
+		const full = messageIdentity(raw);
+		const loose = messageLooseIdentity(raw);
+		if (full) rawFullIdentities.add(full);
+		if (loose) {
+			rawLooseIdentities.add(loose);
+			if (!full) rawIdentitylessLooseIdentities.add(loose);
+		}
 	}
 	for (const msg of messages) {
-		if (rawObjects.has(msg)) {
-			if (isRecord(msg)) {
-				const identity = messageIdentity(msg);
-				if (identity) {
-					rawIdentityCounts.set(identity, Math.max(0, (rawIdentityCounts.get(identity) ?? 0) - 1));
-				}
-			}
+		if (rawObjects.has(msg)) continue;
+		if (!isRecord(msg)) {
+			combined.push(msg);
 			continue;
 		}
-		if (isRecord(msg)) {
-			const identity = messageIdentity(msg);
-			if (identity) {
-				const remaining = rawIdentityCounts.get(identity) ?? 0;
-				if (remaining > 0) {
-					rawIdentityCounts.set(identity, remaining - 1);
-					continue;
-				}
-			}
+		const full = messageIdentity(msg);
+		const loose = messageLooseIdentity(msg);
+		if (full) {
+			if (rawFullIdentities.has(full)) continue;
+			if (loose && rawIdentitylessLooseIdentities.has(loose)) continue;
+		} else if (loose && rawLooseIdentities.has(loose)) {
+			continue;
 		}
 		combined.push(msg);
 	}
