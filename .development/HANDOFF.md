@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 80ed2af (2026-12-27)
-In flight: issue #735 implementation running on chore/735-tooling-gates (worktree brl-subagent-wt-735); impl-735-tooling-gates
+In flight: issue #735 focused review running on PR #736 (head 67ff297, chore/735-tooling-gates); review-736-tooling-gates
 Next action: #735 (open)
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
