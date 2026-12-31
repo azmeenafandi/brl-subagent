@@ -228,9 +228,10 @@ export function finalizeUnitRun(
 	finalizeRunRecord(run, result, finalOutput, new Date(run.startedAt).getTime());
 	run.originalParams = { ...run.originalParams, errorCategory: result.errorCategory };
 	if (result.errorCategory === "budget_exceeded") run.errorCategory = "budget_exceeded";
-	// Issue #648 (Q6): the terminal write carries the run's spend — one footer
-	// entry per model group — through the required-payload choke point.
-	state.persistSettledRun(pi, run, usageGroupsFrom(result.messages));
+	// Issue #648 (Q6) / #737: the terminal write carries the run's spend — one
+	// footer entry per model group — through the required-payload choke point.
+	// Prefer the runner's unified groups when present (raw entries / carryover).
+	state.persistSettledRun(pi, run, result.usageGroups ?? usageGroupsFrom(result.messages));
 	state.clearLiveBudget(run.id);
 	pruneHistoryIfNeeded(state, ctx, log);
 	state.finalizeLiveSubagent(run.id);

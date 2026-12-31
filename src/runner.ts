@@ -64,7 +64,7 @@ import {
 import { probeSandboxTier } from "./prelude";
 import { SANDBOX_POLICY_ENV_KEY, removeSandboxManifest, resolveSandboxPolicy, writeSandboxManifest } from "./sandbox-policy";
 import { SCRATCH_ENV_KEY, prepareRunScratch } from "./scratch-spawn";
-import { formatBudgetBreach, usageTotalsFrom, type BudgetBreach } from "./budget";
+import { formatBudgetBreach, mergeUsageGroups, usageTotalsFrom, type BudgetBreach, type LiveBudgetUsage } from "./budget";
 import { extractMessages, formatPendingMessages, type Intercom } from "./messaging";
 
 /**
@@ -1299,6 +1299,7 @@ export async function runSubagent(
 	const existingLive = budget && budgetKey ? budget.state.getLiveBudget(budgetKey) : undefined;
 	const carriedCost = existingLive?.cost ?? 0;
 	const carriedTokens = existingLive?.tokens ?? 0;
+	const carriedUsage = existingLive?.usage;
 	const budgetOpts =
 		budget && budgetKey
 			? {
@@ -1320,15 +1321,33 @@ export async function runSubagent(
 		const totals = usageTotalsFrom(result.messages, rawEntries, result.model, log);
 		const totalCost = carriedCost + totals.cost;
 		const totalTokens = carriedTokens + totals.tokens;
+		const totalInput = (carriedUsage?.input ?? 0) + totals.input;
+		const totalOutput = (carriedUsage?.output ?? 0) + totals.output;
+		const totalCacheRead = (carriedUsage?.cacheRead ?? 0) + totals.cacheRead;
+		const totalCacheWrite = (carriedUsage?.cacheWrite ?? 0) + totals.cacheWrite;
+		const totalTurns = (carriedUsage?.turns ?? 0) + totals.turns;
+		const combinedGroups =
+			carriedUsage && carriedUsage.groups.length > 0
+				? mergeUsageGroups(carriedUsage.groups, totals.groups)
+				: totals.groups;
+		const usageCarry: LiveBudgetUsage = {
+			input: totalInput,
+			output: totalOutput,
+			cacheRead: totalCacheRead,
+			cacheWrite: totalCacheWrite,
+			turns: totalTurns,
+			groups: combinedGroups,
+		};
 		result.usage.cost = totalCost;
-		result.usage.input = totals.input;
-		result.usage.output = totals.output;
-		result.usage.cacheRead = totals.cacheRead;
-		result.usage.cacheWrite = totals.cacheWrite;
-		result.usage.turns = totals.turns;
+		result.usage.input = totalInput;
+		result.usage.output = totalOutput;
+		result.usage.cacheRead = totalCacheRead;
+		result.usage.cacheWrite = totalCacheWrite;
+		result.usage.turns = totalTurns;
 		if (totals.contextTokens > 0) result.usage.contextTokens = totals.contextTokens;
+		if (rawEntries.length > 0 || carriedUsage) result.usageGroups = combinedGroups;
 		if (budget && budgetKey && budgetOpts) {
-			budget.state.updateLiveBudget(budgetKey, totalCost, totalTokens, budgetOpts);
+			budget.state.updateLiveBudget(budgetKey, totalCost, totalTokens, { ...budgetOpts, usage: usageCarry });
 			if (check && !budgetBreached) {
 				const breach = budget.state.evaluateLiveBudget({
 					runId: budgetKey,
@@ -1527,12 +1546,9 @@ ${msgBlock}`;
 		if (budget && budgetKey) {
 			budget.state.registerBudgetAbort(budgetKey, triggerBudgetBreach);
 			budgetRegistered = true;
-			// Preserve attempt-1 spend on a same-runId timeout retry: updateLiveBudget
-			// is called only once the first event arrives, so seed the existing carry
-			// now (fail-closed while the retry runs with zero new events yet).
-			if (existingLive) {
-				budget.state.updateLiveBudget(budgetKey, carriedCost, carriedTokens, budgetOpts!);
-			}
+			// Seed liveBudget at spawn: policy-limit reconciliation must see this run
+			// before turn 1, and a same-runId timeout retry preserves attempt-1 spend.
+			budget.state.updateLiveBudget(budgetKey, carriedCost, carriedTokens, budgetOpts!);
 		}
 
 		const exitCode = await new Promise<number>((resolve) => {

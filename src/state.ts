@@ -44,7 +44,7 @@ import {
 import { cleanupRuns } from "./history";
 import { drainPendingQueue } from "./concurrency";
 import { persistRunRecord, persistSettledRunRecord, type InflightRunKind } from "./run-registry";
-import { checkRunBudget, tightestSessionLimit, type BudgetAbortCallback, type BudgetBreach, type LiveBudgetEntry } from "./budget";
+import { checkRunBudget, tightestSessionLimit, type BudgetAbortCallback, type BudgetBreach, type LiveBudgetEntry, type LiveBudgetUsage } from "./budget";
 
 // ---------------------------------------------------------------------------
 // Live-monitor staleness sweep (issue #52 part 2)
@@ -768,6 +768,7 @@ export class SessionState {
 			effectiveSessionLimit: number;
 			maxRunCostUsd?: number;
 			maxTokens?: number;
+			usage?: LiveBudgetUsage;
 		},
 	): LiveBudgetEntry {
 		const existing = this.liveBudget.get(runId);
@@ -782,6 +783,7 @@ export class SessionState {
 		if (!entry.frozen) {
 			entry.cost = Number.isFinite(cost) && cost >= 0 ? cost : 0;
 			entry.tokens = Number.isFinite(tokens) && tokens >= 0 ? tokens : 0;
+			if (opts.usage) entry.usage = opts.usage;
 		}
 		this.liveBudget.set(runId, entry);
 		return entry;

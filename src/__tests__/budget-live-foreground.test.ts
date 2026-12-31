@@ -29,6 +29,7 @@ import { finalizeRunRecord, resolveRetryParams } from "../history";
 import { isAbortedRun, isSubagentError, type SubagentResult, type SubagentRun } from "../types";
 import { computeSLAMetrics } from "../metrics";
 import { snapshotOriginalParams } from "../params";
+import { finalizeUnitRun } from "../unit-run";
 import { isTransportFailure, isTransportRetryable } from "../transport-retry";
 import type { Logger } from "../logging";
 
@@ -353,6 +354,35 @@ describe("F8/F6/F12 — per-run isolation, concurrent session cap, policy reconc
 		expect(relaxed.cost).toBe(1.5);
 		expect(state.checkSessionBudget({ ctx, effectiveSessionLimit: 10 })).toBeUndefined();
 	});
+
+	it("seeds liveBudget at foreground spawn before turn 1 so policy reconciliation sees its ceiling", async () => {
+		const state = new SessionState();
+		const ctx = ctxWith();
+		const tight = await runFg(state, ctx, "seed-tight", { effectiveSessionLimit: 1 });
+		expect(state.getLiveBudget("seed-tight")).toMatchObject({
+			cost: 0,
+			tokens: 0,
+			effectiveSessionLimit: 1,
+		});
+		const loose = await runFg(state, ctx, "seed-loose", { effectiveSessionLimit: 10 });
+		expect(state.getLiveBudget("seed-loose")).toMatchObject({
+			cost: 0,
+			tokens: 0,
+			effectiveSessionLimit: 10,
+		});
+
+		// The looser run emits above the tighter run's $1 ceiling while the tighter
+		// run has emitted no usage at all yet.
+		loose.proc.emitStdout(assistantEnd(hostUsage(1.1)));
+		expect(loose.proc.kill).toHaveBeenCalledWith("SIGTERM");
+		expect(tight.proc.kill).toHaveBeenCalledWith("SIGTERM");
+		tight.proc.emitClose(1, null);
+		loose.proc.emitClose(1, null);
+		const [tRes, lRes] = await Promise.all([tight.promise, loose.promise]);
+		expect(tRes.errorCategory).toBe("budget_exceeded");
+		expect(lRes.errorCategory).toBe("budget_exceeded");
+		expect(lRes.errorMessage).toContain("session cost");
+	});
 });
 
 describe("F7/F15 — uncapped settled accounting and latch lifecycle", () => {
@@ -476,6 +506,18 @@ describe("F9 — settlement continuity and single contribution", () => {
 		const run = makeRun("run-fold", 0);
 		finalizeRunRecord(run, result, "final", Date.now());
 		expect(run.cost).toBeCloseTo(0.08, 10);
+
+		// The settled footer groups forwarded through finalizeUnitRun include the
+		// raw-entry sources too (usage/compaction), agreeing with run.cost.
+		const footerGroups: Array<{ usage: { cost: { total: number }; input: number; output: number; totalTokens: number } }> = [];
+		const pi = {
+			appendEntry: vi.fn(),
+			appendUsage: vi.fn((entry: (typeof footerGroups)[number]) => footerGroups.push(entry)),
+		};
+		const unitRun = makeRun("run-fold-settled", 0, "running");
+		finalizeUnitRun(state, pi as never, ctx, unitRun, result, log);
+		expect(unitRun.cost).toBeCloseTo(0.08, 10);
+		expect(footerGroups.reduce((sum, g) => sum + g.usage.cost.total, 0)).toBeCloseTo(0.08, 10);
 	});
 
 	it("unified fold counts raw message entries after compaction without double-counting projected messages", () => {
@@ -528,24 +570,40 @@ describe("F10 — timeout-retry carryover (same run ID)", () => {
 			effectiveSessionLimit: 0,
 			maxRunCostUsd: 1,
 		});
-		first.proc.emitStdout(assistantEnd(hostUsage(0.7)));
+		first.proc.emitStdout(assistantEnd(hostUsage(0.7, 100)));
 		first.proc.emitClose(0, null);
 		const firstResult = await first.promise;
 		expect(firstResult.errorCategory).not.toBe("budget_exceeded");
-		// Live entry persists after attempt 1's return.
+		// Live entry persists after attempt 1's return with full usage carry.
 		expect(state.getLiveBudget("retry-run")?.cost).toBeCloseTo(0.7, 10);
+		expect(state.getLiveBudget("retry-run")?.usage).toMatchObject({ input: 50, output: 50, turns: 1 });
 
 		const second = await runFg(state, ctx, "retry-run", {
 			effectiveSessionLimit: 0,
 			maxRunCostUsd: 1,
 		});
-		second.proc.emitStdout(assistantEnd(hostUsage(0.7)));
+		second.proc.emitStdout(assistantEnd(hostUsage(0.7, 60)));
 		expect(second.proc.kill).toHaveBeenCalledWith("SIGTERM");
 		const secondResult = await second.promise;
 		expect(secondResult.errorCategory).toBe("budget_exceeded");
 		expect(secondResult.errorMessage).toContain("maxRunCostUsd");
 		expect(secondResult.usage.cost).toBeCloseTo(1.4, 10);
+		expect(secondResult.usage.input).toBe(80);
+		expect(secondResult.usage.output).toBe(80);
+		expect(secondResult.usage.turns).toBe(2);
+		expect(sumUsageGroups(secondResult.usageGroups ?? [])).toMatchObject({ cost: 1.4, input: 80, output: 80, tokens: 160 });
 		expect(state.getLiveBudget("retry-run")?.cost).toBeCloseTo(1.4, 10);
+
+		// The terminal footer groups include both attempts and agree with run.cost.
+		const footerGroups: Array<{ usage: { cost: { total: number } } }> = [];
+		const pi = {
+			appendEntry: vi.fn(),
+			appendUsage: vi.fn((entry: (typeof footerGroups)[number]) => footerGroups.push(entry)),
+		};
+		const run = makeRun("retry-run", 0, "running");
+		finalizeUnitRun(state, pi as never, ctx, run, secondResult, log);
+		expect(run.cost).toBeCloseTo(1.4, 10);
+		expect(footerGroups.reduce((sum, g) => sum + g.usage.cost.total, 0)).toBeCloseTo(1.4, 10);
 	});
 });
 

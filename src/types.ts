@@ -642,6 +642,11 @@ export interface SubagentResult {
 	stderr: string;
 	label?: string;
 	errorCategory?: ErrorCategory;
+	/**
+	 * Issue #737: unified settled usage groups when the foreground fold has
+	 * sources the projected messages do not (raw entries, timeout carryover).
+	 */
+	usageGroups?: SubagentUsageGroup[];
 	/** Issue #705 M1: validated structured output (omitted on schema violation). */
 	structuredOutput?: Record<string, unknown>;
 	/**

@@ -2324,10 +2324,11 @@ function finalizeForegroundResult(
 	// Issue #737: a budget breach carries the category on BOTH surfaces so
 	// downstream consumers (SLA breakdown, isAbortedRun) agree.
 	if (result.errorCategory === "budget_exceeded") run.errorCategory = "budget_exceeded";
-	// Issue #648 (Q6): the terminal write carries the run's spend through the
-	// required-payload choke point — `result` is the LAST attempt's result, so the
-	// same-id timeout re-entry appends the retry's groups exactly once.
-	state.persistSettledRun(pi, run, usageGroupsFrom(result.messages));
+	// Issue #648 (Q6) / #737: the terminal write carries the run's spend through
+	// the required-payload choke point. `result` is the LAST attempt's result;
+	// when it carries unified groups (raw entries / timeout carryover), prefer
+	// them over a projection-only fold so the footer agrees with run.cost.
+	state.persistSettledRun(pi, run, result.usageGroups ?? usageGroupsFrom(result.messages));
 	// Issue #737: settlement owns the run's single representation — clear the
 	// live entry after the persisted record lands.
 	state.clearLiveBudget(run.id);
