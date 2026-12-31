@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 0009430 (2026-12-31)
-In flight: #737 — final nits fixed at b0d207f; awaiting maintainer external LLM review (PR #741)
-Next action: #737 (open)
+Verified: a974657 (2026-12-31)
+In flight: nothing — PR #741 merged; issue #737 closed; release checkpoint pending (extension code; /reload user-triggered)
+Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
