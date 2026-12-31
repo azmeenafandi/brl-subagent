@@ -47,10 +47,11 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
 	};
 });
 
-import { spawnBackgroundSession } from "../session-manager";
+import { getAgent, spawnBackgroundSession } from "../session-manager";
 import { SessionState } from "../state";
 import { computeSLAMetrics } from "../metrics";
-import { isAbortedRun, type SubagentRun } from "../types";
+import * as eventBus from "../event-bus";
+import { isAbortedRun, type SubagentEvent, type SubagentRun } from "../types";
 
 const env = createTempEnv("brl-budget-bg", { withCwd: false });
 
@@ -127,6 +128,16 @@ function emit(event: Record<string, unknown>): void {
 }
 
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 10));
+
+async function waitFor<T>(fn: () => T | undefined | false, timeoutMs = 2000): Promise<T> {
+	const start = Date.now();
+	while (Date.now() - start < timeoutMs) {
+		const value = fn();
+		if (value) return value;
+		await tick();
+	}
+	throw new Error("waitFor timed out");
+}
 
 function terminalRunEntries(sessionEntries: SessionEntry[]): Array<Record<string, unknown>> {
 	return sessionEntries
@@ -423,5 +434,128 @@ describe("F11 — persistence-failure containment", () => {
 		expect(mocks.session.abort).toHaveBeenCalledTimes(1);
 		const snapshot = terminalRunEntries(sessionEntries)[0];
 		expect(snapshot.errorCategory).toBe("budget_exceeded");
+	});
+
+	it("records usage before emitting subagent:stopped on a budget breach", async () => {
+		const { pi, sessionEntries } = makePi();
+		const ctx = makeCtx(sessionEntries);
+		const state = new SessionState();
+		mocks.session.prompt.mockReturnValue(deferred().promise);
+		const observed: Array<number | undefined> = [];
+		const listener = (event: SubagentEvent) => {
+			observed.push(getAgent(event.agentId)?.result?.usage?.cost);
+		};
+		eventBus.on("subagent:stopped", listener);
+		try {
+			await spawnBackgroundSession(pi as never, ctx, {
+				task: "stale usage order",
+				budgetState: state,
+				effectiveSessionLimit: 0,
+				maxRunCostUsd: 0.05,
+			});
+			const msg = assistant("test", "model", hostUsage(0.06));
+			mocks.entries.push({ type: "message", message: msg });
+			mocks.session.messages = [msg];
+			emit({ type: "message_end", message: msg });
+			expect(observed).toHaveLength(1);
+			expect(observed[0]).toBeCloseTo(0.06, 10);
+		} finally {
+			eventBus.off("subagent:stopped", listener);
+		}
+	});
+
+	it("cleans liveBudget, abort callback and subscription when pre-start finalization throws", async () => {
+		const { pi, sessionEntries } = makePi();
+		const ctx = makeCtx(sessionEntries);
+		const state = new SessionState();
+		pi.appendEntry.mockImplementation((type: string, data: Record<string, unknown>) => {
+			if (type === "brl-subagent-run" && data.status === "failed") {
+				throw new Error("pre-start terminal write failed");
+			}
+			sessionEntries.push({ type: "custom", customType: type, data: { ...data } });
+		});
+		mocks.session.prompt.mockImplementation(() => {
+			throw new Error("sync prompt failure");
+		});
+
+		await expect(
+			spawnBackgroundSession(pi as never, ctx, {
+				task: "prestart failure",
+				budgetState: state,
+				effectiveSessionLimit: 0,
+			}),
+		).rejects.toThrow();
+		expect(state.liveBudget.size).toBe(0);
+		expect(mocks.listeners).toHaveLength(0);
+		mocks.session.abort.mockClear();
+		state.broadcastBudgetBreach({ kind: "session_cost", observed: 2, limit: 1 });
+		expect(mocks.session.abort).not.toHaveBeenCalled();
+	});
+
+	it("keeps liveBudget and subscription fail-closed after a deadline snapshot until settle amendment", async () => {
+		const { pi, sessionEntries } = makePi();
+		const ctx = makeCtx(sessionEntries);
+		const state = new SessionState();
+		const prompt = deferred();
+		mocks.session.prompt.mockReturnValue(prompt.promise);
+
+		const agent = await spawnBackgroundSession(pi as never, ctx, {
+			task: "deadline snapshot",
+			budgetState: state,
+			effectiveSessionLimit: 0,
+			timeout: 5,
+		});
+		await waitFor(() => terminalRunEntries(sessionEntries).find((r) => r.errorCategory === "timeout"));
+		expect(state.getLiveBudget(agent.id)).toBeDefined();
+		expect(mocks.listeners).toHaveLength(1);
+
+		prompt.resolve();
+		await waitFor(() => state.getLiveBudget(agent.id) === undefined);
+		expect(mocks.listeners).toHaveLength(0);
+	});
+
+	it("preserves budget_exceeded through markTerminalBestEffort when a settle step throws", async () => {
+		const { pi, sessionEntries } = makePi();
+		const ctx = makeCtx(sessionEntries);
+		const state = new SessionState();
+		const prompt = deferred();
+		mocks.session.prompt.mockReturnValue(prompt.promise);
+		let failBudgetSnapshot = true;
+		let throwNextTerminalWrite = false;
+		pi.appendEntry.mockImplementation((type: string, data: Record<string, unknown>) => {
+			if (type === "brl-subagent-run") {
+				if (failBudgetSnapshot && data.status === "failed" && data.errorCategory === "budget_exceeded") {
+					failBudgetSnapshot = false;
+					throw new Error("budget snapshot write failed");
+				}
+				if (throwNextTerminalWrite) {
+					throwNextTerminalWrite = false;
+					throw new Error("settle handler write failed");
+				}
+			}
+			sessionEntries.push({ type: "custom", customType: type, data: { ...data } });
+		});
+
+		const agent = await spawnBackgroundSession(pi as never, ctx, {
+			task: "best effort budget category",
+			budgetState: state,
+			effectiveSessionLimit: 0,
+			maxRunCostUsd: 0.05,
+		});
+		const msg = assistant("test", "model", hostUsage(0.06));
+		mocks.entries.push({ type: "message", message: msg });
+		mocks.session.messages = [msg];
+		emit({ type: "message_end", message: msg });
+		expect(state.getLiveBudget(agent.id)?.frozen).toBe(true);
+
+		throwNextTerminalWrite = true;
+		prompt.resolve();
+		await tick();
+		await tick();
+		const finals = terminalRunEntries(sessionEntries);
+		expect(finals.length).toBeGreaterThan(0);
+		const last = finals[finals.length - 1] as { errorCategory?: string; originalParams?: Record<string, unknown> };
+		expect(last.errorCategory).toBe("budget_exceeded");
+		expect(last.originalParams?.errorCategory).toBe("budget_exceeded");
 	});
 });

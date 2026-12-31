@@ -2618,7 +2618,14 @@ export async function spawnBackgroundSession(
     persistSettledRunRecord(pi, entry, terminal?.snapshot ? [] : terminalUsageGroups(), {
       deferRetire: terminal?.deferRetire,
     });
-    releaseLiveBudget();
+    // Issue #737 / round-1 minor: a deadline classification snapshot must keep
+    // the live entry and budget subscription fail-closed until the settle
+    // amendment or cleanup — a cooperative-abort-ignoring session may keep
+    // spending. A budget-breach snapshot IS the run's single representation, so
+    // it releases the live entry here.
+    if (!terminal?.snapshot || errorCategory === 'budget_exceeded') {
+      releaseLiveBudget();
+    }
     // Issue #453: set only AFTER the append resolved. A throwing write therefore
     // leaves `entryWritten === false`, so a later settle still classifies the run
     // instead of amending a record that was never written (mutant M3).
@@ -2895,6 +2902,9 @@ export async function spawnBackgroundSession(
         { error: thrownMessage(err) }));
     }
     agent._sessionRef = undefined;  // outside every try — cannot throw, must always run
+    // Issue #737 / round-2 P2: release the live budget entry, abort callback and
+    // subscription even when the pre-start terminal write above threw.
+    releaseLiveBudget();
     // STEP D (#546) — retire LAST, and only when the flip is durable. Retiring a
     // run whose record is still `running` is the whole defect: the registry entry
     // is the only thing a fresh process can read, so keeping it turns this crash
@@ -3124,6 +3134,13 @@ export async function spawnBackgroundSession(
     } catch {
       // best-effort kind stamp
     }
+    // Record usage BEFORE emitting subagent:stopped so listeners observe the
+    // breaching turn's usage, not the previous stale value.
+    try {
+      recordSessionUsage();
+    } catch {
+      // usage fold is best-effort; the snapshot still carries the last observed values
+    }
     try {
       updateAgentStatus(id, 'stopped', message);
     } catch (err) {
@@ -3141,11 +3158,6 @@ export async function spawnBackgroundSession(
           error: thrownMessage(err),
         }),
       );
-    }
-    try {
-      recordSessionUsage();
-    } catch {
-      // usage fold is best-effort; the snapshot still carries the last observed values
     }
     // Persist the terminal budget SNAPSHOT before calling abort. On success the
     // snapshot + live entry become ONE representation (finalizeRunEntry clears
@@ -3547,6 +3559,9 @@ export async function spawnBackgroundSession(
       finalizeRunEntry(
         agent.status === 'completed' ? 'done' : 'failed',
         agent.error ?? SUBAGENT_ABORTED_MESSAGE,
+        agent.errorCategory === 'budget_exceeded'
+          ? { errorCategory: 'budget_exceeded' as ErrorCategory }
+          : undefined,
       );
       // Issue #31: the live session ref must not survive terminal paths —
       // including this catch-all, which fires when a settle handler throws.
