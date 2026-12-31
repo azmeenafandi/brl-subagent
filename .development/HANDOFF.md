@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 80ed2af (2026-12-27)
-In flight: issue #735 awaiting user inspection on PR #736 head 104d266 — re-review approve-with-nits (1 nit); NOT merged
-Next action: #735 (open)
+Verified: 0009430 (2026-12-31)
+In flight: nothing — PR #736 merged; issue #735 closed; dev tooling updated (no release checkpoint)
+Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
