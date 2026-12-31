@@ -61,6 +61,17 @@
 //   boot id, a pid that is gone, or a pid now carrying a different start time) it unlinks the lock
 //   and exits 0. A live holder is refused even with `--yes`: nothing here removes a lock by age.
 //
+// Fetch from a PR (cross-machine review handoff — network, `gh`):
+//   node scripts/review-record.mjs --from-pr <n> [--new-head]
+//
+//   `gh pr view <n> --json headRefOid,reviews,comments` is fetched, the LATEST canonical
+//   `# Review record — PR #<n>` review/comment is selected and validated through
+//   `scripts/lib/record-fields.mjs` (PR number, verdict, `Risk class`, `Reviewed head` — with the
+//   PR's current head so a stale head is refused), then written atomically into the private
+//   `<root>/review-<n>/REVIEW_<n>.md` through the SAME lock and `--new-head` supersede rules as the
+//   generator. A PR with no canonical record, a malformed record, or a stale head exits non-zero
+//   and leaves any existing cache record untouched.
+//
 // Check (what `.pi/skills/worktree/merge-guard.sh --check-record` runs — no network, no `gh`):
 //   node scripts/review-record.mjs --check <record> [--pr <n>] [--head <sha>]
 //
@@ -84,6 +95,7 @@
 //   one object instead of the line (on every exit: a refusal and an unreadable file carry their
 //   `reasons[]` there too).
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -124,9 +136,11 @@ export const VERIFY_USAGE = "usage: review-record.mjs --verify <record> [--json]
 
 export const BREAK_USAGE = "usage: review-record.mjs --break-lock <record> [--yes]";
 
+export const FROM_PR_USAGE = "usage: review-record.mjs --from-pr <n> [--new-head]";
+
 export const CLI_SPEC = Object.freeze({
 	name: "review-record.mjs",
-	usage: [USAGE, CHECK_USAGE, VERIFY_USAGE, BREAK_USAGE].join("\n"),
+	usage: [USAGE, FROM_PR_USAGE, CHECK_USAGE, VERIFY_USAGE, BREAK_USAGE].join("\n"),
 	modes: [
 		{
 			name: "write",
@@ -141,6 +155,14 @@ export const CLI_SPEC = Object.freeze({
 			required: ["--pr", "--verdict", "--head", "--risk"],
 			optional: ["--findings", "--conductor-verified", "--out"],
 			valueFlags: ["--pr", "--verdict", "--head", "--risk", "--findings", "--conductor-verified", "--out"],
+			positional: { min: 0, max: 0 },
+		},
+		{
+			name: "from-pr",
+			modeFlag: "--from-pr",
+			modeFlagTakesValue: true,
+			optional: ["--new-head"],
+			valueFlags: ["--from-pr"],
 			positional: { min: 0, max: 0 },
 		},
 		{
@@ -444,6 +466,7 @@ export function writeRecord(
 		readStdin = () => readFileSync(0, "utf8"),
 		root = defaultRoot(),
 		lock = {},
+		seedSupersededHeads = [],
 		...seams
 	} = {},
 ) {
@@ -519,17 +542,27 @@ export function writeRecord(
 			const emptyProblem = verdictRequiresFindings(spec.verdict, findings);
 			if (emptyProblem !== null) return refuse(err, emptyProblem.code, emptyProblem.message);
 		}
-		const supersededHeads = prior === null ? [] : [...prior.supersededHeads];
-		if (prior !== null && prior.head !== "" && !sameCommit(prior.head, spec.head)) {
-			if (!newHead) {
-				return refuse(
-					err,
-					"head-mismatch",
-					`${file} already covers head ${prior.head} and --head is ${spec.head} — a retry must not ` +
-						'silently mint a newer record; re-run with --new-head to supersede it (the old head is kept on a "Superseded head:" line)',
-				);
+		const supersededHeads = [];
+		const pushSuperseded = (head) => {
+			const lowered = String(head).toLowerCase();
+			if (lowered === "" || supersededHeads.some((existing) => sameCommit(existing, lowered))) return;
+			supersededHeads.push(lowered);
+		};
+		// `--from-pr` carries the remote record's own supersede chain; the generator's default is empty.
+		for (const head of seedSupersededHeads) pushSuperseded(head);
+		if (prior !== null) {
+			for (const head of prior.supersededHeads) pushSuperseded(head);
+			if (prior.head !== "" && !sameCommit(prior.head, spec.head)) {
+				if (!newHead) {
+					return refuse(
+						err,
+						"head-mismatch",
+						`${file} already covers head ${prior.head} and --head is ${spec.head} — a retry must not ` +
+							'silently mint a newer record; re-run with --new-head to supersede it (the old head is kept on a "Superseded head:" line)',
+					);
+				}
+				pushSuperseded(prior.head);
 			}
-			supersededHeads.push(prior.head);
 		}
 
 		const record = renderRecord({ ...spec, findings, supersededHeads });
@@ -604,8 +637,167 @@ export function recordBreakLock(argv, { out = console.log, err = console.error }
 	return EXIT.WRITTEN;
 }
 
-/** `--check` is the offline field check, `--verify` the record line, `--break-lock` the recovery; anything else generates. */
+/** `--from-pr <n> [--new-head]` — fetch, validate and cache the latest canonical PR review record. */
+export function parseFromPrArgs(argv) {
+	const parsed = { pr: "", newHead: false };
+	for (let index = 0; index < argv.length; index += 1) {
+		const argument = argv[index];
+		if (argument === "--new-head") {
+			parsed.newHead = true;
+			continue;
+		}
+		if (argument === "--from-pr") {
+			const value = argv[index + 1];
+			if (value === undefined) return { ok: false, message: "--from-pr needs a PR number" };
+			if (parsed.pr !== "") return { ok: false, message: "unexpected --from-pr: a PR number was already given" };
+			parsed.pr = value;
+			index += 1;
+			continue;
+		}
+		if (argument.startsWith("--")) return { ok: false, message: `unknown argument: ${argument}` };
+		if (parsed.pr !== "") return { ok: false, message: `unexpected argument: ${argument}` };
+		parsed.pr = argument;
+	}
+	if (parsed.pr === "") return { ok: false, message: "missing the PR number" };
+	if (!validPrNumber(parsed.pr)) return { ok: false, message: "--from-pr must be a PR number" };
+	return { ok: true, ...parsed };
+}
+
+/** `gh pr view` with one injectable spawn seam; never throws, never exits. */
+function fetchPrRecord(pr, { spawn = spawnSync } = {}) {
+	const result = spawn("gh", ["pr", "view", String(pr), "--json", "headRefOid,reviews,comments"], {
+		encoding: "utf8",
+		maxBuffer: 32 * 1024 * 1024,
+	});
+	if (result?.error) {
+		return { ok: false, code: "gh-unavailable", message: `cannot run gh pr view ${pr}: ${describe(result.error)}` };
+	}
+	if (result?.status !== 0) {
+		const detail = String(result?.stderr ?? "").trim().split("\n")[0] || "no output";
+		return { ok: false, code: "gh-failed", message: `gh pr view ${pr} exited ${result?.status}: ${detail}` };
+	}
+	let payload;
+	try {
+		payload = JSON.parse(String(result?.stdout ?? ""));
+	} catch (error) {
+		return { ok: false, code: "malformed-pr-payload", message: `gh pr view ${pr} returned malformed JSON (${describe(error)})` };
+	}
+	if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+		return { ok: false, code: "malformed-pr-payload", message: `gh pr view ${pr} returned no PR object` };
+	}
+	const head = typeof payload.headRefOid === "string" ? payload.headRefOid.trim() : "";
+	if (!HEAD_RE.test(head)) {
+		return { ok: false, code: "malformed-pr-payload", message: `gh pr view ${pr} returned no valid headRefOid` };
+	}
+	return { ok: true, payload, head };
+}
+
+/** Canonical review records on the PR, oldest first: title match, then timestamp, then source order. */
+function canonicalReviewCandidates(payload, pr) {
+	const title = `# Review record — PR #${pr}`;
+	const entries = [];
+	let order = 0;
+	const add = (body, timestamp) => {
+		if (typeof body !== "string") return;
+		const firstLine = body.trimStart().split(/\r?\n/, 1)[0].trim();
+		if (firstLine !== title) return;
+		const time = Date.parse(String(timestamp ?? ""));
+		entries.push({ body, time: Number.isNaN(time) ? 0 : time, order: order++ });
+	};
+	for (const review of Array.isArray(payload.reviews) ? payload.reviews : []) {
+		add(review?.body, review?.submittedAt ?? review?.createdAt ?? review?.updatedAt);
+	}
+	for (const comment of Array.isArray(payload.comments) ? payload.comments : []) {
+		add(comment?.body, comment?.createdAt ?? comment?.updatedAt);
+	}
+	entries.sort((left, right) => left.time - right.time || left.order - right.order);
+	return entries;
+}
+
+/** The remote record must satisfy the same field rules the gate applies, plus the reviewed-head field. */
+function validateRemoteRecord(text, { pr, head }) {
+	const seen = new Set();
+	const problems = [];
+	for (const item of [...checkRecord(text, { pr: String(pr), head }), ...checkHeadShape(text)]) {
+		if (seen.has(item.code)) continue;
+		seen.add(item.code);
+		problems.push(item);
+	}
+	const facts = parseRecord(text);
+	const empty = verdictRequiresFindings(facts.verdict, extractFindingsBody(text) ?? "");
+	if (empty !== null && !seen.has(empty.code)) problems.push(empty);
+	return problems;
+}
+
+export function recordFromPr(
+	argv,
+	{
+		out = (chunk) => process.stdout.write(chunk),
+		err = console.error,
+		root = defaultRoot(),
+		lock = {},
+		spawn = spawnSync,
+		...seams
+	} = {},
+) {
+	const parsed = parseFromPrArgs(argv);
+	if (!parsed.ok) {
+		err(`review-record: ${FROM_PR_USAGE}\n${parsed.message}`);
+		return EXIT.USAGE;
+	}
+	const pr = parsed.pr;
+	const fetched = fetchPrRecord(pr, { spawn });
+	if (!fetched.ok) return refuse(err, fetched.code, fetched.message);
+
+	const candidates = canonicalReviewCandidates(fetched.payload, pr);
+	if (candidates.length === 0) {
+		return refuse(
+			err,
+			"missing-record",
+			`PR #${pr} carries no canonical review record — a review/comment must begin with "# Review record — PR #${pr}"`,
+		);
+	}
+	const latest = candidates[candidates.length - 1];
+	const problems = validateRemoteRecord(latest.body, { pr, head: fetched.head });
+	if (problems.length > 0) {
+		for (const item of problems) err(`  ✗ ${item.code}: ${item.message}`);
+		return refuse(
+			err,
+			problems[0].code,
+			`the latest canonical review record on PR #${pr} is not a valid record (${problems.length} reason(s))`,
+		);
+	}
+
+	const facts = parseRecord(latest.body);
+	const findings = extractFindingsBody(latest.body) ?? "";
+	const writeArgs = [
+		"--pr",
+		String(pr),
+		"--verdict",
+		facts.verdict,
+		"--head",
+		facts.head,
+		"--risk",
+		facts.risk,
+		"--findings",
+		"-",
+	];
+	if (facts.conductorVerified !== "") writeArgs.push("--conductor-verified", facts.conductorVerified);
+	if (parsed.newHead) writeArgs.push("--new-head");
+	return writeRecord(writeArgs, {
+		out,
+		err,
+		root,
+		lock,
+		readStdin: () => findings,
+		seedSupersededHeads: facts.supersededHeads,
+		...seams,
+	});
+}
+
+/** `--from-pr` fetches, `--check` is the offline field check, `--verify` the record line, `--break-lock` the recovery; anything else generates. */
 export function main(argv = process.argv.slice(2), io = {}) {
+	if (argv[0] === "--from-pr") return recordFromPr(argv, io);
 	if (argv[0] === "--check") return recordCheck(argv.slice(1), io);
 	if (argv[0] === "--verify") return recordVerify(argv.slice(1), io);
 	if (argv[0] === "--break-lock") return recordBreakLock(argv.slice(1), io);
