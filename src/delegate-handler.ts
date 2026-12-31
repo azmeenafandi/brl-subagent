@@ -105,7 +105,14 @@ import {
 	validateSandboxPreflight,
 	validateWorktreePreflight,
 } from "./prelude";
-import { buildRunPolicySnapshot, effectiveMaxDepth, effectiveSessionCostLimit, type EffectivePolicy, type EvaluatedDispatch, type RunPolicySnapshot } from "./policy";
+import {
+	buildRunPolicySnapshot,
+	effectiveMaxDepth,
+	effectiveSessionCostLimit,
+	type EffectivePolicy,
+	type EvaluatedDispatch,
+	type RunPolicySnapshot,
+} from "./policy";
 import { loadBuiltinPresets, formatPresetRestriction, formatToolRestriction } from "./presets";
 import { resolveTerminalRunEntry, type SessionState } from "./state";
 import { makeLiveOnUpdate, pruneHistoryIfNeeded, registerLiveRun } from "./unit-run";

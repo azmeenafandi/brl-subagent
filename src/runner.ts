@@ -10,6 +10,7 @@
  * - Temp file management
  */
 
+import type { SessionState } from "./state";
 import type { TranscriptMessage, TranscriptContentBlock, TranscriptToolCallBlock } from "./transcript-tail";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { Usage } from "@earendil-works/pi-ai";
@@ -64,7 +65,6 @@ import { probeSandboxTier } from "./prelude";
 import { SANDBOX_POLICY_ENV_KEY, removeSandboxManifest, resolveSandboxPolicy, writeSandboxManifest } from "./sandbox-policy";
 import { SCRATCH_ENV_KEY, prepareRunScratch } from "./scratch-spawn";
 import { formatBudgetBreach, usageTotalsFrom, type BudgetBreach } from "./budget";
-import type { SessionState } from "./state";
 import { extractMessages, formatPendingMessages, type Intercom } from "./messaging";
 
 /**

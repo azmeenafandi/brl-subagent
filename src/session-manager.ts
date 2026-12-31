@@ -1,4 +1,5 @@
 // Purpose: Background execution: SDK sessions (`createAgentSession`), agent records, timeouts, steering, and settle paths.
+import type { SessionState } from './state';
 import type { WorktreeRecord } from './worktree-state';
 import { randomUUID } from 'crypto';
 import { basename, dirname, join, resolve } from 'path';
@@ -32,7 +33,6 @@ import {
 } from './types';
 import { sumUsageGroups, usageGroupsFromSession } from './runner';
 import { formatBudgetBreach, usageTotalsFrom, type BudgetBreach } from './budget';
-import type { SessionState } from './state';
 import * as eventBus from './event-bus';
 import * as transcript from './transcript';
 import { createEvent } from './event-bus';
