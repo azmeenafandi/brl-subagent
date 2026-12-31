@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 0009430 (2026-12-31)
-In flight: #737 — round-2 review fixes in flight (impl-737-r2, agent 4dfe835c, PR #741 head 3b3d402)
+In flight: #737 — re-review in flight at eab1567 (review-741-r3, agent 19b969cb, PR #741)
 Next action: #737 (open)
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
