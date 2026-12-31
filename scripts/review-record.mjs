@@ -105,6 +105,7 @@ import {
 	checkHeadShape,
 	checkRecord,
 	extractFindingsBody,
+	hasFindingsHeading,
 	parseRecord,
 	renderRecord,
 	validateSpec,
@@ -718,14 +719,33 @@ function canonicalReviewCandidates(payload, pr) {
 function validateRemoteRecord(text, { pr, head }) {
 	const seen = new Set();
 	const problems = [];
-	for (const item of [...checkRecord(text, { pr: String(pr), head }), ...checkHeadShape(text)]) {
-		if (seen.has(item.code)) continue;
+	const add = (item) => {
+		if (seen.has(item.code)) return;
 		seen.add(item.code);
 		problems.push(item);
-	}
+	};
+	for (const item of [...checkRecord(text, { pr: String(pr), head }), ...checkHeadShape(text)]) add(item);
 	const facts = parseRecord(text);
+	if (!hasFindingsHeading(text)) {
+		add({
+			code: "missing-findings-heading",
+			message:
+				'the record carries no unfenced "## Findings" heading — the canonical shape requires it, even when there are no findings',
+			kind: "refused",
+		});
+	}
+	// The handoff falsifier is unconditional: the remote record's `Reviewed head:` must match the PR's
+	// current head even when a `conductor-verified:` marker covers the current commit.
+	const reviewedHead = facts.head.toLowerCase();
+	if (reviewedHead !== "" && !String(head).toLowerCase().startsWith(reviewedHead)) {
+		add({
+			code: "head-mismatch",
+			message: `the remote record's "Reviewed head: ${facts.head}" does not match the PR's current head ${head} — a stale head is refused even when a "conductor-verified:" line covers it`,
+			kind: "refused",
+		});
+	}
 	const empty = verdictRequiresFindings(facts.verdict, extractFindingsBody(text) ?? "");
-	if (empty !== null && !seen.has(empty.code)) problems.push(empty);
+	if (empty !== null) add(empty);
 	return problems;
 }
 
@@ -797,7 +817,9 @@ export function recordFromPr(
 
 /** `--from-pr` fetches, `--check` is the offline field check, `--verify` the record line, `--break-lock` the recovery; anything else generates. */
 export function main(argv = process.argv.slice(2), io = {}) {
-	if (argv[0] === "--from-pr") return recordFromPr(argv, io);
+	// `--new-head` is a modifier, not a mode: `--new-head --from-pr <n>` still routes to the fetch
+	// mode, while `--new-head` without `--from-pr` stays on the generator.
+	if (argv.includes("--from-pr")) return recordFromPr(argv, io);
 	if (argv[0] === "--check") return recordCheck(argv.slice(1), io);
 	if (argv[0] === "--verify") return recordVerify(argv.slice(1), io);
 	if (argv[0] === "--break-lock") return recordBreakLock(argv.slice(1), io);

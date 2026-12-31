@@ -233,8 +233,7 @@ const ATX_RE = /^#{1,6}(\s|$)/;
  * inner `### Findings` sub-heading stays part of the body rather than truncating it), or `[]` when
  * the record has no such heading.
  */
-export function findingsBody(text) {
-	const lines = String(text).split("\n");
+function findingsHeadingIndex(lines) {
 	let inFence = false;
 	for (let index = 0; index < lines.length; index += 1) {
 		const raw = lines[index];
@@ -242,11 +241,20 @@ export function findingsBody(text) {
 			inFence = !inFence;
 			continue;
 		}
-		if (!inFence && FINDINGS_HEADING_RE.test(raw.trim())) {
-			return lines.slice(index + 1);
-		}
+		if (!inFence && FINDINGS_HEADING_RE.test(raw.trim())) return index;
 	}
-	return [];
+	return -1;
+}
+
+export function findingsBody(text) {
+	const lines = String(text).split("\n");
+	const index = findingsHeadingIndex(lines);
+	return index === -1 ? [] : lines.slice(index + 1);
+}
+
+/** Does the record carry an unfenced line-start `## Findings` heading (the canonical shape)? */
+export function hasFindingsHeading(text) {
+	return findingsHeadingIndex(String(text).split("\n")) !== -1;
 }
 
 /**
@@ -469,14 +477,19 @@ export function validateSpec(spec) {
 
 /** The canonical values a record is written with: a machine artifact, so one case per field. */
 export function canonicalSpec(spec) {
+	const head = String(spec.head).toLowerCase();
 	return {
 		pr: String(spec.pr),
 		verdict: String(spec.verdict).toLowerCase(),
-		head: String(spec.head).toLowerCase(),
+		head,
 		risk: String(spec.risk).toUpperCase(),
 		findings: spec.findings ?? "",
 		conductorVerified: spec.conductorVerified ?? "",
-		supersededHeads: (spec.supersededHeads ?? []).map((value) => String(value).toLowerCase()),
+		// A record cannot supersede the head it reviews: drop a self-entry (including a >=7-char
+		// prefix of the same commit) so the rendered chain never names the reviewed head.
+		supersededHeads: (spec.supersededHeads ?? [])
+			.map((value) => String(value).toLowerCase())
+			.filter((value) => value !== "" && !(head !== "" && (prefixes(value, head) || prefixes(head, value)))),
 	};
 }
 

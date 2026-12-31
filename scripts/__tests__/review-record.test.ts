@@ -37,7 +37,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { checkRecord, extractFindingsBody, parseRecord, recordLines, renderRecord, verifyRendered } from "../lib/record-fields.mjs";
 import { acquireLock, lockPath, recordPath, TMPFS_MAGIC } from "../lib/scratch-root.mjs";
-import { EXIT, recordBreakLock, recordCheck, recordFromPr, recordVerify, writeRecord } from "../review-record.mjs";
+import { EXIT, main, recordBreakLock, recordCheck, recordFromPr, recordVerify, writeRecord } from "../review-record.mjs";
 
 const ROOT = process.cwd();
 const TOOL = join(ROOT, "scripts", "review-record.mjs");
@@ -225,6 +225,15 @@ describe("review-record — the emitted block", () => {
 		const withMarker = renderRecord(spec({ findings: "one finding\n\nconductor-verified: ecb411a — a doc-only nit" }));
 		expect(parseRecord(withMarker).findings).toBe(1);
 		expect(parseRecord(renderRecord(spec({ findings: "one finding" }))).findings).toBe(1);
+	});
+
+	it("never renders the reviewed head as its own superseded head", () => {
+		const selfSuperseded = renderRecord(spec({ supersededHeads: [HEAD] }));
+		expect(selfSuperseded).not.toContain("Superseded head:");
+		expect(parseRecord(selfSuperseded).supersededHeads).toEqual([]);
+		// A >=7-char prefix of the same commit is the same self-supersede.
+		const prefixSelf = renderRecord(spec({ supersededHeads: [HEAD.slice(0, 7)] }));
+		expect(prefixSelf).not.toContain("Superseded head:");
 	});
 
 	it("reads stdin when --findings is `-` (the reviewer has bash and no write tool)", () => {
@@ -1151,6 +1160,116 @@ describe("review-record — --from-pr fetches and validates the latest canonical
 		expect(res.code).toBe(EXIT.REFUSED);
 		expect(res.stderr).toContain("head-mismatch");
 		expect(readFileSync(file, "utf8")).toBe(prior);
+	});
+
+	it("refuses a stale Reviewed head even when a conductor-verified marker covers the PR head", () => {
+		const root = scratchDir("from-pr-stale-marker");
+		const pr = "741";
+		const stale = "1111111111111111111111111111111111111111";
+		const body = renderRecord(
+			spec({
+				pr,
+				head: stale,
+				risk: "C2",
+				conductorVerified: `${HEAD.slice(0, 7)} — tsc clean, suite 3296`,
+			}),
+		);
+		// The offline gate would accept the marker; the remote handoff falsifier still refuses.
+		expect(codes(body, { pr, head: HEAD })).toEqual([]);
+		const stub = ghStub({ headRefOid: HEAD, reviews: [{ body, submittedAt: "2026-12-02T10:00:00Z" }] });
+		const res = runFromPr(["--from-pr", pr], { root, spawn: stub.spawn });
+		expect(res.code).toBe(EXIT.REFUSED);
+		expect(res.stderr).toContain("head-mismatch");
+		expect(list(root)).toEqual([]);
+	});
+
+	it("refuses a remote record with no unfenced ## Findings heading, while accepting an explicit No findings recorded. approve record", () => {
+		const pr = "742";
+		const missingHeading = `# Review record — PR #${pr}\n\nReviewed head: ${HEAD}\nVerdict: approve\nRisk class: C2\n`;
+		const noHeadingRoot = scratchDir("from-pr-missing-heading");
+		const noHeadingStub = ghStub({
+			headRefOid: HEAD,
+			reviews: [{ body: missingHeading, submittedAt: "2026-12-02T10:00:00Z" }],
+		});
+		const refused = runFromPr(["--from-pr", pr], { root: noHeadingRoot, spawn: noHeadingStub.spawn });
+		expect(refused.code).toBe(EXIT.REFUSED);
+		expect(refused.stderr).toContain("missing-findings-heading");
+		expect(list(noHeadingRoot)).toEqual([]);
+
+		const explicitNone = recordFor(pr, HEAD, "No findings recorded.").replace(
+			"Verdict: approve-with-nits",
+			"Verdict: approve",
+		);
+		const validRoot = scratchDir("from-pr-explicit-none");
+		const validStub = ghStub({
+			headRefOid: HEAD,
+			reviews: [{ body: explicitNone, submittedAt: "2026-12-02T10:00:00Z" }],
+		});
+		const accepted = runFromPr(["--from-pr", pr], { root: validRoot, spawn: validStub.spawn });
+		expect(accepted.code, accepted.stderr).toBe(EXIT.WRITTEN);
+		expect(readFileSync(recordPath(pr, { root: validRoot }), "utf8")).toBe(explicitNone);
+	});
+
+	it("routes --new-head --from-pr to recordFromPr regardless of flag order, and --new-head alone to generation", () => {
+		const capture = () => {
+			const stdout: string[] = [];
+			const stderr: string[] = [];
+			return {
+				io: { out: (chunk: string) => void stdout.push(chunk), err: (line: string) => void stderr.push(line) },
+				stdout,
+				stderr,
+			};
+		};
+		const prFromPr = "743";
+		const fromPrRoot = scratchDir("main-from-pr-order");
+		const stub = ghStub({
+			headRefOid: HEAD,
+			reviews: [{ body: recordFor(prFromPr, HEAD), submittedAt: "2026-12-02T10:00:00Z" }],
+		});
+		const fromPr = capture();
+		expect(
+			main(["--new-head", "--from-pr", prFromPr], {
+				...fromPr.io,
+				root: fromPrRoot,
+				spawn: stub.spawn,
+			}),
+		).toBe(EXIT.WRITTEN);
+		expect(readFileSync(recordPath(prFromPr, { root: fromPrRoot }), "utf8")).toBe(recordFor(prFromPr, HEAD));
+
+		const prGenerate = "744";
+		const genRoot = scratchDir("main-new-head-generate");
+		const generated = capture();
+		expect(
+			main(
+				["--new-head", "--pr", prGenerate, "--verdict", "approve", "--head", HEAD, "--risk", "C2", "--findings", "-"],
+				{ ...generated.io, root: genRoot, readStdin: () => "No findings recorded." },
+			),
+		).toBe(EXIT.WRITTEN);
+		expect(parseRecord(readFileSync(recordPath(prGenerate, { root: genRoot }), "utf8")).head).toBe(HEAD);
+	});
+
+	it("filters a self-superseded chain on the remote handoff", () => {
+		const root = scratchDir("from-pr-self-supersede");
+		const pr = "745";
+		const body = [
+			`# Review record — PR #${pr}`,
+			"",
+			`Reviewed head: ${HEAD}`,
+			`Superseded head: ${HEAD}`,
+			"Verdict: approve",
+			"Risk class: C2",
+			"",
+			"## Findings",
+			"",
+			"No findings recorded.",
+			"",
+		].join("\n");
+		const stub = ghStub({ headRefOid: HEAD, reviews: [{ body, submittedAt: "2026-12-02T10:00:00Z" }] });
+		const res = runFromPr(["--from-pr", pr], { root, spawn: stub.spawn });
+		expect(res.code, res.stderr).toBe(EXIT.WRITTEN);
+		const written = readFileSync(recordPath(pr, { root }), "utf8");
+		expect(written).not.toContain("Superseded head:");
+		expect(parseRecord(written).supersededHeads).toEqual([]);
 	});
 
 	it("honours the existing --new-head supersede rule and keeps the supersede chain", () => {
