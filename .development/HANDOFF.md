@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 80ed2af (2026-12-27)
-In flight: issue #735 review-fix round running on PR #736 (chore/735-tooling-gates); fix-736-review-findings
+In flight: issue #735 scoped re-review running on PR #736 head 104d266; rereview-736-tooling-gates
 Next action: #735 (open)
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
