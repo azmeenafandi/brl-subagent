@@ -55,6 +55,7 @@ import {
 	formatValidationWarnings,
 	gateSessionCost,
 	invalidDryRunRejection,
+	invalidBudgetCapsRejection,
 	invalidOutputSchemaRejection,
 	invalidSandboxRejection,
 	invalidThinkingLevelRejection,
@@ -290,6 +291,12 @@ export function createBackgroundPipeline(
 			if (currentDepth >= maxDepth) return depthLimitRejection(currentDepth, maxDepth);
 		}
 
+		const fanOutRawBudgetError = invalidBudgetCapsRejection({
+			maxRunCostUsd: params.maxRunCostUsd,
+			maxTokens: params.maxTokens,
+		});
+		if (fanOutRawBudgetError) return fanOutRawBudgetError;
+
 		// Session cost limit gates the WHOLE batch before any spawn — same
 		// estimate/limit logic as runParallelMode, scaled by task count.
 		const costError = gateSessionCost({
@@ -306,6 +313,11 @@ export function createBackgroundPipeline(
 		const globalParams = resolveSubagentParams(params, state, ctx, log);
 		const outputSchemaError = invalidOutputSchemaRejection(globalParams.outputSchema);
 		if (outputSchemaError) return outputSchemaError;
+		const fanOutGlobalBudgetError = invalidBudgetCapsRejection({
+			maxRunCostUsd: globalParams.maxRunCostUsd,
+			maxTokens: globalParams.maxTokens,
+		});
+		if (fanOutGlobalBudgetError) return fanOutGlobalBudgetError;
 
 		// Resolve the global model once (per-call model beats preset/config).
 		// ADR 0027 (S3): the retired `resolveSubagentModel` wrapper called the
@@ -447,6 +459,11 @@ export function createBackgroundPipeline(
 				taskPrefix,
 			);
 			if (taskOutputSchemaError) return taskOutputSchemaError;
+			const taskBudgetError = invalidBudgetCapsRejection(
+				{ maxRunCostUsd: merged.maxRunCostUsd, maxTokens: merged.maxTokens },
+				taskPrefix,
+			);
+			if (taskBudgetError) return taskBudgetError;
 
 			// Per-task model override wins; the global model is the fallback.
 			const stepModel = resolveStepModel(ctx, merged.model, globalModel);
@@ -671,6 +688,8 @@ export function createBackgroundPipeline(
 						priority: unitPriority,
 						outputFile: merged.outputFile,
 						...(merged.outputSchema !== undefined ? { outputSchema: merged.outputSchema } : {}),
+						...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
+						...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
 						timeout: merged.timeout,
 						cwd: merged.effectiveCwd,
 						tools: merged.toolOptions?.tools,
@@ -1148,6 +1167,12 @@ export function createBackgroundPipeline(
 		const bgSandboxError = invalidSandboxRejection(params.sandbox);
 		if (bgSandboxError) return bgSandboxError;
 
+		const bgRawBudgetError = invalidBudgetCapsRejection({
+			maxRunCostUsd: params.maxRunCostUsd,
+			maxTokens: params.maxTokens,
+		});
+		if (bgRawBudgetError) return bgRawBudgetError;
+
 		const bgDryRunError = invalidDryRunRejection({
 			dryRun: params.dryRun,
 			gitMode: params.gitMode,
@@ -1161,6 +1186,11 @@ export function createBackgroundPipeline(
 		const bgResolved = resolveSubagentParams({ ...params, task: singleTask }, state, ctx, log);
 		const bgOutputSchemaError = invalidOutputSchemaRejection(bgResolved.outputSchema);
 		if (bgOutputSchemaError) return bgOutputSchemaError;
+		const bgBudgetError = invalidBudgetCapsRejection({
+			maxRunCostUsd: bgResolved.maxRunCostUsd,
+			maxTokens: bgResolved.maxTokens,
+		});
+		if (bgBudgetError) return bgBudgetError;
 		const {
 			resolvedPreset: bgResolvedPreset,
 			autoRoutedPreset: bgAutoRoutedPreset,

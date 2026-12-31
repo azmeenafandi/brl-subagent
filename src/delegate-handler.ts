@@ -93,6 +93,7 @@ import {
 	formatValidationWarnings,
 	gateSessionCost,
 	invalidDryRunRejection,
+	invalidBudgetCapsRejection,
 	invalidOutputSchemaRejection,
 	invalidSandboxRejection,
 	invalidThinkingLevelRejection,
@@ -1008,6 +1009,9 @@ interface ForegroundPrepared {
 	resolvedOutputFile: string | undefined;
 	/** Issue #705 M1: validated output schema (call-level > preset), if any. */
 	resolvedOutputSchema: Record<string, unknown> | undefined;
+	/** Issue #737: resolved per-run budget caps (call > preset). */
+	resolvedMaxRunCostUsd?: number;
+	resolvedMaxTokens?: number;
 	/** The H1 warnings note appended to the returned text (empty when clean). */
 	warningsNote: string;
 	/** The resolved model — provider/id, precedence already applied. */
@@ -1052,6 +1056,12 @@ function prepareForeground(
 	const loadedPolicy = loadDispatchPolicy(policyCwdForDispatch(params.cwd, ctx.cwd));
 	if (!loadedPolicy.ok) return { ok: false, result: loadedPolicy.error };
 	const policy = loadedPolicy.policy;
+
+	const rawBudgetError = invalidBudgetCapsRejection({
+		maxRunCostUsd: params.maxRunCostUsd,
+		maxTokens: params.maxTokens,
+	});
+	if (rawBudgetError) return { ok: false, result: rawBudgetError };
 
 	// R5: Check session cost limit before spawning
 	// Use a default per-task estimate of $0.05 if no perTaskCostEstimate is set
@@ -1106,10 +1116,17 @@ function prepareForeground(
 		autoRoutedPreset,
 		autoRouteKeyword,
 		outputSchema: resolvedOutputSchema,
+		maxRunCostUsd: resolvedMaxRunCostUsd,
+		maxTokens: resolvedMaxTokens,
 	} = resolveSubagentParams({ ...params, task: singleTask }, state, ctx, log);
 
 	const outputSchemaError = invalidOutputSchemaRejection(resolvedOutputSchema);
 	if (outputSchemaError) return { ok: false, result: outputSchemaError };
+	const resolvedBudgetError = invalidBudgetCapsRejection({
+		maxRunCostUsd: resolvedMaxRunCostUsd,
+		maxTokens: resolvedMaxTokens,
+	});
+	if (resolvedBudgetError) return { ok: false, result: resolvedBudgetError };
 
 	// F1: Validate CWD
 	const cwdResult = validateCwd(effectiveCwd, ctx.cwd);
@@ -1282,6 +1299,8 @@ function prepareForeground(
 			resolvedCwd,
 			resolvedOutputFile,
 			resolvedOutputSchema,
+			...(resolvedMaxRunCostUsd !== undefined ? { resolvedMaxRunCostUsd } : {}),
+			...(resolvedMaxTokens !== undefined ? { resolvedMaxTokens } : {}),
 			warningsNote,
 			subagentModel,
 			currentDepth,
@@ -1880,6 +1899,12 @@ function registerForegroundRun(
 			...(prepared.resolvedOutputSchema !== undefined
 				? { outputSchema: prepared.resolvedOutputSchema }
 				: {}),
+			...(prepared.resolvedMaxRunCostUsd !== undefined
+				? { maxRunCostUsd: prepared.resolvedMaxRunCostUsd }
+				: {}),
+			...(prepared.resolvedMaxTokens !== undefined
+				? { maxTokens: prepared.resolvedMaxTokens }
+				: {}),
 		}),
 		dispatchId: identity.dispatchId,
 		resumeOf: identity.resumeOf,
@@ -2270,6 +2295,9 @@ function finalizeForegroundResult(
 		...run.originalParams,
 		errorCategory: result.errorCategory,
 	};
+	// Issue #737: a budget breach carries the category on BOTH surfaces so
+	// downstream consumers (SLA breakdown, isAbortedRun) agree.
+	if (result.errorCategory === "budget_exceeded") run.errorCategory = "budget_exceeded";
 	// Issue #648 (Q6): the terminal write carries the run's spend through the
 	// required-payload choke point — `result` is the LAST attempt's result, so the
 	// same-id timeout re-entry appends the retry's groups exactly once.

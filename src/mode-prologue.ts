@@ -49,6 +49,7 @@ import {
 	evaluatePolicyForDispatch,
 	gateSessionCost,
 	invalidDryRunRejection,
+	invalidBudgetCapsRejection,
 	invalidOutputSchemaRejection,
 	invalidSandboxRejection,
 	loadDispatchPolicy,
@@ -112,6 +113,13 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 	const preCost = beforeCost?.();
 	if (preCost) return { ok: false, error: preCost };
 
+	// 0a2. Issue #737: invalid per-run budget caps rejected before cost/spawn.
+	const budgetInvalid = invalidBudgetCapsRejection({
+		maxRunCostUsd: params.maxRunCostUsd,
+		maxTokens: params.maxTokens,
+	});
+	if (budgetInvalid) return { ok: false, error: budgetInvalid };
+
 	// 0b. Explicit invalid sandbox mode rejected before cost/spawn.
 	const sandboxInvalid = invalidSandboxRejection(params.sandbox);
 	if (sandboxInvalid) return { ok: false, error: sandboxInvalid };
@@ -156,6 +164,11 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 	const globalParams = resolveSubagentParams(params, state, ctx, log);
 	const outputSchemaError = invalidOutputSchemaRejection(globalParams.outputSchema);
 	if (outputSchemaError) return { ok: false, error: outputSchemaError };
+	const resolvedBudgetError = invalidBudgetCapsRejection({
+		maxRunCostUsd: globalParams.maxRunCostUsd,
+		maxTokens: globalParams.maxTokens,
+	});
+	if (resolvedBudgetError) return { ok: false, error: resolvedBudgetError };
 
 	// 4. Mode-level target validation — cwd only. Every unit's own outputFile
 	//    is validated by the per-unit pre-pass (IN5); the message bytes are

@@ -203,6 +203,8 @@ export function resolveRetryParams(
 		priority?: string;
 		outputFile?: string;
 		outputSchema?: Record<string, unknown>;
+		maxRunCostUsd?: number;
+		maxTokens?: number;
 		timeout?: number;
 		cwd?: string;
 		tools?: string[];
@@ -235,6 +237,8 @@ export function resolveRetryParams(
 		priority: params.priority ?? orig?.priority,
 		outputFile: params.outputFile ?? orig?.outputFile,
 		...(outputSchema !== undefined ? { outputSchema } : {}),
+		maxRunCostUsd: params.maxRunCostUsd ?? orig?.maxRunCostUsd,
+		maxTokens: params.maxTokens ?? orig?.maxTokens,
 		timeout: params.timeout ?? orig?.timeout,
 		cwd: params.cwd ?? orig?.cwd,
 		tools: params.tools ?? orig?.tools,

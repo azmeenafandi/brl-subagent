@@ -13,6 +13,7 @@ import * as path from "node:path";
 import { THINKING_LEVELS, isSandboxMode, type SubagentPreset, type ThinkingLevel } from "./types";
 import { applyFrontmatterMappers, loadMarkdownRecords, type FrontmatterFieldMapper, type FrontmatterMapContext } from "./loader";
 import { parseInlineOutputSchema, validateOutputSchema } from "./output-contract";
+import { parseCapsFrontmatter, validateBudgetCaps } from "./budget";
 
 // `parseFrontmatter` moved to loader.ts when the four loader copies collapsed
 // into one walk (issue #380). Re-exported so the existing import sites keep
@@ -150,6 +151,16 @@ export function validatePreset(meta: Record<string, unknown>, fileName: string, 
 		);
 	}
 
+	const maxRunCostUsd =
+		meta.maxRunCostUsd !== undefined ? parseCapsFrontmatter(meta.maxRunCostUsd, "usd") : undefined;
+	const maxTokens =
+		meta.maxTokens !== undefined ? parseCapsFrontmatter(meta.maxTokens, "tokens") : undefined;
+	const budgetError = validateBudgetCaps(
+		{ maxRunCostUsd, maxTokens },
+		`Preset "${meta.name}" (${fileName})`,
+	);
+	if (budgetError) errors.push(budgetError);
+
 	const schemaResolution = resolvePresetOutputSchema(meta, fileName, filePath);
 	if (!schemaResolution.ok) {
 		errors.push(`Preset "${meta.name}" (${fileName}): ${schemaResolution.error}.`);
@@ -221,6 +232,14 @@ const PRESET_FIELD_MAPPERS = {
 	model: (meta) => (meta.model as string) || undefined,
 	inheritSystemPrompt: (meta) => (meta.inheritSystemPrompt === "false" ? false : undefined),
 	outputFile: (meta) => (meta.outputFile as string) || undefined,
+	maxRunCostUsd: (meta) =>
+		meta.maxRunCostUsd !== undefined
+			? (parseCapsFrontmatter(meta.maxRunCostUsd, "usd") as number | undefined)
+			: undefined,
+	maxTokens: (meta) =>
+		meta.maxTokens !== undefined
+			? (parseCapsFrontmatter(meta.maxTokens, "tokens") as number | undefined)
+			: undefined,
 	outputSchema: (meta, ctx) => {
 		const resolved = resolvePresetOutputSchema(meta, ctx.filePath ?? "", ctx.filePath);
 		return resolved.ok ? resolved.schema : undefined;
@@ -357,6 +376,12 @@ export function validateAllPresets(presets: SubagentPreset[]): string[] {
 			const validated = validateOutputSchema(preset.outputSchema);
 			if (!validated.ok) errors.push(`Preset "${preset.name}": ${validated.error}.`);
 		}
+
+		const budgetError = validateBudgetCaps(
+			{ maxRunCostUsd: preset.maxRunCostUsd, maxTokens: preset.maxTokens },
+			`Preset "${preset.name}"`,
+		);
+		if (budgetError) errors.push(budgetError);
 	}
 
 	return errors;
@@ -462,6 +487,8 @@ export function buildFrontmatter(preset: SubagentPreset): string {
 	if (preset.description) lines.push(`description: "${preset.description}"`);
 	if (preset.thinkingLevel) lines.push(`thinkingLevel: ${preset.thinkingLevel}`);
 	if (preset.model) lines.push(`model: ${preset.model}`);
+	if (preset.maxRunCostUsd !== undefined) lines.push(`maxRunCostUsd: ${preset.maxRunCostUsd}`);
+	if (preset.maxTokens !== undefined) lines.push(`maxTokens: ${preset.maxTokens}`);
 	if (preset.inheritSystemPrompt === false) lines.push(`inheritSystemPrompt: "false"`);
 	if (preset.noBuiltinTools) lines.push(`noBuiltinTools: "true"`);
 	if (preset.tools?.length) {

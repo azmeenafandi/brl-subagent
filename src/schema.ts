@@ -97,6 +97,18 @@ const OUTPUT_SCHEMA_FIELD = {
 const STEP_TAIL_FIELDS = {
 	cwd: Type.Optional(Type.String({})),
 	timeout: Type.Optional(Type.Number({})),
+	maxRunCostUsd: Type.Optional(
+		Type.Number({
+			description:
+				"Per-run budget cap for this unit (positive finite USD). Live usage crossing it aborts only this unit with errorCategory 'budget_exceeded'.",
+		}),
+	),
+	maxTokens: Type.Optional(
+		Type.Number({
+			description:
+				"Per-run cumulative total-token cap for this unit (positive integer). Live usage crossing it aborts only this unit with errorCategory 'budget_exceeded'.",
+		}),
+	),
 	outputFile: Type.Optional(Type.String({})),
 	...OUTPUT_SCHEMA_FIELD,
 	tools: Type.Optional(Type.Array(Type.String({}))),
@@ -164,6 +176,18 @@ export const delegateTaskParamsSchema = Type.Object({
 						"**Background expiry** requests a cooperative abort — a prompt that ignores it keeps running; the run's **timeout snapshot** (`failed`/`timeout`) is written at expiry, and a later settle **amends** that record (never re-classifies it).",
 				}),
 			),
+			maxRunCostUsd: Type.Optional(
+				Type.Number({
+					description:
+						"Per-run budget cap in USD (positive finite number). Live usage crossing it aborts the run with errorCategory 'budget_exceeded' and an honest error naming the cap, observed cost, and limit. Per-unit overrides on chain/tasks/graph take precedence.",
+				}),
+			),
+			maxTokens: Type.Optional(
+				Type.Number({
+					description:
+						"Per-run cumulative total-token cap (positive integer). Live usage crossing it aborts the run with errorCategory 'budget_exceeded' and an honest error naming the cap, observed tokens, and limit. Per-unit overrides on chain/tasks/graph take precedence.",
+				}),
+			),
 			cwd: Type.Optional(
 				Type.String({
 					description:
@@ -221,7 +245,7 @@ export const delegateTaskParamsSchema = Type.Object({
 						"The retry rebuilds the parameter object from a fixed field set, falling back to the " +
 						"original run's recorded values, with explicit values on this call winning: task, label, " +
 						"model, preset, systemPrompt, inheritSystemPrompt, thinkingLevel, priority, outputFile, " +
-						"timeout, cwd, tools, excludeTools, noBuiltinTools, background, gitMode, approvalMode, force. " +
+						"timeout, cwd, tools, excludeTools, noBuiltinTools, maxRunCostUsd, maxTokens, background, gitMode, approvalMode, force. " +
 						"The execution-shape fields ARE restored: a retried background run stays background (with its " +
 						"completion wake), and a retried branch-mode run keeps its work branch, its approvalMode " +
 						"gating and its force override. Qualify that by the effective gitMode - when neither the record " +

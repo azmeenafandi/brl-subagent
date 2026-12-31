@@ -59,6 +59,8 @@ export interface UnitRunSource {
 	priority?: Priority;
 	outputFile?: string;
 	outputSchema?: Record<string, unknown>;
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 	timeout?: number;
 	effectiveCwd: string;
 	toolOptions?: SubagentToolOptions;
@@ -186,6 +188,8 @@ export function createUnitRun(
 			priority: source.priority ?? priorityFloor,
 			outputFile: source.outputFile,
 			outputSchema: source.outputSchema,
+			...(source.maxRunCostUsd !== undefined ? { maxRunCostUsd: source.maxRunCostUsd } : {}),
+			...(source.maxTokens !== undefined ? { maxTokens: source.maxTokens } : {}),
 			timeout: source.timeout,
 			cwd: source.effectiveCwd,
 			tools: source.toolOptions?.tools,
@@ -223,6 +227,7 @@ export function finalizeUnitRun(
 	const finalOutput = capOutput(stripAnsi(getFinalOutput(result.messages)));
 	finalizeRunRecord(run, result, finalOutput, new Date(run.startedAt).getTime());
 	run.originalParams = { ...run.originalParams, errorCategory: result.errorCategory };
+	if (result.errorCategory === "budget_exceeded") run.errorCategory = "budget_exceeded";
 	// Issue #648 (Q6): the terminal write carries the run's spend — one footer
 	// entry per model group — through the required-payload choke point.
 	state.persistSettledRun(pi, run, usageGroupsFrom(result.messages));
