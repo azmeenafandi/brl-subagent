@@ -105,7 +105,7 @@ import {
 	validateSandboxPreflight,
 	validateWorktreePreflight,
 } from "./prelude";
-import { buildRunPolicySnapshot, effectiveMaxDepth, type EffectivePolicy, type EvaluatedDispatch, type RunPolicySnapshot } from "./policy";
+import { buildRunPolicySnapshot, effectiveMaxDepth, effectiveSessionCostLimit, type EffectivePolicy, type EvaluatedDispatch, type RunPolicySnapshot } from "./policy";
 import { loadBuiltinPresets, formatPresetRestriction, formatToolRestriction } from "./presets";
 import { resolveTerminalRunEntry, type SessionState } from "./state";
 import { makeLiveOnUpdate, pruneHistoryIfNeeded, registerLiveRun } from "./unit-run";
@@ -1012,6 +1012,8 @@ interface ForegroundPrepared {
 	/** Issue #737: resolved per-run budget caps (call > preset). */
 	resolvedMaxRunCostUsd?: number;
 	resolvedMaxTokens?: number;
+	/** Issue #737: effective session cost limit for this dispatch (0 = unlimited). */
+	effectiveSessionLimit: number;
 	/** The H1 warnings note appended to the returned text (empty when clean). */
 	warningsNote: string;
 	/** The resolved model — provider/id, precedence already applied. */
@@ -1274,6 +1276,10 @@ function prepareForeground(
 		? buildRunPolicySnapshot({ model: modelStr, effective: policyEffective })
 		: undefined;
 	const policyNote = formatPolicyNotesFor([policyEffective.applied]);
+	const effectiveSessionLimit = effectiveSessionCostLimit(
+		state.config.sessionCostLimit,
+		policy,
+	).value;
 
 	return {
 		ok: true,
@@ -1301,6 +1307,7 @@ function prepareForeground(
 			resolvedOutputSchema,
 			...(resolvedMaxRunCostUsd !== undefined ? { resolvedMaxRunCostUsd } : {}),
 			...(resolvedMaxTokens !== undefined ? { resolvedMaxTokens } : {}),
+			effectiveSessionLimit,
 			warningsNote,
 			subagentModel,
 			currentDepth,
@@ -1474,6 +1481,16 @@ async function runForeground(
 					}
 				: undefined;
 
+		const foregroundBudget = {
+			state,
+			ctx,
+			effectiveSessionLimit: prepared.effectiveSessionLimit,
+			...(prepared.resolvedMaxRunCostUsd !== undefined
+				? { maxRunCostUsd: prepared.resolvedMaxRunCostUsd }
+				: {}),
+			...(prepared.resolvedMaxTokens !== undefined ? { maxTokens: prepared.resolvedMaxTokens } : {}),
+		};
+
 		let result = await runSubagent(
 			childCwd,
 			input.subagentPrompt,
@@ -1501,6 +1518,7 @@ async function runForeground(
 							: {}),
 					}
 				: undefined,
+			foregroundBudget,
 		);
 
 		// Auto-retry on timeout
@@ -1562,6 +1580,7 @@ async function runForeground(
 								: {}),
 						}
 					: undefined,
+				foregroundBudget,
 			);
 		}
 
@@ -2302,6 +2321,9 @@ function finalizeForegroundResult(
 	// required-payload choke point — `result` is the LAST attempt's result, so the
 	// same-id timeout re-entry appends the retry's groups exactly once.
 	state.persistSettledRun(pi, run, usageGroupsFrom(result.messages));
+	// Issue #737: settlement owns the run's single representation — clear the
+	// live entry after the persisted record lands.
+	state.clearLiveBudget(run.id);
 
 	// R2: Prune old run entries
 	pruneHistoryIfNeeded(state, ctx, log);
@@ -2489,6 +2511,7 @@ function finalizeCrashedRun(err: unknown, run: SubagentRun, deps: CrashDeps): To
 	// Issue #648: a crash carries no assistant turns of its own; the crash
 	// result's (empty) messages are the measured source.
 	state.persistSettledRun(pi, run, usageGroupsFrom(result.details.messages));
+	state.clearLiveBudget(run.id);
 
 	return result;
 }

@@ -231,6 +231,7 @@ export function finalizeUnitRun(
 	// Issue #648 (Q6): the terminal write carries the run's spend — one footer
 	// entry per model group — through the required-payload choke point.
 	state.persistSettledRun(pi, run, usageGroupsFrom(result.messages));
+	state.clearLiveBudget(run.id);
 	pruneHistoryIfNeeded(state, ctx, log);
 	state.finalizeLiveSubagent(run.id);
 	log.debug("Unit run finalized", { runId: run.id, status: run.status });
@@ -283,6 +284,7 @@ export function finalizeUnitRunCrash(
 	// Issue #648: a crash before the first assistant turn has nothing to append;
 	// the empty group list is the honest measurement, not a missing call.
 	state.persistSettledRun(pi, run, usageGroupsFrom(crash.details.messages));
+	state.clearLiveBudget(run.id);
 	log.error(`${modeLabel} crashed`, {
 		...logContext,
 		runId: run.id,

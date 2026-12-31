@@ -16,7 +16,7 @@ import type { Usage } from "@earendil-works/pi-ai";
 import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
+import { withFileMutationQueue, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { wrapTask } from "./prompt";
 import {
 	EMPTY_USAGE,
@@ -63,7 +63,8 @@ import {
 import { probeSandboxTier } from "./prelude";
 import { SANDBOX_POLICY_ENV_KEY, removeSandboxManifest, resolveSandboxPolicy, writeSandboxManifest } from "./sandbox-policy";
 import { SCRATCH_ENV_KEY, prepareRunScratch } from "./scratch-spawn";
-import { usageTotalsFrom } from "./budget";
+import { formatBudgetBreach, usageTotalsFrom, type BudgetBreach } from "./budget";
+import type { SessionState } from "./state";
 import { extractMessages, formatPendingMessages, type Intercom } from "./messaging";
 
 /**
@@ -641,8 +642,13 @@ function attachAbortHandler(
 		// stamped message + category survive the classifyError re-run at the tail
 		// of runSubagent (the "aborted" pattern) — before this, the abort was a
 		// blind kill with no result access at all.
-		result.errorMessage = SUBAGENT_ABORTED_MESSAGE;
-		result.errorCategory = "aborted";
+		// Issue #737: a budget breach already stamped its honest message/category
+		// before requesting the abort — do not overwrite it with the generic
+		// user-abort stamp.
+		if (result.errorCategory !== "budget_exceeded") {
+			result.errorMessage = SUBAGENT_ABORTED_MESSAGE;
+			result.errorCategory = "aborted";
+		}
 		// Issue #303: use childTarget's default REAL-exit check. `child.killed`
 		// only records that SIGTERM was SENT, so gating the SIGKILL on it declared
 		// a SIGTERM-ignoring child dead and skipped the force-kill. The same
@@ -1033,12 +1039,24 @@ function pushLiveTranscriptMessage(
 	result.liveTranscript = builder.messages;
 }
 
+export interface SubagentLineHooks {
+	/** Called after a `message_end` message is pushed (assistant / toolResult / other). */
+	onMessageEnd?: (msg: Record<string, unknown>) => void;
+	/** Called after a `tool_result_end` message is pushed. */
+	onToolResultEnd?: (msg: Record<string, unknown>) => void;
+	/** Called for foreground stream entries (`entry_appended`), preserving raw pre-compaction records. */
+	onRawEntry?: (entry: unknown) => void;
+	/** Called on `compaction_end`. */
+	onCompactionEnd?: () => void;
+}
+
 export function parseSubagentLine(
 	line: string,
 	result: SubagentResult,
 	onUpdate: ((partial: AgentToolResult<SubagentResult>) => void) | undefined,
 	getFinalOutputFn: (messages: Array<Record<string, unknown>>) => string,
 	log?: Logger,
+	hooks?: SubagentLineHooks,
 ): void {
 	if (!line.trim()) return;
 	let event: Record<string, unknown>;
@@ -1053,6 +1071,16 @@ export function parseSubagentLine(
 
 	if (event.type === "message_update") {
 		handleMessageUpdate(event, result, onUpdate, getFinalOutputFn);
+		return;
+	}
+
+	if (event.type === "entry_appended" && event.entry !== undefined) {
+		hooks?.onRawEntry?.(event.entry);
+		return;
+	}
+
+	if (event.type === "compaction_end") {
+		hooks?.onCompactionEnd?.();
 		return;
 	}
 
@@ -1083,6 +1111,7 @@ export function parseSubagentLine(
 		}
 
 		emitSubagentUpdate(result, onUpdate, getFinalOutputFn);
+		hooks?.onMessageEnd?.(msg);
 	}
 
 	if (event.type === "tool_result_end" && event.message) {
@@ -1091,6 +1120,7 @@ export function parseSubagentLine(
 		// Issue #105: keep the toolResult echo in the live transcript.
 		pushLiveTranscriptMessage(result, getLiveBuilder(result), msg);
 		emitSubagentUpdate(result, onUpdate, getFinalOutputFn);
+		hooks?.onToolResultEnd?.(msg);
 	}
 }
 
@@ -1174,6 +1204,16 @@ export interface RunSubagentOutputContractOptions {
 	outputFile?: string;
 }
 
+/** Issue #737: live budget enforcement context passed by foreground dispatch sites. */
+export interface RunBudgetOptions {
+	state: SessionState;
+	ctx: ExtensionContext;
+	/** Effective session cost limit for this dispatch (0 = unlimited). */
+	effectiveSessionLimit: number;
+	maxRunCostUsd?: number;
+	maxTokens?: number;
+}
+
 export async function runSubagent(
 	cwd: string,
 	systemPrompt: string,
@@ -1203,6 +1243,7 @@ export async function runSubagent(
 	runId?: string,
 	sandboxOptions?: RunSubagentSandboxOptions,
 	outputContract?: RunSubagentOutputContractOptions,
+	budget?: RunBudgetOptions,
 ): Promise<SubagentResult> {
 	// Issue #511 (U2): resolve the scratch root, create this run's directory and
 	// admit `BRL_SCRATCH` into the child's environment — HERE, at the one
@@ -1241,6 +1282,88 @@ export async function runSubagent(
 		exitCode: 0,
 		stderr: "",
 		...(sandboxTier ? { sandbox: sandboxTier } : {}),
+	};
+
+	// Issue #737: internal per-run abort controller composed with the caller's
+	// signal, live budget tracking (raw entries included) and breach handler.
+	const internalController = budget ? new AbortController() : undefined;
+	const effectiveSignal = budget
+		? signal
+			? AbortSignal.any([signal, internalController!.signal])
+			: internalController!.signal
+		: signal;
+	const budgetKey = budget ? (runId ?? subagentId) : undefined;
+	const rawEntries: unknown[] = [];
+	let budgetRegistered = false;
+	let budgetBreached = false;
+	const existingLive = budget && budgetKey ? budget.state.getLiveBudget(budgetKey) : undefined;
+	const carriedCost = existingLive?.cost ?? 0;
+	const carriedTokens = existingLive?.tokens ?? 0;
+	const budgetOpts =
+		budget && budgetKey
+			? {
+					effectiveSessionLimit: budget.effectiveSessionLimit,
+					maxRunCostUsd: budget.maxRunCostUsd ?? existingLive?.maxRunCostUsd,
+					maxTokens: budget.maxTokens ?? existingLive?.maxTokens,
+				}
+			: undefined;
+
+	const triggerBudgetBreach = (breach: BudgetBreach): void => {
+		if (budgetBreached) return;
+		budgetBreached = true;
+		result.errorCategory = "budget_exceeded";
+		result.errorMessage = formatBudgetBreach(breach);
+		if (internalController && !internalController.signal.aborted) internalController.abort();
+	};
+
+	const applyForegroundUsage = (check: boolean): void => {
+		const totals = usageTotalsFrom(result.messages, rawEntries, result.model, log);
+		const totalCost = carriedCost + totals.cost;
+		const totalTokens = carriedTokens + totals.tokens;
+		result.usage.cost = totalCost;
+		result.usage.input = totals.input;
+		result.usage.output = totals.output;
+		result.usage.cacheRead = totals.cacheRead;
+		result.usage.cacheWrite = totals.cacheWrite;
+		result.usage.turns = totals.turns;
+		if (totals.contextTokens > 0) result.usage.contextTokens = totals.contextTokens;
+		if (budget && budgetKey && budgetOpts) {
+			budget.state.updateLiveBudget(budgetKey, totalCost, totalTokens, budgetOpts);
+			if (check && !budgetBreached) {
+				const breach = budget.state.evaluateLiveBudget({
+					runId: budgetKey,
+					ctx: budget.ctx,
+					effectiveSessionLimit: budget.effectiveSessionLimit,
+				});
+				if (breach) {
+					if (breach.kind === "session_cost") {
+						budget.state.broadcastBudgetBreach(breach);
+					} else {
+						triggerBudgetBreach(breach);
+					}
+				}
+			}
+		}
+	};
+
+	const lineHooks: SubagentLineHooks = {
+		onMessageEnd: (msg) => {
+			// Issue #737: check after EVERY usage-bearing message_end — assistant
+			// AND toolResult (the SDK emits message_end for tool results too).
+			if (msg.usage !== undefined || msg.role === "toolResult" || msg.role === "assistant") {
+				if (budget) applyForegroundUsage(true);
+			}
+		},
+		onToolResultEnd: () => {
+			if (budget) applyForegroundUsage(true);
+		},
+		onRawEntry: (entry) => {
+			rawEntries.push(entry);
+			if (budget) applyForegroundUsage(true);
+		},
+		onCompactionEnd: () => {
+			if (budget) applyForegroundUsage(true);
+		},
 	};
 
 	try {
@@ -1401,6 +1524,17 @@ ${msgBlock}`;
 			...(sandboxTier ? { sandbox: sandboxTier } : {}),
 		});
 
+		if (budget && budgetKey) {
+			budget.state.registerBudgetAbort(budgetKey, triggerBudgetBreach);
+			budgetRegistered = true;
+			// Preserve attempt-1 spend on a same-runId timeout retry: updateLiveBudget
+			// is called only once the first event arrives, so seed the existing carry
+			// now (fail-closed while the retry runs with zero new events yet).
+			if (existingLive) {
+				budget.state.updateLiveBudget(budgetKey, carriedCost, carriedTokens, budgetOpts!);
+			}
+		}
+
 		const exitCode = await new Promise<number>((resolve) => {
 				const invocation = getPiInvocation(args);
 				const subDepth = depth !== undefined ? depth : undefined;
@@ -1454,7 +1588,7 @@ ${msgBlock}`;
 					const lines = buffer.split("\n");
 					buffer = lines.pop() ?? "";
 					for (const line of lines) {
-						parseSubagentLine(line, result, onUpdate, getFinalOutputFn, log);
+						parseSubagentLine(line, result, onUpdate, getFinalOutputFn, log, lineHooks);
 					}
 				});
 
@@ -1483,7 +1617,7 @@ ${msgBlock}`;
 				proc.on("close", (code, signal) => {
 					activeChildren.delete(registryToken);
 					if (buffer.trim()) {
-						parseSubagentLine(buffer, result, onUpdate, getFinalOutputFn, log);
+						parseSubagentLine(buffer, result, onUpdate, getFinalOutputFn, log, lineHooks);
 					}
 					log?.info("Subagent process exited", { exitCode: code, signal, pid: proc.pid });
 					// Issue #295: Node gives NO numeric code for a signal death
@@ -1521,8 +1655,8 @@ ${msgBlock}`;
 					resolve(1);
 				});
 
-				if (signal) {
-					attachAbortHandler(proc, signal, result);
+				if (effectiveSignal) {
+					attachAbortHandler(proc, effectiveSignal, result);
 				}
 
 				if (timeout && timeout > 0) {
@@ -1546,6 +1680,10 @@ ${msgBlock}`;
 			});
 
 			result.exitCode = exitCode;
+			// Issue #737: derive settled foreground cost/tokens from the SAME unified
+			// fold (assistant + toolResult + entries/compaction), including any
+			// carried spend from a same-runId timeout retry.
+			applyForegroundUsage(false);
 			// Issue #120 (Track 2): capture whatever provider-status diagnostics are
 			// reachable at the subagent-output boundary (recon: the raw HTTP status is
 			// not a separate field — see enrichFailureDiagnostics) — with an honest
@@ -1569,6 +1707,9 @@ ${msgBlock}`;
 				}
 			}
 		} finally {
+			if (budget && budgetKey && budgetRegistered) {
+				budget.state.unregisterBudgetAbort(budgetKey, triggerBudgetBreach);
+			}
 			if (tmpDir && tmpFilePath) {
 				cleanupTempDir(tmpDir, tmpFilePath);
 			}
