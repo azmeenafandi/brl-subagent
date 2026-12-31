@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 0009430 (2026-12-31)
-In flight: #737 — C1 adversarial review in flight (review-741, agent e07a934b, PR #741 head 3b3d402)
+In flight: #737 — review complete (approve-with-nits, C1, head 3b3d402); awaiting user loop (PR #741)
 Next action: #737 (open)
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
