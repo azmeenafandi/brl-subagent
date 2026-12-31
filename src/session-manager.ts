@@ -3213,8 +3213,15 @@ export async function spawnBackgroundSession(
   };
 
   const handleBackgroundBudgetEvent = (): void => {
-    if (!budgetState || budgetAborted || entryWritten) return;
+    if (!budgetState || budgetAborted) return;
+    // A deadline classification snapshot keeps the live entry + subscription
+    // fail-closed while the session may keep spending, so refresh the live fold
+    // even after `entryWritten`; the shared cost prefers this live entry over
+    // the snapshot (one representation per run). Breach handling does not run
+    // again after the deadline snapshot — that snapshot owns classification and
+    // is consumed by the settle amendment, not by a re-abort.
     refreshBackgroundBudget();
+    if (entryWritten) return;
     const breach = budgetState.evaluateLiveBudget({
       runId: id,
       ctx,

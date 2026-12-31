@@ -492,7 +492,7 @@ describe("F11 — persistence-failure containment", () => {
 		expect(mocks.session.abort).not.toHaveBeenCalled();
 	});
 
-	it("keeps liveBudget and subscription fail-closed after a deadline snapshot until settle amendment", async () => {
+	it("keeps liveBudget and subscription fail-closed after a deadline snapshot and reflects post-deadline spend once", async () => {
 		const { pi, sessionEntries } = makePi();
 		const ctx = makeCtx(sessionEntries);
 		const state = new SessionState();
@@ -503,15 +503,55 @@ describe("F11 — persistence-failure containment", () => {
 			task: "deadline snapshot",
 			budgetState: state,
 			effectiveSessionLimit: 0,
-			timeout: 5,
+			timeout: 40,
 		});
-		await waitFor(() => terminalRunEntries(sessionEntries).find((r) => r.errorCategory === "timeout"));
+		// Give the deadline snapshot a non-zero persisted cost so post-deadline
+		// accounting can prove the snapshot and live entry never both count.
+		const record = getAgent(agent.id);
+		expect(record).not.toBeNull();
+		record!.result = {
+			messages: [],
+			exitCode: 0,
+			stderr: "",
+			usage: {
+				input: 50,
+				output: 50,
+				cacheRead: 0,
+				cacheWrite: 0,
+				cost: 0.02,
+				contextTokens: 100,
+				turns: 1,
+			},
+		} as never;
+		const timeoutSnap = await waitFor(() =>
+			terminalRunEntries(sessionEntries).find((r) => r.errorCategory === "timeout"),
+		);
+		expect(timeoutSnap.cost).toBeCloseTo(0.02, 10);
 		expect(state.getLiveBudget(agent.id)).toBeDefined();
 		expect(mocks.listeners).toHaveLength(1);
+		expect(state.getSharedSessionCost(ctx)).toBeCloseTo(0.02, 10);
+
+		// Post-deadline spend updates the retained live entry and the shared total,
+		// replacing (never adding to) the deadline snapshot's persisted cost.
+		const msg = assistant("test", "model", hostUsage(0.04));
+		mocks.entries.push({ type: "message", message: msg });
+		mocks.session.messages = [msg];
+		emit({ type: "message_end", message: msg });
+		expect(state.getLiveBudget(agent.id)?.cost).toBeCloseTo(0.04, 10);
+		expect(state.getSharedSessionCost(ctx)).toBeCloseTo(0.04, 10);
+
+		const later = assistant("test", "model", hostUsage(0.03));
+		mocks.entries.push({ type: "message", message: later });
+		mocks.session.messages = [msg, later];
+		emit({ type: "message_end", message: later });
+		expect(state.getLiveBudget(agent.id)?.cost).toBeCloseTo(0.07, 10);
+		expect(state.getSharedSessionCost(ctx)).toBeCloseTo(0.07, 10);
 
 		prompt.resolve();
 		await waitFor(() => state.getLiveBudget(agent.id) === undefined);
 		expect(mocks.listeners).toHaveLength(0);
+		// The settle amendment carries the corrected final cost, still counted once.
+		expect(state.getSharedSessionCost(ctx)).toBeCloseTo(0.07, 10);
 	});
 
 	it("preserves budget_exceeded through markTerminalBestEffort when a settle step throws", async () => {

@@ -839,20 +839,28 @@ export class SessionState {
 	/**
 	 * The uncapped settled cost: the same logical projection as
 	 * `getSessionTotalCost`, WITHOUT the `maxHistoryEntries` display prune, plus
-	 * live entries not already represented by a terminal persisted record.
+	 * one live-or-persisted representation per run id. A run that still has a
+	 * live entry (including a deadline snapshot waiting on its settle amendment)
+	 * counts its current live spend, floored by its persisted terminal snapshot
+	 * cost, so snapshot and live can never both count.
 	 */
 	getSharedSessionCost(ctx: ExtensionContext): number {
 		const logical = projectLogicalRuns(this.readRunEntries(ctx));
 		let total = 0;
-		const represented = new Set<string>();
+		const countedLive = new Set<string>();
 		for (const run of logical) {
-			if (run.status !== "running") {
-				total += Number.isFinite(run.cost) ? (run.cost ?? 0) : 0;
-				represented.add(run.id);
+			if (run.status === "running") continue;
+			const persisted = Number.isFinite(run.cost) ? (run.cost ?? 0) : 0;
+			const live = this.liveBudget.get(run.id);
+			if (live) {
+				total += Math.max(persisted, live.cost);
+				countedLive.add(run.id);
+			} else {
+				total += persisted;
 			}
 		}
 		for (const [id, live] of this.liveBudget) {
-			if (represented.has(id)) continue;
+			if (countedLive.has(id)) continue;
 			total += live.cost;
 		}
 		return total;
