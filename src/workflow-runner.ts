@@ -20,6 +20,7 @@ import { formatStructuredOutputSummary } from "./output-contract";
 import {
 	buildRunPolicySnapshot,
 	effectiveForegroundConcurrency,
+	effectiveSessionCostLimit,
 	tightestConcurrencyPolicy,
 	type EffectivePolicy,
 	type EvaluatedDispatch,
@@ -557,6 +558,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 		},
 		subagentModel: { provider: string; id: string },
 		guard: BatchGuardContext,
+		effectiveSessionLimit: number,
 	): Promise<void> {
 		const active: ActiveWorkflowState = {
 			stopped: false,
@@ -566,6 +568,17 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 		};
 		activeWorkflows.set(record.id, active);
 		ensureSubscribed();
+		// Issue #737: a session-cap breach halts remaining waves deterministically
+		// through the existing stop switch.
+		const sessionBudgetBreached = (): boolean =>
+			state.checkSessionBudget({ ctx, effectiveSessionLimit }) !== undefined;
+		const haltIfSessionBreached = (): boolean => {
+			if (active.stopped) return true;
+			if (!sessionBudgetBreached()) return false;
+			active.stopped = true;
+			flushSlotWaiters(active);
+			return true;
+		};
 
 		const nonLeafIds = computeNonLeafIds(record.nodes);
 		const knownNodeIds = new Set(record.nodes.map((n) => n.id));
@@ -589,7 +602,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 						pendingSpawns = Math.max(0, pendingSpawns - 1);
 					}
 				};
-				if (active.stopped) {
+				if (haltIfSessionBreached()) {
 					releaseReservedSlot();
 					node.status = "stopped";
 					persistRecord(record);
@@ -743,6 +756,9 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 						sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths,
 						...(globalParams.resolvedDryRun && isLeaf ? { dryRun: true } : {}),
 						...(policySnapshot ? { policy: policySnapshot } : {}),
+						effectiveSessionLimit,
+						...(unit.merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: unit.merged.maxRunCostUsd } : {}),
+						...(unit.merged.maxTokens !== undefined ? { maxTokens: unit.merged.maxTokens } : {}),
 					});
 				} catch (err) {
 					releaseReservedSlot();
@@ -851,13 +867,14 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 			};
 
 			while (!active.stopped) {
+				if (haltIfSessionBreached()) break;
 				const ready = record.nodes.filter(
 					(n) =>
 						n.status === "pending" &&
 						!inFlightNodeIds.has(n.id) &&
 						n.dependsOn.every((depId) => record.nodes.find((c) => c.id === depId)?.status === "completed"),
 				);
-				while (!active.stopped && ready.length > 0 && inFlight.size < concurrencyCap && hasGlobalCapacity()) {
+				while (!active.stopped && !haltIfSessionBreached() && ready.length > 0 && inFlight.size < concurrencyCap && hasGlobalCapacity()) {
 					const next = ready.shift()!;
 					const reserved = resolvedCap > 0;
 					if (reserved) pendingSpawns += 1;
@@ -870,6 +887,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 				}
 
 				if (inFlight.size === 0) {
+					if (haltIfSessionBreached()) break;
 					if (ready.length > 0 && !hasGlobalCapacity() && !active.stopped) {
 						await waitForSlotOrStop(active);
 						continue;
@@ -1225,6 +1243,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 
 		// Launch async orchestrator loop without blocking the delegate_task call.
 		void piArg;
+		const effectiveSessionLimit = effectiveSessionCostLimit(state.config.sessionCostLimit, pro.policy).value;
 		void runWorkflowLoop(
 			ctx,
 			record,
@@ -1241,6 +1260,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 			},
 			subagentModel,
 			guard,
+			effectiveSessionLimit,
 		);
 
 		const policyNote = formatPolicyNotesFor(unitPass.units.map((u) => u.policyEffective?.applied ?? []));

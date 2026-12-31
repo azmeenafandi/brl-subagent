@@ -78,6 +78,7 @@ import {
 	buildRunPolicySnapshot,
 	derivePolicyExplicitFlags,
 	effectiveMaxDepth,
+	effectiveSessionCostLimit,
 	type EffectivePolicy,
 	type EvaluatedDispatch,
 } from "./policy";
@@ -198,6 +199,10 @@ export interface BackgroundAgentSpawnRequest {
 	dryRun?: boolean;
 	// #704: policy-tightened effective values + rule provenance on the run record.
 	policy?: SubagentRun["policy"];
+	/** Issue #737: per-run budget caps and effective session limit for live enforcement. */
+	maxRunCostUsd?: number;
+	maxTokens?: number;
+	effectiveSessionLimit?: number;
 }
 
 /**
@@ -285,6 +290,7 @@ export function createBackgroundPipeline(
 		// #704: load policy fresh for this dispatch before cost/subsequent gates.
 		const loadedPolicy = loadDispatchPolicy(policyCwdForDispatch(params.cwd, ctx.cwd));
 		if (!loadedPolicy.ok) return loadedPolicy.error;
+		const effectiveSessionLimit = effectiveSessionCostLimit(state.config.sessionCostLimit, loadedPolicy.policy).value;
 		if (loadedPolicy.policy.maxDepth) {
 			const currentDepth = getCurrentDepth();
 			const maxDepth = effectiveMaxDepth(state.config.maxSubagentDepth, loadedPolicy.policy).value;
@@ -705,6 +711,9 @@ export function createBackgroundPipeline(
 					}),
 					sanitizeCwd: merged.effectiveCwd,
 					recoveryPosture: state.config.recovery,
+					effectiveSessionLimit,
+					...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
+					...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
 				});
 			} catch (err) {
 				const message = sanitizeErrorMessage(
@@ -825,6 +834,13 @@ export function createBackgroundPipeline(
 			sandboxReadOnlyPaths: spawn.sandboxReadOnlyPaths,
 			dryRun: spawn.dryRun,
 			...(spawn.policy ? { policy: spawn.policy } : {}),
+			// Issue #737: live budget enforcement context (session live-spend registry).
+			budgetState: state,
+			...(spawn.effectiveSessionLimit !== undefined
+				? { effectiveSessionLimit: spawn.effectiveSessionLimit }
+				: {}),
+			...(spawn.maxRunCostUsd !== undefined ? { maxRunCostUsd: spawn.maxRunCostUsd } : {}),
+			...(spawn.maxTokens !== undefined ? { maxTokens: spawn.maxTokens } : {}),
 		});
 		
 		// -----------------------------------------------------------------
@@ -1199,6 +1215,7 @@ export function createBackgroundPipeline(
 		// #704: load policy fresh before the model/cost/target gates.
 		const loadedPolicy = loadDispatchPolicy(policyCwdForDispatch(params.cwd, ctx.cwd));
 		if (!loadedPolicy.ok) return loadedPolicy.error;
+		const bgEffectiveSessionLimit = effectiveSessionCostLimit(state.config.sessionCostLimit, loadedPolicy.policy).value;
 		if (loadedPolicy.policy.maxDepth) {
 			const currentDepth = getCurrentDepth();
 			const maxDepth = effectiveMaxDepth(state.config.maxSubagentDepth, loadedPolicy.policy).value;
@@ -1397,12 +1414,16 @@ export function createBackgroundPipeline(
 							...snapshotOriginalParams({
 								...params,
 								...(bgResolved.outputSchema ? { outputSchema: bgResolved.outputSchema } : {}),
+								...(bgResolved.maxRunCostUsd !== undefined ? { maxRunCostUsd: bgResolved.maxRunCostUsd } : {}),
+								...(bgResolved.maxTokens !== undefined ? { maxTokens: bgResolved.maxTokens } : {}),
 							}),
 							task: singleTask,
 						}
 					: snapshotOriginalParams({
 							...params,
 							...(bgResolved.outputSchema ? { outputSchema: bgResolved.outputSchema } : {}),
+							...(bgResolved.maxRunCostUsd !== undefined ? { maxRunCostUsd: bgResolved.maxRunCostUsd } : {}),
+							...(bgResolved.maxTokens !== undefined ? { maxTokens: bgResolved.maxTokens } : {}),
 						}),
 				sanitizeCwd: bgResolved.effectiveCwd,
 				dispatchId: bgIdentity.dispatchId,
@@ -1410,6 +1431,9 @@ export function createBackgroundPipeline(
 				attempt: bgIdentity.attempt,
 				retryCause: bgIdentity.retryCause,
 				recoveryPosture: state.config.recovery,
+				effectiveSessionLimit: bgEffectiveSessionLimit,
+				...(bgResolved.maxRunCostUsd !== undefined ? { maxRunCostUsd: bgResolved.maxRunCostUsd } : {}),
+				...(bgResolved.maxTokens !== undefined ? { maxTokens: bgResolved.maxTokens } : {}),
 			});
 
 			// Retire-on-retry (O3 fold, decision 2026-10-11): the source interrupted
