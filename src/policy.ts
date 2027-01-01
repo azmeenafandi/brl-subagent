@@ -26,7 +26,13 @@ import {
 	validatePolicyDocument,
 } from "./policy-schema";
 import { mergePolicies } from "./policy-merge";
-import { loadEffectivePolicy, resolveAgentDir, resolveHostPolicyPath, resolveRepoPolicyPath } from "./policy-loader";
+import {
+	loadEffectivePolicy,
+	loadHostTelemetryPolicy,
+	resolveAgentDir,
+	resolveHostPolicyPath,
+	resolveRepoPolicyPath,
+} from "./policy-loader";
 import {
 	backgroundConcurrencyViolation,
 	checkPolicyModel,
@@ -60,6 +66,7 @@ export {
 	validatePolicyDocument,
 	mergePolicies,
 	loadEffectivePolicy,
+	loadHostTelemetryPolicy,
 	resolveAgentDir,
 	resolveHostPolicyPath,
 	resolveRepoPolicyPath,
@@ -100,6 +107,6 @@ export type {
 	ValidatePolicyResult,
 } from "./policy-schema";
 export type { EffectiveDlpPolicy } from "./dlp";
-export type { LoadPolicyOptions, LoadPolicyResult } from "./policy-loader";
+export type { LoadHostTelemetryPolicyResult, LoadPolicyOptions, LoadPolicyResult } from "./policy-loader";
 export type { PolicyInspectionPaths } from "./policy-snapshot";
 export type { EvaluateDispatchPolicyInput, RunPolicyRuntimeOptions, ToolsetModel } from "./policy-eval";

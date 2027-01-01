@@ -1879,8 +1879,13 @@ ${msgBlock}`;
 			drainPolicyEvents();
 			// Issue #738: belt for any early return/throw after a tool started; idempotent.
 			audit?.flushIncomplete();
+			// Issue #745: a successful foreground run still carries classifyError's
+			// total `"unknown"` fallback on `result.errorCategory`, which is not a
+			// failure. Only hand a category to telemetry when the shared failure
+			// predicate says the run failed, so a success exports OK/completed and a
+			// genuine `"unknown"` failure still exports ERROR plus its category.
 			telemetry.finish({
-				errorCategory: result.errorCategory,
+				errorCategory: isSubagentError(result) ? result.errorCategory : undefined,
 				stopReason: result.stopReason,
 				usage: {
 					input: result.usage.input,

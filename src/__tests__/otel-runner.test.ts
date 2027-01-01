@@ -62,6 +62,7 @@ interface ParsedSpan {
 	spanId: string;
 	parentSpanId?: string;
 	name: string;
+	status?: { code?: number; message?: string };
 	attributes: Array<{ key: string; value: Record<string, unknown> }>;
 }
 
@@ -71,6 +72,29 @@ function spansFrom(file: string): ParsedSpan[] {
 		.split("\n")
 		.filter(Boolean)
 		.flatMap((line) => JSON.parse(line).resourceSpans?.[0]?.scopeSpans?.[0]?.spans ?? []);
+}
+
+function metricStatusesFrom(file: string): Array<{ name: string; status?: string }> {
+	return readFileSync(file, "utf8")
+		.trim()
+		.split("\n")
+		.filter(Boolean)
+		.flatMap((line) => {
+			const metrics = (JSON.parse(line).resourceMetrics?.[0]?.scopeMetrics?.[0]?.metrics ?? []) as Array<{
+				name: string;
+				sum?: { dataPoints?: Array<{ attributes?: Array<{ key: string; value: Record<string, unknown> }> }> };
+				histogram?: { dataPoints?: Array<{ attributes?: Array<{ key: string; value: Record<string, unknown> }> }> };
+			}>;
+			return metrics.flatMap((metric) => {
+				const data = metric.sum ?? metric.histogram;
+				return (data?.dataPoints ?? []).map((dp) => ({
+					name: metric.name,
+					status: dp.attributes?.find((a) => a.key === "brl.subagent.status")?.value.stringValue as
+						| string
+						| undefined,
+				}));
+			});
+		});
 }
 
 beforeEach(() => {
@@ -214,6 +238,21 @@ describe("foreground runner OTel wiring", () => {
 		const grandchildParent = parseIncomingTraceContext(childEnv as NodeJS.ProcessEnv);
 		expect(grandchildParent?.traceId).toBe(run.traceId);
 		expect(grandchildParent?.spanId).toBe(run.spanId);
+
+		// Issue #745: a successful foreground run is OK/completed, not ERROR/unknown.
+		// Pre-fix, classifyError's total "unknown" fallback was passed as an error
+		// category and this run exported status.code 2 with errorCategory unknown.
+		const runAttrs = Object.fromEntries(
+			run.attributes.map((a) => [a.key, a.value.stringValue ?? a.value.intValue ?? a.value.doubleValue]),
+		);
+		expect(run.status?.code).toBe(1);
+		expect(runAttrs["brl.subagent.status"]).toBe("completed");
+		expect(runAttrs["brl.subagent.error_category"]).toBeUndefined();
+		const metricStatuses = metricStatusesFrom(file);
+		expect(new Set(metricStatuses.map((m) => m.name))).toEqual(
+			new Set(["gen_ai.client.token.usage", "gen_ai.client.operation.duration", "brl.subagent.cost.usd"]),
+		);
+		expect(metricStatuses.every((m) => m.status === "completed")).toBe(true);
 	});
 
 	it("records pre-spawn schema refusal on the subagent.run span and metrics", async () => {
