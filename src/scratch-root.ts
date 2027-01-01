@@ -1153,12 +1153,25 @@ function isContractFileName(name: string): boolean {
 	return CONTRACT_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix));
 }
 
+/** Shared options for the per-directory stale-file sweeps below. */
+interface PruneDirectoryOptions {
+	now?: Date;
+	keepDays?: number;
+	exclude?: string | readonly string[];
+	remove?: (path: string) => void;
+}
+
 /**
- * Prune stale per-run ground-truth audit logs under `<root>/audit` older than `keepDays`.
- * Only `.jsonl` files are swept; callers pass the current run's path in `exclude` so a
- * live log is never removed. Best effort by construction: never throws.
+ * Sweep stale regular files in one scratch-root subdirectory. One implementation so
+ * audit logs, contracts and workflow checkpoints cannot drift in their retention
+ * boundary, symlink refusal, exclusion handling, or best-effort reporting.
  */
-export function pruneAuditLogs(root: string, options: PruneAuditLogsOptions = {}): PruneResult {
+function pruneDirectoryFiles(
+	root: string,
+	dirName: string,
+	matches: (name: string) => boolean,
+	options: PruneDirectoryOptions = {},
+): PruneResult {
 	const now = options.now ?? new Date();
 	const keepDays = options.keepDays ?? KEEP_DAYS;
 	const cutoff = now.getTime() - keepDays * DAY_MS;
@@ -1169,17 +1182,17 @@ export function pruneAuditLogs(root: string, options: PruneAuditLogsOptions = {}
 		),
 	);
 	const remove = options.remove ?? ((path: string) => rmSync(path, { force: true }));
-	const auditDir = join(resolve(root), AUDIT_DIR);
+	const targetDir = join(resolve(root), dirName);
 	const result: PruneResult = { removed: [], kept: [], failed: [] };
 	let entries;
 	try {
-		entries = readdirSync(auditDir, { withFileTypes: true });
+		entries = readdirSync(targetDir, { withFileTypes: true });
 	} catch {
 		return result;
 	}
 	for (const entry of entries) {
-		if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-		const filePath = join(auditDir, entry.name);
+		if (!entry.isFile() || !matches(entry.name)) continue;
+		const filePath = join(targetDir, entry.name);
 		if (excluded.has(resolve(filePath))) {
 			result.kept.push(filePath);
 			continue;
@@ -1204,6 +1217,15 @@ export function pruneAuditLogs(root: string, options: PruneAuditLogsOptions = {}
 		}
 	}
 	return result;
+}
+
+/**
+ * Prune stale per-run ground-truth audit logs under `<root>/audit` older than `keepDays`.
+ * Only `.jsonl` files are swept; callers pass the current run's path in `exclude` so a
+ * live log is never removed. Best effort by construction: never throws.
+ */
+export function pruneAuditLogs(root: string, options: PruneAuditLogsOptions = {}): PruneResult {
+	return pruneDirectoryFiles(root, AUDIT_DIR, (name) => name.endsWith(".jsonl"), options);
 }
 
 /**
@@ -1216,46 +1238,7 @@ export function pruneAuditLogs(root: string, options: PruneAuditLogsOptions = {}
  * are reported, never thrown — this sweep runs on the spawn path.
  */
 export function pruneContracts(root: string, options: PruneContractsOptions = {}): PruneResult {
-	const now = options.now ?? new Date();
-	const keepDays = options.keepDays ?? KEEP_DAYS;
-	const cutoff = now.getTime() - keepDays * DAY_MS;
-	const excluded = new Set((options.exclude ?? []).map((path) => resolve(path)));
-	const remove = options.remove ?? ((path: string) => rmSync(path, { force: true }));
-	const contractsDir = join(resolve(root), CONTRACTS_DIR);
-	const result: PruneResult = { removed: [], kept: [], failed: [] };
-	let entries;
-	try {
-		entries = readdirSync(contractsDir, { withFileTypes: true });
-	} catch {
-		return result;
-	}
-	for (const entry of entries) {
-		if (!entry.isFile() || !isContractFileName(entry.name)) continue;
-		const filePath = join(contractsDir, entry.name);
-		if (excluded.has(resolve(filePath))) {
-			result.kept.push(filePath);
-			continue;
-		}
-		let stats: Stats;
-		try {
-			stats = lstatSync(filePath);
-		} catch (error) {
-			result.failed.push({ path: filePath, message: codeOf(error) || describe(error) });
-			continue;
-		}
-		if (!stats.isFile() || stats.isSymbolicLink()) continue;
-		if (stats.mtimeMs > cutoff) {
-			result.kept.push(filePath);
-			continue;
-		}
-		try {
-			remove(filePath);
-			result.removed.push(filePath);
-		} catch (error) {
-			result.failed.push({ path: filePath, message: codeOf(error) || describe(error) });
-		}
-	}
-	return result;
+	return pruneDirectoryFiles(root, CONTRACTS_DIR, isContractFileName, options);
 }
 
 /**
@@ -1266,46 +1249,7 @@ export function pruneContracts(root: string, options: PruneContractsOptions = {}
  * Best effort by construction: never throws.
  */
 export function pruneWorkflows(root: string, options: PruneContractsOptions = {}): PruneResult {
-	const now = options.now ?? new Date();
-	const keepDays = options.keepDays ?? KEEP_DAYS;
-	const cutoff = now.getTime() - keepDays * DAY_MS;
-	const excluded = new Set((options.exclude ?? []).map((path) => resolve(path)));
-	const remove = options.remove ?? ((path: string) => rmSync(path, { force: true }));
-	const workflowsDir = join(resolve(root), WORKFLOWS_DIR);
-	const result: PruneResult = { removed: [], kept: [], failed: [] };
-	let entries;
-	try {
-		entries = readdirSync(workflowsDir, { withFileTypes: true });
-	} catch {
-		return result;
-	}
-	for (const entry of entries) {
-		if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-		const filePath = join(workflowsDir, entry.name);
-		if (excluded.has(resolve(filePath))) {
-			result.kept.push(filePath);
-			continue;
-		}
-		let stats: Stats;
-		try {
-			stats = lstatSync(filePath);
-		} catch (error) {
-			result.failed.push({ path: filePath, message: codeOf(error) || describe(error) });
-			continue;
-		}
-		if (!stats.isFile() || stats.isSymbolicLink()) continue;
-		if (stats.mtimeMs > cutoff) {
-			result.kept.push(filePath);
-			continue;
-		}
-		try {
-			remove(filePath);
-			result.removed.push(filePath);
-		} catch (error) {
-			result.failed.push({ path: filePath, message: codeOf(error) || describe(error) });
-		}
-	}
-	return result;
+	return pruneDirectoryFiles(root, WORKFLOWS_DIR, (name) => name.endsWith(".json"), options);
 }
 
 /** The bank's path inside a run directory — one definition, so the writer and the reader cannot drift. */
