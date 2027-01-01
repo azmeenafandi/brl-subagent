@@ -1038,7 +1038,10 @@ describe("main — the two streams and the exit codes", () => {
 		// Re-pointed by #729: `sprint-metrics.py` replaced hardcoded `PROJECT` with dynamic checkout-path
 		// slug derivation (`--project` / `BRL_METRICS_PROJECT`), exact `--<slug>--` / `*-<slug>--`
 		// session glob boundaries, and project-slug selftest cases (+165 source lines) — 6169 → 6334.
-		const SKILLS_SOURCE_LOC = 6334;
+		// Re-pointed for 3.2.0 release prep: `PREFLIGHT_REFUSAL_PHRASES` recognises the
+		// `[brief-usage-guard] Refused dispatch:` pre-flight dialect and pins it with a
+		// dispatch-result selftest case (+9 source lines) — 6334 → 6343.
+		const SKILLS_SOURCE_LOC = 6343;
 		const measured = measureSurface(surface("skills"), ROOT);
 		expect(measured.sourceLoc).toBe(SKILLS_SOURCE_LOC);
 		expect(measured.reference).toBeNull();
