@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: a974657 (2026-12-31)
-In flight: nothing — PR #741 merged; issue #737 closed; /reload complete 2026-12-31 (release: maintainer's call)
-Next action: none
+In flight: issue #738 (audit log) — implementer dispatched on feat/issue-738-audit-log; PR pending
+Next action: #738 (open) — await implementer, then review and gate the PR
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
