@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: aef2e23 (2027-01-01)
-In flight: issue #739 (Policy v2) — PR #743 fix round in flight (impl-739-r2) addressing consolidated review 6582265253
-Next action: #739 (open) — await impl-739-r2, then re-review PR #743 and gate
+In flight: issue #739 (Policy v2) — PR #743 fix round pushed at b02c0eb; C1 re-review in flight (review-743-r2)
+Next action: #739 (open) — await review-743-r2 verdict at b02c0eb, then user loop and gate
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
