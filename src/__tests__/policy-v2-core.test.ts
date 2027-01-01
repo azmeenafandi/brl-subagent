@@ -731,6 +731,36 @@ describe("Policy v2 review-round fixes", () => {
 		expect(findDeniedPathUnderSearchRoot(root, ".", ["config/secrets/**"]).denied).toBe(true);
 	});
 
+	it("denies search roots at or under symlinked directories and symlinks in regular dirs", () => {
+		const root = temp("brl-glob-search-symlink-root-");
+		const shared = temp("brl-glob-search-symlink-shared-");
+		mkdirSync(join(shared, "config", "secrets"), { recursive: true });
+		mkdirSync(join(shared, "node_modules", "pkg"), { recursive: true });
+		writeFileSync(join(shared, "config", "secrets", "key.txt"), "SECRET=1");
+		writeFileSync(join(shared, "node_modules", "pkg", "index.js"), "ok");
+		mkdirSync(join(root, "config", "secrets"), { recursive: true });
+		mkdirSync(join(root, "other"), { recursive: true });
+		mkdirSync(join(root, "envdir"), { recursive: true });
+		writeFileSync(join(root, "config", "secrets", "internal.txt"), "SECRET=2");
+		writeFileSync(join(root, "other", "plain.txt"), "ok");
+		writeFileSync(join(root, ".env"), "SECRET=3");
+		symlinkSync(shared, join(root, "share"));
+		symlinkSync(join(root, "config", "secrets", "internal.txt"), join(root, "other", "alias.txt"));
+		symlinkSync(join(root, ".env"), join(root, "envdir", "env-link"));
+
+		const patterns = ["config/secrets/**"];
+		// Search root is the directory symlink itself.
+		expect(findDeniedPathUnderSearchRoot(root, "share", patterns).denied).toBe(true);
+		// Search root is a directory under the symlink ancestor (lexical pruning unsound).
+		expect(findDeniedPathUnderSearchRoot(root, "share/config", patterns).denied).toBe(true);
+		// Search root is a regular directory containing a file symlink to a denied target.
+		expect(findDeniedPathUnderSearchRoot(root, "other", patterns).denied).toBe(true);
+		// Basename matching still covers symlinks after removing the redundant fallback.
+		expect(findDeniedPathUnderSearchRoot(root, "envdir", [".env"]).denied).toBe(true);
+		// Allowed shared-root subtrees stay permitted.
+		expect(findDeniedPathUnderSearchRoot(root, "share/node_modules", patterns).denied).toBe(false);
+	});
+
 	it("resolves a cwd with a symlinked ancestor consistently (canonical root comparison)", () => {
 		const real = temp("brl-glob-real-");
 		const linkParent = temp("brl-glob-link-");

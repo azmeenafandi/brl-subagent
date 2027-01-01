@@ -1,6 +1,6 @@
 // Purpose: Pure repo-relative glob matching, canonical path resolution, and denied-path expansion for Policy v2.
 
-import { lstatSync, readdirSync, realpathSync, type Dirent } from "node:fs";
+import { readdirSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** Normalize a repo-relative glob pattern to POSIX separators (no leading "./" or "/"). */
@@ -561,7 +561,7 @@ export function findDeniedPathUnderSearchRoot(
 
 	let isDir = false;
 	try {
-		isDir = lstatSync(absRoot).isDirectory();
+		isDir = statSync(absRoot).isDirectory();
 	} catch {
 		return { denied: false };
 	}
@@ -576,6 +576,11 @@ export function findDeniedPathUnderSearchRoot(
 		if (rootMatch !== undefined) return { denied: true, rule: rootMatch, relative: relRoot };
 	}
 
+	const canonicalAbsRoot = resolveCanonicalWithTail(absRoot).canonical;
+	const expectedCanonicalAbsRoot = resolve(canonicalRoot, relRoot === "" ? "." : relRoot);
+	// A symlinked search-root path maps lexical repo-relative names to different
+	// canonical paths, so lexical static-prefix pruning against `root` is unsound.
+	const rootTraversesSymlink = canonicalAbsRoot !== expectedCanonicalAbsRoot;
 	const caseInsensitive = resolveGlobCaseInsensitive(options);
 	const deniedPrefixes = patterns.map(globStaticDirPrefix);
 	const filterPrefixes = filterActive ? [globStaticDirPrefix(filterGlob!)] : [];
@@ -585,21 +590,25 @@ export function findDeniedPathUnderSearchRoot(
 		maxEntries: options.maxEntries,
 		maxDepth: options.maxDepth,
 		shouldConsider: (entry) => {
-			const isDirEntry = entry.dirent.isDirectory();
-			if (isDirEntry) {
-				if (!isUnderAnyStaticPrefix(entry.rel, deniedPrefixes, caseInsensitive)) return false;
-				if (filterActive && !isUnderAnyStaticPrefix(entry.rel, filterPrefixes, caseInsensitive)) return false;
+			if (entry.dirent.isSymbolicLink()) {
+				// A symlink's canonical target may match a denied glob outside its
+				// lexical parent directory, so never prune symlinks lexically.
 				return true;
 			}
-			if (entry.dirent.isSymbolicLink()) {
-				// A symlink's canonical target may match even when its lexical name
-				// does not, so only the denied-pattern subtree can prune it.
-				return isUnderAnyStaticPrefix(parentDirRel(entry.rel), deniedPrefixes, caseInsensitive);
+			const isDirEntry = entry.dirent.isDirectory();
+			if (isDirEntry) {
+				if (!rootTraversesSymlink) {
+					if (!isUnderAnyStaticPrefix(entry.rel, deniedPrefixes, caseInsensitive)) return false;
+					if (filterActive && !isUnderAnyStaticPrefix(entry.rel, filterPrefixes, caseInsensitive)) return false;
+				}
+				return true;
 			}
 			// Regular file: only entries the filter can surface and some denied
 			// pattern can match are counted against the walk budget.
-			if (filterActive && !filterMatches(entry.rel)) return false;
-			if (!isUnderAnyStaticPrefix(parentDirRel(entry.rel), deniedPrefixes, caseInsensitive)) return false;
+			if (!rootTraversesSymlink) {
+				if (filterActive && !filterMatches(entry.rel)) return false;
+				if (!isUnderAnyStaticPrefix(parentDirRel(entry.rel), deniedPrefixes, caseInsensitive)) return false;
+			}
 			return true;
 		},
 		onEntry: (entry) => {
@@ -608,7 +617,7 @@ export function findDeniedPathUnderSearchRoot(
 				found = { denied: true, rule: match, relative: entry.rel };
 				return "stop";
 			}
-			if (entry.dirent.isSymbolicLink()) {
+			if (entry.dirent.isSymbolicLink() || rootTraversesSymlink) {
 				let canonical: string;
 				try {
 					canonical = realpathSync(entry.full);
@@ -628,11 +637,6 @@ export function findDeniedPathUnderSearchRoot(
 						found = { denied: true, rule: suffixMatch.rule, relative: suffixMatch.relative };
 						return "stop";
 					}
-				}
-				const baseMatch = matchesAnyGlob(patterns, basename(canonical), options);
-				if (baseMatch !== undefined && (!filterActive || filterMatches(basename(canonical)))) {
-					found = { denied: true, rule: baseMatch, relative: basename(canonical) };
-					return "stop";
 				}
 			}
 			return "continue";
