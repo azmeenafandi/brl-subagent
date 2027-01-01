@@ -317,9 +317,11 @@ All settings configured through slash commands persist across sessions.
 | `/brl-subagent history` | Browse past and interrupted subagent runs |
 | `/brl-subagent monitor` | Live-monitor running subagents |
 | `/brl-subagent dashboard` | Open the live observability dashboard |
-| `/brl-subagent compliance` | View compliance reports (file access, secrets exposure, summary) |
+| `/brl-subagent compliance` | View compliance reports (file access, secrets exposure, summary) with ground-truth audit provenance |
 | `/brl-subagent retry` | Browse failed or interrupted runs to retry or abandon |
 | `/brl-subagent reset` | Reset all configuration to defaults |
+
+**Ground-truth compliance audit log:** every foreground and background run records normalized tool calls to `<scratch-root>/audit/<runId>.jsonl` (owner-only `0o600`, pruned after 14 days alongside scratch retention). Records capture metadata only — file paths, bounded bash commands, and outcome scalars — never raw file contents or stdout/stderr. Compliance reports read this audit trail first (`Source: audit log (ground truth)`) and fall back to git-diff/summary heuristics for historical runs (`Source: heuristic`).
 
 ### Environment Variables
 

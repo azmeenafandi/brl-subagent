@@ -64,6 +64,7 @@ import {
 import { probeSandboxTier } from "./prelude";
 import { SANDBOX_POLICY_ENV_KEY, removeSandboxManifest, resolveSandboxPolicy, writeSandboxManifest } from "./sandbox-policy";
 import { SCRATCH_ENV_KEY, prepareRunScratch } from "./scratch-spawn";
+import { createAuditSession } from "./audit-log";
 import { formatBudgetBreach, mergeUsageGroups, usageTotalsFrom, type BudgetBreach, type LiveBudgetUsage } from "./budget";
 import { extractMessages, formatPendingMessages, type Intercom } from "./messaging";
 
@@ -1048,6 +1049,10 @@ export interface SubagentLineHooks {
 	onRawEntry?: (entry: unknown) => void;
 	/** Called on `compaction_end`. */
 	onCompactionEnd?: () => void;
+	/** Issue #738: structured `tool_execution_start` event from `pi --mode json`. */
+	onToolExecutionStart?: (event: Record<string, unknown>) => void;
+	/** Issue #738: structured `tool_execution_end` event from `pi --mode json`. */
+	onToolExecutionEnd?: (event: Record<string, unknown>) => void;
 }
 
 export function parseSubagentLine(
@@ -1081,6 +1086,16 @@ export function parseSubagentLine(
 
 	if (event.type === "compaction_end") {
 		hooks?.onCompactionEnd?.();
+		return;
+	}
+
+	if (event.type === "tool_execution_start") {
+		hooks?.onToolExecutionStart?.(event);
+		return;
+	}
+
+	if (event.type === "tool_execution_end") {
+		hooks?.onToolExecutionEnd?.(event);
 		return;
 	}
 
@@ -1283,6 +1298,9 @@ export async function runSubagent(
 		stderr: "",
 		...(sandboxTier ? { sandbox: sandboxTier } : {}),
 	};
+	// Issue #738: ground-truth audit capture is unconditional — independent of
+	// sandbox mode and independent of live budget configuration.
+	const audit = runId === undefined ? undefined : createAuditSession(runId, { log });
 
 	// Issue #737: internal per-run abort controller composed with the caller's
 	// signal, live budget tracking (raw entries included) and breach handler.
@@ -1382,6 +1400,13 @@ export async function runSubagent(
 		},
 		onCompactionEnd: () => {
 			if (budget) applyForegroundUsage(true);
+		},
+		// Issue #738: audit hooks are unconditional (never gated on `budget`).
+		onToolExecutionStart: (event) => {
+			audit?.onToolExecutionStart(event);
+		},
+		onToolExecutionEnd: (event) => {
+			audit?.onToolExecutionEnd(event);
 		},
 	};
 
@@ -1635,6 +1660,9 @@ ${msgBlock}`;
 					if (buffer.trim()) {
 						parseSubagentLine(buffer, result, onUpdate, getFinalOutputFn, log, lineHooks);
 					}
+					// Issue #738: tools still in flight when the child exits (timeout,
+					// abort, budget kill, crash) are flushed as interrupted records.
+					audit?.flushIncomplete();
 					log?.info("Subagent process exited", { exitCode: code, signal, pid: proc.pid });
 					// Issue #295: Node gives NO numeric code for a signal death
 					// (code === null) — the old `code ?? 0` fabricated a clean exit and
@@ -1659,6 +1687,7 @@ ${msgBlock}`;
 
 				proc.on("error", (err) => {
 					activeChildren.delete(registryToken);
+					audit?.flushIncomplete();
 					// F7 (issue #30): subprocess errors can embed the spawn command
 					// (absolute paths to the pi binary, temp files, cwd) — sanitize the
 					// errorMessage before it reaches the conductor. stderr is left RAW:
@@ -1723,6 +1752,8 @@ ${msgBlock}`;
 				}
 			}
 		} finally {
+			// Issue #738: belt for any early return/throw after a tool started; idempotent.
+			audit?.flushIncomplete();
 			if (budget && budgetKey && budgetRegistered) {
 				budget.state.unregisterBudgetAbort(budgetKey, triggerBudgetBreach);
 			}

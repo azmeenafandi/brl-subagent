@@ -98,6 +98,8 @@ Use `sandbox` to isolate subagent execution. Both sandbox tiers **fail closed pr
 - **Steering vs stopping:** `steer_subagent` injects guidance into a live background run (not an abort). `stop_subagent` aborts a run or workflow and still triggers a completion wake (cost/duration metadata may be omitted at stop time).
 - **Verify claims:** Ground every statement about run state, liveness, or elapsed time in `get_subagent_result` or observed command output. Run records finalize on settle, so a quiet record is not evidence that an agent has stopped. Trust the completion message's `errorCategory` over guesses.
 
+**Compliance audit trail:** both foreground and background runs write ground-truth tool-call records to `<scratch-root>/audit/<runId>.jsonl` (owner-only `0o600`, outside the selected sandbox's `BRL_SCRATCH`). `/brl-subagent compliance` reads these first and tags findings by `source: "audit"` with read/write/search/exec action metadata; historical runs without an audit file fall back to heuristic analysis tagged `source: "heuristic"`. Audit logs are metadata-only (paths, commands, exit codes/durations, result sizes) — never raw file contents or stdout/stderr.
+
 ---
 
 ## Deadlines and retries

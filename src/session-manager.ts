@@ -70,6 +70,7 @@ import { ensureOwnerOnlyDir, repairOwnerOnlyFiles } from './store-permissions';
 import { writeFileAtomicSync } from './atomic-write';
 import { buildEngineeringBarSection } from './engineering-bar';
 import { prepareRunScratch, markSettled } from './scratch-spawn';
+import { createAuditSession } from './audit-log';
 import { readRequiredGuard, resolveGuardPath, verifyGuardLoaded } from './background-guard';
 import { clearArmedRetry, isRetryCancelRequested } from './retry-armed';
 import { createBackgroundEnvExtensionFactory, createSandboxExtensionFactory, verifySandboxExtensionLoaded } from './sandbox-extension';
@@ -2401,20 +2402,47 @@ export async function spawnBackgroundSession(
    * so a second terminal call cannot append the run's spend twice.
    */
   let snapshot: SubagentRun | undefined;
-  /** Issue #737: live-budget subscription + cleanup. */
-  let unsubscribeBudget: (() => void) | undefined;
+  /** Issue #738: the single session subscription now serves both audit capture and live budget. */
+  let unsubscribeSession: (() => void) | undefined;
+  let budgetReleased = false;
+  let auditDetached = false;
   const budgetState: SessionState | undefined = params.budgetState;
 
-  /** Issue #737: a successful terminal write owns the run's single representation. */
-  const releaseLiveBudget = (): void => {
-    if (!budgetState) return;
-    budgetState.clearLiveBudget(id);
+  /**
+   * Issue #738: ground-truth audit capture is UNCONDITIONAL — independent of
+   * `budgetState` and never torn down by `releaseLiveBudget()`. The log lives
+   * under `<scratch-root>/audit/<id>.jsonl`, outside the child's BRL_SCRATCH.
+   */
+  const audit = createAuditSession(id, { log });
+
+  /** Flush in-flight tool calls, then detach the subscription. Idempotent. */
+  const detachAudit = (): void => {
+    if (auditDetached) return;
+    auditDetached = true;
     try {
-      unsubscribeBudget?.();
+      audit.flushIncomplete();
+    } catch (err) {
+      safeLog(() => log.warn(`spawnBackgroundSession: audit flush failed for ${id}`, {
+        error: thrownMessage(err),
+      }));
+    }
+    try {
+      unsubscribeSession?.();
     } catch {
       // unsubscribe is best-effort cleanup
     }
-    unsubscribeBudget = undefined;
+    unsubscribeSession = undefined;
+  };
+
+  /**
+   * Issue #737: a successful terminal write owns the run's single representation.
+   * Issue #738: audit capture stays armed until actual settlement/detach, so a
+   * budget-breached run still records the in-flight tool call the abort interrupts.
+   */
+  const releaseLiveBudget = (): void => {
+    if (!budgetState) return;
+    budgetReleased = true;
+    budgetState.clearLiveBudget(id);
   };
 
   /**
@@ -2905,6 +2933,8 @@ export async function spawnBackgroundSession(
     // Issue #737 / round-2 P2: release the live budget entry, abort callback and
     // subscription even when the pre-start terminal write above threw.
     releaseLiveBudget();
+    // Issue #738: pre-start exit — flush any in-flight audit calls and detach.
+    detachAudit();
     // STEP D (#546) — retire LAST, and only when the flip is durable. Retiring a
     // run whose record is still `running` is the whole defect: the registry entry
     // is the only thing a fresh process can read, so keeping it turns this crash
@@ -3026,6 +3056,8 @@ export async function spawnBackgroundSession(
     // Issue #737: release the live budget entry, abort callback and subscription
     // even when the cancelled-retry terminal write above threw.
     releaseLiveBudget();
+    // Issue #738: cancelled-retry pre-start exit — flush and detach audit capture.
+    detachAudit();
   };
 
   // Start transcript for this agent. Issue #447 (S2): a throw here used to
@@ -3056,6 +3088,9 @@ export async function spawnBackgroundSession(
       failureHeadline ? buildFailureHeadline(failureHeadline, output) : output,
     );
     agent._sessionRef = undefined;
+    // Issue #738: terminal settle — flush in-flight tool calls, then detach the
+    // shared audit/budget subscription.
+    detachAudit();
   };
 
   // Issue #122: the session's REAL usage lives on the assistant messages in
@@ -3241,24 +3276,31 @@ export async function spawnBackgroundSession(
   if (budgetState) {
     budgetState.updateLiveBudget(id, 0, 0, backgroundBudgetOpts);
     budgetState.registerBudgetAbort(id, applyBackgroundBudgetBreach);
-    if (typeof session.subscribe === 'function') {
-      try {
-        unsubscribeBudget = session.subscribe((event: { type?: string }) => {
-          if (!event || typeof event.type !== 'string') return;
-          if (
-            event.type === 'message_end' ||
+  }
+  // Issue #738: the audit subscriber is UNCONDITIONAL — it attaches regardless
+  // of sandbox mode or budgetState, and shares the one subscription handle.
+  if (typeof session.subscribe === 'function') {
+    try {
+      unsubscribeSession = session.subscribe((event: { type?: string }) => {
+        if (!event || typeof event.type !== 'string') return;
+        if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
+          audit.onEvent(event as Record<string, unknown>);
+        }
+        if (
+          !budgetReleased &&
+          budgetState &&
+          (event.type === 'message_end' ||
             event.type === 'entry_appended' ||
             event.type === 'compaction_end' ||
-            event.type === 'agent_settled'
-          ) {
-            handleBackgroundBudgetEvent();
-          }
-        });
-      } catch (err) {
-        log.warn(`spawnBackgroundSession: budget subscription failed for ${id}`, {
-          error: thrownMessage(err),
-        });
-      }
+            event.type === 'agent_settled')
+        ) {
+          handleBackgroundBudgetEvent();
+        }
+      });
+    } catch (err) {
+      log.warn(`spawnBackgroundSession: session subscription failed for ${id}`, {
+        error: thrownMessage(err),
+      });
     }
   }
 
@@ -3578,6 +3620,9 @@ export async function spawnBackgroundSession(
       agent._sessionRef = undefined;
     } catch {
       // The record may be beyond saving — the process must survive.
+    } finally {
+      // Issue #738: the catch-all is a terminal path too — flush and detach.
+      detachAudit();
     }
   };
 

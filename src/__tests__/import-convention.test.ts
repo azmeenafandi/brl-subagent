@@ -55,7 +55,7 @@ const SRC = join(ROOT, "src");
  * Re-point it with the commit that adds or removes a module — never to match a
  * scan that silently stopped matching. */
 // Issue #737: src/budget.ts joins the tree (reachable from the runner/state/prelude tests).
-const SRC_FILE_COUNT = 86;
+const SRC_FILE_COUNT = 87;
 
 const scratch = mkdtempSync(join(tmpdir(), "brl-476-imports-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
