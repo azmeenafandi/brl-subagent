@@ -4,8 +4,8 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: 0cecfb2 (2027-01-01)
-In flight: nothing — PR #747 merged (3.2.0 docs prep); release checkpoint pending
+Verified: a9fc149 (2027-01-01)
+In flight: nothing — PR #748 merged (3.2.0 docs prep complete); release checkpoint pending
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
