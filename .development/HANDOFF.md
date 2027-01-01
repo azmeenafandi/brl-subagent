@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: a974657 (2026-12-31)
-In flight: issue #738 (audit log) — implementer dispatched on feat/issue-738-audit-log; PR pending
-Next action: #738 (open) — await implementer, then review and gate the PR
+In flight: issue #738 / PR #742 — review approve-with-nits at 95318f6, awaiting user gate
+Next action: #738 (open) — PR #742 reviewed approve-with-nits; await user decision, then merge gate
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
