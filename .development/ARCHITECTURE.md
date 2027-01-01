@@ -82,15 +82,19 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 |---|---|
 | `agent-tools.ts` | The three agent-lifecycle tools (get_subagent_result, steer_subagent, stop_subagent) as definitions, returned to the composition root to register. |
 | `atomic-write.ts` | A same-directory temp+rename writer for the agent record — a reader never sees a torn JSON file. |
+| `audit-log.ts` | Ground-truth per-run tool-call audit log — argument normalization, in-flight correlation, append-only 0o600 JSONL writer, and defensive reader. |
 | `background-guard.ts` | Resolve, contain and verify the conductor-named background guard (#620). |
 | `background-pipeline.ts` | The background pipeline — the fan-out handler, the shared spawn tail and the single-background spawn — built over one runtime context. |
 | `boot-recovery.ts` | Boot recovery — the interrupted-run scan, the boot head-state reconcile and the recovery notices, built over one runtime context. |
 | `brief.ts` | The signed-brief contract (issue #606 §2): fence-aware section predicates over briefs/<slug>.md. |
+| `budget.ts` | Live budget accounting primitives — unified usage fold, cap validation, and breach evaluation/formatting. |
 | `commands.ts` | The /brl-subagent command definition — its argument completions and the handler table — returned to the composition root to register. |
 | `concurrency.ts` | Session-bound concurrency queue: slot acquisition/release, priority insertion, and progress counters. |
 | `delegate-handler.ts` | The delegate_task tool — its definition, the dispatch pre-flight, the foreground run path — returned to the composition root to register. |
 | `diff.ts` | Parses git unified diffs into structured per-file summaries and hunks for the result UI. |
 | `dispatch-header.ts` | The mandatory dispatch header (issue #606): split it from the task body and parse it. |
+| `dlp-pattern.ts` | Zero-dependency DLP regex pattern validation — AST parser, character-set algebra, and ReDoS analyzer. |
+| `dlp.ts` | Zero-dependency inline DLP engine — built-in secret patterns, safe custom regex compilation, allowlist filtering, deterministic redaction, and per-run logger wrapping. |
 | `engineering-bar.ts` | Builds the project's `<engineering-bar>` system-prompt section for every child spawn (issue #421). |
 | `event-bus.ts` | In-memory lifecycle pub/sub (`subagent:*` events) for extensions and the completion wake. |
 | `git.ts` | Branch-based git workflow for worktree runs (branch, diff, switch-back, cleanup) plus the read-only worktree probe. |
@@ -106,15 +110,22 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `mode-runners.ts` | The three foreground batch-mode runners (chain, parallel, graph) plus their per-unit helpers, built over one runtime context. |
 | `model-availability.ts` | Model identity + auth-aware availability: parse a provider/model-id string and check catalog presence plus configured provider auth. |
 | `notify-completion.ts` | Builds and sends the completion-push wake message for terminal background runs. |
+| `otel-context.ts` | Pure W3C trace context parsing, validation, ID generation, and child context construction for OTel GenAI propagation. |
+| `otel-env-extension.ts` | Hidden internal Pi extension stripping sensitive OTel env keys from child bash environments in plain foreground runs. |
+| `otel-exporter.ts` | Zero-dependency OTLP/HTTP JSON exporter — config resolution, pure span/metric serializers, bounded batch queue, fetch sender, and hardened 0o600 JSONL file sink. |
+| `otel-instrumentation.ts` | Per-run OTel GenAI instrumentation tracker — subagent.run, gen_ai.turn, gen_ai.tool.call spans and metrics over existing runner/session hooks. |
+| `otel.ts` | Dormant-safe OpenTelemetry facade — runtime config cache, span/meter helpers, DLP-aware content capture, trace-context propagation, and bounded flush. |
 | `output-contract-extension.ts` | Hidden internal Pi extension registering the `submit_output` contract tool (foreground manifest entry + background in-memory factory). |
 | `output-contract.ts` | Typed output contract core — schema/payload validation, strict JSON fallback extraction, 0o600 manifest/result I/O, and bounded text rendering. |
 | `params.ts` | Param resolution: per-call + preset merge, thinking caps, timeout normalization, tool and git/approval resolution, auto-routing. |
 | `paths.ts` | Package-root path resolution (`pkgPath()`) so shipped assets resolve from the extension directory. |
 | `policy-eval.ts` | Pure pre-spawn policy evaluator: toolset semantics, model checks, floors/ceilings, and resource caps. |
+| `policy-glob.ts` | Pure repo-relative glob matching, canonical path resolution, and denied-path expansion for Policy v2. |
 | `policy-isolation.ts` | Test-only redirect state for live host and repository policy discovery. |
 | `policy-loader.ts` | Two-tier filesystem policy loader with trust checks and fail-closed path resolution. |
 | `policy-merge.ts` | Monotonic two-tier policy merge (host ceilings; repo may only tighten) with provenance. |
-| `policy-schema.ts` | Policy schema types, constants, and strict v1 document validation. |
+| `policy-runtime-extension.ts` | Hidden internal Pi extension enforcing Policy v2 repo-local path denies (tool_call) and inline DLP (tool_result), with foreground manifest + background factory surfaces. |
+| `policy-schema.ts` | Policy schema types, constants, and strict v1/v2 document validation. |
 | `policy-snapshot.ts` | Policy application audit snapshots, inspection formatting, and result-note formatting. |
 | `policy.ts` | Public facade for declarative policy-as-code: schema, two-tier loader, monotonic merge, evaluator, and audit snapshots. |
 | `preflight.ts` | Pre-spawn environment checks: pi binary, scratch-root writability, cwd readability. |
@@ -166,7 +177,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `worktree-report.ts` | Formats the read-only worktree state a failed or stopped run may have left behind (issue #474). |
 | `worktree-state.ts` | Durable per-run worktree state store (ADR 0026 pattern): write-ahead WorktreeRecord persistence, guarded boot reconciliation, shared terminal/abandon cleanup, and 30-day age sweep. |
 
-**85 modules** — every one is listed because a new module without a purpose fails CI.
+**96 modules** — every one is listed because a new module without a purpose fails CI.
 
 <!-- END GENERATED: module-map -->
 
@@ -189,6 +200,8 @@ no gate, hook, or artifact for it.
 | `.pi/subagents/` | run records — the source for history, the monitor, and retries (owner-only permissions) |
 | `.pi/subagents/sessions/<id>/` | per-run SDK session dirs — live during a run; pruned at terminal settle, except interrupted runs and (bounded) transport-failed attempt-1 runs retained for the auto-retry (#404) |
 | `.pi/output/agent-<id>.jsonl` | transcripts — every run, enabling the drill-in view and the steering audit trail |
+| `<scratch-root>/audit/<runId>.jsonl` | ground-truth tool-call audit logs — append-only owner-only `0o600` JSONL metadata (outside `BRL_SCRATCH`), 14-day retention, read by compliance reports (#738) |
+| `$BRL_OTEL_FILE` (optional) | pure OTLP JSONL spans/metrics (`0o600`, `O_NOFOLLOW`) for offline inspection and deterministic telemetry tests (#740) |
 | `.pi/subagent-logs/` | leveled structured logs with rotation |
 | `<scratch-root>/workflows/<workflowId>.json` | durable v1 `WorkflowRecord` checkpoints — owner-only `0o600` atomic records for background `chain`/`graph` workflows (`workflow-store.ts`) |
 | session state (`state.ts`) | concurrency counters, config, preset/template caches — session-bound, version-validated on restore |
@@ -233,9 +246,9 @@ Each rule below is enforced in code and pinned by tests; the pointer is where it
 ## Tests
 
 - `src/__tests__/` — unit and integration suites, one per module; `e2e.test.ts` is Tier-1 jiti
-  import verification (it spawns nothing), `e2e-subprocess.test.ts` spawns a controlled stub `pi`
-  (real `pi` is opt-in via `BRL_E2E_REAL_PI=1`), and `*-real.test.ts` suites exercise real git /
-  session paths.
+  import verification (it spawns nothing), the nine `e2e-subprocess-*.test.ts` suites share
+  `fixtures/e2e-subprocess-harness.ts` and spawn a controlled stub `pi` (real `pi` is opt-in via
+  `BRL_E2E_REAL_PI=1`), and `*-real.test.ts` suites exercise real git / session paths.
 - CI runs `npm run typecheck` and `npx vitest run`; `.pi/skills/worktree/check-repo.sh` mirrors the gate
   locally before a worktree is created.
 - The suite's growth budget is `scripts/check-test-budget.mjs` (issues #368, #490, policy v2). Three
@@ -263,12 +276,13 @@ Each rule below is enforced in code and pinned by tests; the pointer is where it
 - The module map's own guard is `src/__tests__/architecture-doc.test.ts`: regeneration must equal the
   checked-in block, so a new module without a purpose header — or an edit that skips `npm run docs:arch` —
   fails the suite.
-- Structural rules are executable: `src/__tests__/architecture-rules.test.ts` enforces nine rules — no
+- Structural rules are executable: `src/__tests__/architecture-rules.test.ts` enforces twelve rules — no
   runtime import cycles, entry-point confinement (nothing imports `index.ts`), `types.ts`→`schema.ts`
   type-only references (#239), the pure-helper boundary, process-execution confinement, the
-  runtime-dependency allowlist, the session-manager reader API, raw-console confinement (#265), and the
-  transcript-path single-source format (#287). A violation fails CI with the rule's name and remedy in the
-  message.
+  runtime-dependency allowlist, the host-provided Pi import subpath map, the session-manager reader
+  API, raw-console confinement (#265), typed dispatch values (#379), the single per-unit pre-pass
+  helper (#379), and the transcript-path single-source format (#287). A violation fails CI with the
+  rule's name and remedy in the message.
 
 ## Where to go next
 

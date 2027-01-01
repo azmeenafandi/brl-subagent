@@ -6,7 +6,13 @@ import { join, resolve } from "node:path";
 import { getRepoRoot } from "./git";
 import { resolveIsolatedHostPolicyPath, resolveIsolatedRepoRoot } from "./policy-isolation";
 import { mergePolicies } from "./policy-merge";
-import { validatePolicyDocument, type EffectivePolicy, type PolicyDocument, type PolicyTier } from "./policy-schema";
+import {
+	validatePolicyDocument,
+	type EffectivePolicy,
+	type EffectiveTelemetryPolicy,
+	type PolicyDocument,
+	type PolicyTier,
+} from "./policy-schema";
 import { isPathInsideOrEqual } from "./sandbox-policy";
 
 export interface LoadPolicyOptions {
@@ -20,6 +26,10 @@ export interface LoadPolicyOptions {
 export type LoadPolicyResult =
 	| { ok: true; policy: EffectivePolicy }
 	| { ok: false; error: string; tier: PolicyTier; path: string; present: { host: boolean; repo: boolean } };
+
+export type LoadHostTelemetryPolicyResult =
+	| { ok: true; telemetry?: EffectiveTelemetryPolicy }
+	| { ok: false; error: string; tier: "host"; path: string; present: { host: boolean } };
 
 // ---------------------------------------------------------------------------
 // Two-tier loader with filesystem trust checks
@@ -163,7 +173,7 @@ function parseAndValidate(
 			path,
 		};
 	}
-	const validated = validatePolicyDocument(parsed);
+	const validated = validatePolicyDocument(parsed, { tier });
 	if (!validated.ok || !validated.doc) {
 		return {
 			ok: false,
@@ -173,6 +183,35 @@ function parseAndValidate(
 		};
 	}
 	return { ok: true, doc: validated.doc };
+}
+
+/**
+ * Issue #745: resolve ONLY the host-tier telemetry policy, reusing the same
+ * trust check and host schema validation as loadEffectivePolicy. Deliberately
+ * skips repo-tier resolution so priming telemetry before a dispatch's root
+ * span adds no repo-policy/git walk and changes no dispatch gate ordering.
+ */
+export function loadHostTelemetryPolicy(
+	options: Pick<LoadPolicyOptions, "agentDir" | "homeDir"> = {},
+): LoadHostTelemetryPolicyResult {
+	const home = options.homeDir ?? homedir();
+	const hostPath = resolveHostPolicyPath({ agentDir: options.agentDir, homeDir: home });
+	const hostRead = readHostPolicyFile(hostPath);
+	if (hostRead.kind === "rejected") {
+		return {
+			ok: false,
+			error: `host policy at "${hostPath}" failed trust check: ${hostRead.reason}`,
+			tier: "host",
+			path: hostPath,
+			present: { host: true },
+		};
+	}
+	if (hostRead.kind === "absent") return { ok: true };
+	const parsed = parseAndValidate("host", hostPath, hostRead.text);
+	if (!parsed.ok) {
+		return { ok: false, error: parsed.error, tier: "host", path: hostPath, present: { host: true } };
+	}
+	return { ok: true, ...(parsed.doc.telemetry ? { telemetry: parsed.doc.telemetry } : {}) };
 }
 
 /**

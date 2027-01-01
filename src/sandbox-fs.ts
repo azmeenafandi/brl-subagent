@@ -21,6 +21,7 @@ import { createReadStream, lstatSync, readdirSync, realpathSync } from "node:fs"
 import { access, constants as fsConstants, mkdir, open, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isPathInsideOrEqual, type SandboxPolicy } from "./sandbox-policy";
+import { checkDeniedRepoPath } from "./policy-glob";
 
 function fsErrorCode(err: unknown): string {
 	return typeof err === "object" && err !== null && typeof (err as { code?: unknown }).code === "string"
@@ -117,6 +118,16 @@ export function assertReadablePath(rawPath: string, policy: SandboxPolicy): stri
 		throw sandboxDenied("read", rawPath, `resolved path targets protected credential location "${canonicalDenied}"`);
 	}
 
+	const readGlobHit = checkDeniedRepoPath(policy.cwd, resolved, policy.deniedReadPaths ?? []);
+	if (readGlobHit.denied) {
+		throw sandboxDenied(
+			"read",
+			rawPath,
+			readGlobHit.rule
+				? `path matches Policy v2 deniedReadPaths glob "${readGlobHit.rule}"`
+				: (readGlobHit.reason ?? "path is denied by Policy v2 deniedReadPaths"),
+		);
+	}
 	const allowedReadRoots = [...policy.writableRoots, ...policy.readOnlyRoots];
 	if (!matchesAnyRoot(canonical, allowedReadRoots)) {
 		throw sandboxDenied("read", rawPath, "path resolves outside sandbox allowed roots");
@@ -162,6 +173,17 @@ export function assertWritablePath(rawPath: string, policy: SandboxPolicy): stri
 	const canonicalDenied = isDeniedPath(canonical, policy.deniedPaths);
 	if (canonicalDenied !== undefined) {
 		throw sandboxDenied("write", rawPath, `resolved path targets protected credential location "${canonicalDenied}"`);
+	}
+
+	const writeGlobHit = checkDeniedRepoPath(policy.cwd, resolved, policy.deniedWritePaths ?? []);
+	if (writeGlobHit.denied) {
+		throw sandboxDenied(
+			"write",
+			rawPath,
+			writeGlobHit.rule
+				? `path matches Policy v2 deniedWritePaths glob "${writeGlobHit.rule}"`
+				: (writeGlobHit.reason ?? "path is denied by Policy v2 deniedWritePaths"),
+		);
 	}
 
 	if (isGitProtectedPath(resolved, canonical, policy)) {
@@ -316,6 +338,7 @@ export function createSandboxLsOperations(policy: SandboxPolicy): LsOperations {
 			return entries.filter((name) => {
 				const child = join(verified, name);
 				if (isDeniedPath(child, policy.deniedPaths) !== undefined) return false;
+				if (checkDeniedRepoPath(policy.cwd, child, policy.deniedReadPaths ?? []).denied) return false;
 				try {
 					const realChild = realpathSync(child);
 					if (isDeniedPath(realChild, policy.deniedPaths) !== undefined) return false;
@@ -470,6 +493,7 @@ export function createContainedFindFallback(policy: SandboxPolicy): FindOperatio
 					if (shouldIgnoreSegment(entry.name, options.ignore)) continue;
 					const fullPath = join(dir, entry.name);
 					if (isDeniedPath(fullPath, policy.deniedPaths) !== undefined) continue;
+					if (checkDeniedRepoPath(policy.cwd, fullPath, policy.deniedReadPaths ?? []).denied) continue;
 
 					let isDir = entry.isDirectory();
 					let realEntry = fullPath;
@@ -480,6 +504,7 @@ export function createContainedFindFallback(policy: SandboxPolicy): FindOperatio
 							continue;
 						}
 						if (isDeniedPath(realEntry, policy.deniedPaths) !== undefined) continue;
+						if (checkDeniedRepoPath(policy.cwd, realEntry, policy.deniedReadPaths ?? []).denied) continue;
 						if (!matchesAnyRoot(realEntry, allowedReadRoots)) continue;
 						try {
 							isDir = lstatSync(realEntry).isDirectory();

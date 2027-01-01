@@ -1,10 +1,28 @@
 // Purpose: Policy application audit snapshots, inspection formatting, and result-note formatting.
 
 import type { LoadPolicyResult } from "./policy-loader";
-import type { EffectivePolicy, EvaluatedDispatch, PolicyApplication, PolicyRule, PolicyRuleKey, RunPolicySnapshot } from "./policy-schema";
+import type {
+	EffectivePolicy,
+	EffectiveTelemetryPolicy,
+	EvaluatedDispatch,
+	PolicyApplication,
+	PolicyRule,
+	PolicyRuleKey,
+	RunPolicySnapshot,
+} from "./policy-schema";
+
+/** Redact host-policy telemetry header values before any snapshot/inspection output. */
+export function sanitizeTelemetryForOutput(telemetry: EffectiveTelemetryPolicy): EffectiveTelemetryPolicy {
+	const { headers, ...rest } = telemetry;
+	if (!headers || Object.keys(headers).length === 0) return { ...rest };
+	const redacted: Record<string, string> = {};
+	for (const key of Object.keys(headers).sort()) redacted[key] = "[REDACTED]";
+	return { ...rest, headers: redacted };
+}
 
 function formatRuleValue(value: unknown): string {
 	if (Array.isArray(value)) return value.join(", ");
+	if (typeof value === "object" && value !== null) return JSON.stringify(value);
 	return String(value);
 }
 
@@ -24,11 +42,18 @@ function activeRuleLines(policy: EffectivePolicy): string[] {
 		["maxCostUsd", policy.maxCostUsd],
 		["maxConcurrency", policy.maxConcurrency],
 		["maxDepth", policy.maxDepth],
+		["maxRunCostUsd", policy.maxRunCostUsd],
+		["maxTokens", policy.maxTokens],
+		["deniedReadPaths", policy.deniedReadPaths],
+		["deniedWritePaths", policy.deniedWritePaths],
+		["dlp", policy.dlp],
+		["telemetry", policy.telemetry],
 	];
 	const lines: string[] = [];
 	for (const [key, rule] of entries) {
 		if (!rule) continue;
-		lines.push(`  ${key}: ${formatRuleValue(rule.value)} [${rule.tier}]`);
+		const value = key === "telemetry" ? sanitizeTelemetryForOutput(rule.value as EffectiveTelemetryPolicy) : rule.value;
+		lines.push(`  ${key}: ${formatRuleValue(value)} [${rule.tier}]`);
 	}
 	return lines;
 }
@@ -40,7 +65,12 @@ export function buildRunPolicySnapshot(input: {
 }): RunPolicySnapshot {
 	const { effective } = input;
 	return {
-		applied: effective.applied.map((entry) => ({ ...entry })),
+		applied: effective.applied.map((entry) => ({
+			...entry,
+			...(entry.rule === "telemetry"
+				? { value: sanitizeTelemetryForOutput(entry.value as EffectiveTelemetryPolicy) }
+				: {}),
+		})),
 		effective: {
 			sandbox: effective.sandbox,
 			sandboxNetwork: effective.sandboxNetwork,
@@ -56,12 +86,30 @@ export function buildRunPolicySnapshot(input: {
 				: {}),
 			...(effective.limits.maxDepth ? { maxDepth: effective.limits.maxDepth.value } : {}),
 			...(effective.limits.maxTimeoutMs ? { maxTimeoutMs: effective.limits.maxTimeoutMs.value } : {}),
+			...(effective.limits.maxRunCostUsd
+				? { maxRunCostUsd: effective.maxRunCostUsd ?? effective.limits.maxRunCostUsd.value }
+				: effective.maxRunCostUsd !== undefined
+					? { maxRunCostUsd: effective.maxRunCostUsd }
+					: {}),
+			...(effective.limits.maxTokens
+				? { maxTokens: effective.maxTokens ?? effective.limits.maxTokens.value }
+				: effective.maxTokens !== undefined
+					? { maxTokens: effective.maxTokens }
+					: {}),
+			...(effective.deniedReadPaths ? { deniedReadPaths: [...effective.deniedReadPaths] } : {}),
+			...(effective.deniedWritePaths ? { deniedWritePaths: [...effective.deniedWritePaths] } : {}),
+			...(effective.dlp ? { dlp: effective.dlp } : {}),
+			...(effective.telemetry ? { telemetry: sanitizeTelemetryForOutput(effective.telemetry) } : {}),
 		},
 	};
 }
 
 function formatAppliedEntry(entry: PolicyApplication): string {
-	return `${entry.rule} (${entry.tier}): ${formatRuleValue(entry.value)}`;
+	const value =
+		entry.rule === "telemetry"
+			? sanitizeTelemetryForOutput(entry.value as EffectiveTelemetryPolicy)
+			: entry.value;
+	return `${entry.rule} (${entry.tier}): ${formatRuleValue(value)}`;
 }
 
 /** Format adopted policy entries for result surfacing (empty when nothing was adopted). */

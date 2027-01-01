@@ -80,6 +80,7 @@ import {
 	evaluateDispatchPolicy,
 	formatPolicyApplicationNote,
 	loadEffectivePolicy,
+	loadHostTelemetryPolicy,
 	type EffectivePolicy,
 	type EvaluatedDispatch,
 	type PolicyApplication,
@@ -87,7 +88,9 @@ import {
 	type PolicyRuleKey,
 	type PolicyTier,
 } from "./policy";
+import { setHostTelemetryPolicy } from "./otel";
 import { modelIsAvailable, parseModelString } from "./model-availability";
+import { validateBudgetCaps } from "./budget";
 
 /** The standard rejection result shape shared by these gates. */
 export function rejection(text: string): ToolResult<undefined> {
@@ -103,7 +106,7 @@ export function rejection(text: string): ToolResult<undefined> {
 /** The caller-declared fields used to derive policy explicitness. */
 export type PolicyExplicitParams = Pick<
 	DelegateTaskParams,
-	"sandbox" | "sandboxNetwork" | "gitMode" | "timeout" | "tools" | "dryRun"
+	"sandbox" | "sandboxNetwork" | "gitMode" | "timeout" | "tools" | "dryRun" | "maxRunCostUsd" | "maxTokens"
 >;
 
 /**
@@ -142,7 +145,20 @@ export function policyCwdForDispatch(rawCwd: string | undefined, ctxCwd: string)
 export function loadDispatchPolicy(cwd: string): LoadedDispatchPolicy {
 	const loaded = loadEffectivePolicy({ cwd });
 	if (!loaded.ok) return { ok: false, error: rejection(`Cannot delegate: ${loaded.error}`) };
+	setHostTelemetryPolicy(loaded.policy.telemetry?.value);
 	return { ok: true, policy: loaded.policy };
+}
+
+/**
+ * Issue #745: resolve host-tier telemetry policy before a dispatch creates its
+ * `conductor.dispatch` root span, so host-policy-only configuration is active
+ * on the FIRST dispatch. Reads only the host tier (no repo-policy/git walk) and
+ * is best-effort — a failed load leaves the dispatch's own policy gate to
+ * report the fail-closed rejection in its established order.
+ */
+export function primeHostTelemetryPolicy(): void {
+	const loaded = loadHostTelemetryPolicy();
+	if (loaded.ok) setHostTelemetryPolicy(loaded.telemetry);
 }
 
 export interface EvaluatePolicyInput {
@@ -158,6 +174,9 @@ export interface EvaluatePolicyInput {
 	gitMode: GitMode;
 	gitModeExplicit?: boolean;
 	timeout: number | undefined;
+	/** Resolved caller/preset per-run budget caps (before policy ceilings). */
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 	toolOptions?: SubagentToolOptions;
 	model?: string;
 	/** Resolved output contract schema; only when present is the internal `submit_output` sink exempt from allowedTools. */
@@ -187,6 +206,8 @@ export function evaluatePolicyForDispatch(
 		gitMode: base.gitMode || input.explicit?.gitMode === true,
 		timeout: base.timeout || input.explicit?.timeout === true,
 		tools: base.tools || input.explicit?.tools === true,
+		maxRunCostUsd: base.maxRunCostUsd || input.explicit?.maxRunCostUsd === true,
+		maxTokens: base.maxTokens || input.explicit?.maxTokens === true,
 	};
 	const result = evaluateDispatchPolicy({
 		policy,
@@ -197,6 +218,8 @@ export function evaluatePolicyForDispatch(
 		gitMode: input.gitMode,
 		timeout: input.timeout,
 		declaredTimeout: input.timeout ?? input.params.timeout ?? input.preset?.timeout,
+		...(input.maxRunCostUsd !== undefined ? { maxRunCostUsd: input.maxRunCostUsd } : {}),
+		...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
 		toolOptions: input.toolOptions,
 		model: input.model,
 		outputSchema: input.outputSchema,
@@ -242,6 +265,8 @@ export interface UnitPolicyAtCwdInput {
 	gitMode: GitMode;
 	gitModeExplicit?: boolean;
 	timeout: number | undefined;
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 	toolOptions?: SubagentToolOptions;
 	model?: string;
 	/** Resolved output contract schema for this unit (exempts only the real internal sink). */
@@ -272,6 +297,8 @@ export function evaluateUnitPolicyAtCwd(input: UnitPolicyAtCwdInput): UnitPolicy
 		explicit: {
 			timeout: baseFlags.timeout || input.timeout !== undefined,
 			tools: baseFlags.tools || input.toolOptions?.tools !== undefined,
+			maxRunCostUsd: baseFlags.maxRunCostUsd || input.maxRunCostUsd !== undefined,
+			maxTokens: baseFlags.maxTokens || input.maxTokens !== undefined,
 		},
 		shape: input.shape,
 		isBackground: input.isBackground,
@@ -280,6 +307,8 @@ export function evaluateUnitPolicyAtCwd(input: UnitPolicyAtCwdInput): UnitPolicy
 		gitMode: input.gitMode,
 		gitModeExplicit: input.gitModeExplicit,
 		timeout: input.timeout,
+		...(input.maxRunCostUsd !== undefined ? { maxRunCostUsd: input.maxRunCostUsd } : {}),
+		...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
 		toolOptions: input.toolOptions,
 		model: input.model,
 		outputSchema: input.outputSchema,
@@ -445,6 +474,19 @@ export function invalidOutputSchemaRejection(
 	const validated = validateOutputSchema(raw);
 	if (validated.ok) return undefined;
 	return rejection(`${prefix ? `${prefix}: ` : ""}Invalid outputSchema: ${validated.error}.`);
+}
+
+/**
+ * Issue #737: fail-closed validation for the per-run budget caps. Omitted is
+ * allowed; a present value must be a positive finite USD number / positive
+ * integer token count.
+ */
+export function invalidBudgetCapsRejection(
+	caps: { maxRunCostUsd?: unknown; maxTokens?: unknown },
+	prefix?: string,
+): ToolResult<undefined> | undefined {
+	const error = validateBudgetCaps(caps, prefix);
+	return error ? rejection(error) : undefined;
 }
 
 // ── Gate 0b: worktree mode & policy guards ──────────────────────────────
@@ -705,22 +747,24 @@ export function gateSessionCost(input: {
 		? effectiveSessionCostLimit(configLimit, input.policy)
 		: { value: configLimit };
 	const limit = effective.value;
-	const policyTightened = Boolean(
-		input.policy?.maxCostUsd && (configLimit === 0 || input.policy.maxCostUsd.value < configLimit),
-	);
-	const exceeded = policyTightened
-		? limit !== 0 && state.getSessionTotalCost(ctx) + estimate > limit
-		: state.checkCostLimit(estimate, ctx);
-	if (exceeded) {
-		const currentTotal = state.getSessionTotalCost(ctx);
+	// Issue #737: ONE shared session-cap check — uncapped settled spend +
+	// live in-flight spend + this dispatch's estimate against the reconciled
+	// tightest effective limit across the dispatch and active live runs.
+	const breach = state.checkSessionBudget({
+		ctx,
+		effectiveSessionLimit: limit,
+		additionalCost: estimate,
+	});
+	if (breach) {
+		const currentTotal = state.getSharedSessionCost(ctx);
 		log.warn(`${label}: session cost limit reached`, {
 			currentTotal,
 			estimatedCost: estimate,
-			limit,
+			limit: breach.limit,
 		});
 		return rejection(
 			`Cannot delegate: session cost limit reached ` +
-			`($${currentTotal.toFixed(4)} spent of $${limit.toFixed(2)} limit). ` +
+			`($${currentTotal.toFixed(4)} spent of $${breach.limit.toFixed(2)} limit). ` +
 			`Increase the limit via /brl-subagent costlimit or set to 0 for unlimited.`,
 		);
 	}
@@ -857,6 +901,8 @@ export interface UnitPrePassSource {
 	effectiveCwd: string;
 	outputFile?: string;
 	outputSchema?: Record<string, unknown>;
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 	thinkingLevel: ThinkingLevel;
 	toolOptions?: SubagentToolOptions;
 	timeout?: number;
@@ -997,6 +1043,12 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 		const outputSchemaError = invalidOutputSchemaRejection(merged.outputSchema, display.prefix);
 		if (outputSchemaError) return { ok: false, error: outputSchemaError };
 
+		const budgetError = invalidBudgetCapsRejection(
+			{ maxRunCostUsd: merged.maxRunCostUsd, maxTokens: merged.maxTokens },
+			display.prefix,
+		);
+		if (budgetError) return { ok: false, error: budgetError };
+
 		const targets = validateDelegationTargets({
 			ctx,
 			effectiveCwd: merged.effectiveCwd,
@@ -1028,6 +1080,8 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 				gitMode: policyContext.gitMode,
 				gitModeExplicit: policyContext.gitModeExplicit,
 				timeout: merged.timeout,
+				...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
+				...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
 				toolOptions: merged.toolOptions,
 				model: undefined,
 				outputSchema: merged.outputSchema,

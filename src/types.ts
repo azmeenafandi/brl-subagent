@@ -122,7 +122,10 @@ export type ErrorCategory =
 	| "incomplete"
 	// Issue #705 Milestone 1: outputSchema validation failed after a clean exit.
 	// Non-transport by construction; never triggers the automatic transport retry.
-	| "schema_violation";
+	| "schema_violation"
+	// Issue #737: a live budget cap (maxRunCostUsd / maxTokens / session cost
+	// ceiling) was crossed. Never auto-retried and never treated as a user abort.
+	| "budget_exceeded";
 
 // Issue #120 (Review round): single source of truth for the user-abort stamp.
 // Used by the abort handler (runner.ts), the stopped/aborted settlement paths
@@ -167,6 +170,9 @@ export const CANCELLED_RETRY_MESSAGE =
  */
 export function classifyError(result: SubagentResult): ErrorCategory {
 	if (result.errorCategory === "schema_violation") return "schema_violation";
+	// Issue #737: an already-stamped budget breach survives reclassification even
+	// when the SDK reports stopReason "aborted" because we aborted the session.
+	if (result.errorCategory === "budget_exceeded") return "budget_exceeded";
 	if (result.stopReason === "aborted") return "aborted";
 	// Issue #179: a terminal stopReason with no terminal answer is a failure in
 	// its own right — classify it before the message/exitCode fallbacks so the
@@ -246,6 +252,9 @@ export interface SubagentPreset {
 	sandbox?: SandboxMode;
 	sandboxNetwork?: boolean;
 	sandboxReadOnlyPaths?: string[];
+	/** Issue #737: per-run budget caps (positive finite USD / positive integer tokens). */
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 }
 
 export interface TaskTemplate {
@@ -255,6 +264,8 @@ export interface TaskTemplate {
 	preset?: string;
 	thinkingLevel?: string;
 	outputFile?: string;
+	/** Issue #728 / #705 M1: inline JSON Schema object for typed structured output. */
+	outputSchema?: Record<string, unknown>;
 	timeout?: number;
 	tools?: string[];
 	excludeTools?: string[];
@@ -321,8 +332,19 @@ export const MIN_SLA_WINDOW_SIZE = 10;
 export const MAX_SLA_WINDOW_SIZE = 500;
 
 // E5: Compliance report types
+/** Provenance of a compliance finding: ground-truth audit log or historical heuristics. */
+export type ComplianceSource = "audit" | "heuristic";
+
 export interface FileAccessReport {
 	files: Record<string, string[]>;
+	/** Issue #738: "audit" when any run resolved a ground-truth audit log, else "heuristic". */
+	source: ComplianceSource;
+	/** Additive mixed-provenance marker: true when heuristic fallback also contributed. */
+	hasHeuristic?: boolean;
+	/** Issue #738: file → run IDs whose ground-truth audit entry read/searched that path. */
+	read: Record<string, string[]>;
+	/** Issue #738: file → run IDs whose ground-truth audit entry wrote/edited that path. */
+	write: Record<string, string[]>;
 }
 
 export interface SecretsExposureEntry {
@@ -330,10 +352,24 @@ export interface SecretsExposureEntry {
 	runId: string;
 	runLabel?: string;
 	severity: "high" | "medium" | "low";
+	/** Issue #738: provenance of this finding. */
+	source: ComplianceSource;
+	/** Issue #738: audit action that produced the finding, when known. */
+	action?: "read" | "write" | "search" | "exec" | "other";
+	/** Issue #739: policy path-deny decision surfaced from the audit log. */
+	policyDecision?: "allow" | "deny";
+	/** Issue #739: inline DLP action surfaced from the audit log. */
+	dlpAction?: "none" | "audit" | "redact" | "block";
+	/** Issue #739: DLP rule IDs that matched the tool result. */
+	dlpMatches?: string[];
 }
 
 export interface SecretsExposureReport {
 	exposures: SecretsExposureEntry[];
+	/** Issue #738: "audit" when any run resolved a ground-truth audit log, else "heuristic". */
+	source: ComplianceSource;
+	/** Additive mixed-provenance marker: true when heuristic fallback or task text also contributed. */
+	hasHeuristic?: boolean;
 }
 
 export interface ComplianceSummary {
@@ -346,6 +382,10 @@ export interface ComplianceSummary {
 	filesAccessed: number;
 	sensitiveFilesTouched: number;
 	highSeverityFindings: number;
+	/** Issue #738: provenance of the underlying file/secrets reports. */
+	source?: ComplianceSource;
+	/** Additive mixed-provenance marker: true when heuristic fallback also contributed. */
+	hasHeuristic?: boolean;
 }
 
 export interface SubagentState {
@@ -440,6 +480,16 @@ export interface SnapshotParams {
 	dryRun?: boolean;
 	/** Issue #705 M1: typed output contract survives retries. */
 	outputSchema?: Record<string, unknown>;
+	/** Issue #737: declared per-run caps survive explicit manual retries (ADR 0009). */
+	maxRunCostUsd?: number;
+	maxTokens?: number;
+	/**
+	 * Issue #740: the dispatch trace linkage captured at spawn so a transport
+	 * auto-retry (which runs outside the original ALS context) resumes under the
+	 * same trace instead of falling back to env/root.
+	 */
+	traceparent?: string;
+	tracestate?: string;
 	/**
 	 * Issue #401: the original, un-prefixed task — recorded ONLY by the transport
 	 * auto-retry spawn site, whose child record's `task` also carries the resume
@@ -628,6 +678,11 @@ export interface SubagentResult {
 	stderr: string;
 	label?: string;
 	errorCategory?: ErrorCategory;
+	/**
+	 * Issue #737: unified settled usage groups when the foreground fold has
+	 * sources the projected messages do not (raw entries, timeout carryover).
+	 */
+	usageGroups?: SubagentUsageGroup[];
 	/** Issue #705 M1: validated structured output (omitted on schema violation). */
 	structuredOutput?: Record<string, unknown>;
 	/**
@@ -683,6 +738,9 @@ export interface SubTaskParams {
 	worktreePolicy?: WorktreePolicy;
 	/** Issue #705 M1: per-unit output schema (overrides call-level/preset). */
 	outputSchema?: Record<string, unknown>;
+	/** Issue #737: per-unit budget caps (override call-level/preset). */
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 }
 
 /** Result of a single subtask execution. */
@@ -762,6 +820,9 @@ export interface GraphTask {
 	dependsOn?: string[];
 	/** Issue #705 M1: per-node output schema (overrides call-level/preset). */
 	outputSchema?: Record<string, unknown>;
+	/** Issue #737: per-node budget caps (override call-level/preset). */
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 }
 
 /** One wave of tasks executed together in a graph. */
@@ -838,6 +899,9 @@ export interface ResolvedParams {
 	customSP: string | undefined;
 	outputFile: string | undefined;
 	outputSchema: Record<string, unknown> | undefined;
+	/** Issue #737: resolved per-run budget caps. */
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 	timeout: number | undefined;
 	effectiveCwd: string;
 	thinkingLevel: ThinkingLevel;
@@ -1185,6 +1249,9 @@ export function getFinalOutput(messages: Array<Record<string, unknown>>): string
 export function isSubagentError(result: SubagentResult): boolean {
 	if (result.exitCode !== 0) return true;
 	if (result.errorCategory === "schema_violation") return true;
+	// Issue #737: a budget breach is a failure even if a cooperative abort left
+	// exitCode 0 / a non-failure stopReason.
+	if (result.errorCategory === "budget_exceeded") return true;
 	// Issue #179: a resolved-but-failed terminal reason is still an error. This
 	// is the foreground terminal-status derivation (finalizeRunRecord) — the
 	// background path classifies via classifyTerminalOutcome below.
@@ -1378,6 +1445,9 @@ export function coherentFailureReason(
 	stopReason: string | undefined,
 	errorCategory: ErrorCategory | undefined,
 ): string {
+	// Issue #737: a budget breach must not be collapsed to the SDK's "aborted"
+	// stopReason — keep a truthful failure reason; errorCategory stays budget_exceeded.
+	if (errorCategory === "budget_exceeded") return "error";
 	if (stopReason && classifyTerminalOutcome(stopReason).status !== "completed") {
 		return stopReason;
 	}
@@ -1545,6 +1615,14 @@ export function isInterruptedRun(run: SubagentRun): boolean {
 export function isAbortedRun(
 	run: Pick<SubagentRun, "stopReason" | "errorCategory" | "originalParams">,
 ): boolean {
+	// Issue #737: a budget breach is a failure, never a user abort — even when
+	// the SDK's stopReason says "aborted" because we aborted the session.
+	if (
+		run.errorCategory === "budget_exceeded" ||
+		run.originalParams?.errorCategory === "budget_exceeded"
+	) {
+		return false;
+	}
 	return (
 		run.stopReason === "aborted" ||
 		run.errorCategory === "aborted" ||

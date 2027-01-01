@@ -52,6 +52,8 @@ export function isTransportFailure(
 	const category = run.errorCategory ?? run.originalParams?.errorCategory;
 	// Issue #705 M1: schema_violation is a terminal validation failure, never a transport death.
 	if (category === "schema_violation") return false;
+	// Issue #737: a budget breach is never auto-retried — spending past the cap again is the harm.
+	if (category === "budget_exceeded") return false;
 	if (category !== "exit_error") return false;
 	const message = (run.errorMessage ?? "").toLowerCase();
 	return TRANSPORT_SIGNATURES.some((signature) => message.includes(signature));

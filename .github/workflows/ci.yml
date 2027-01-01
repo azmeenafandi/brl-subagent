@@ -107,3 +107,9 @@ jobs:
       # in-repo (measured at 6f27f3a). It drives its own seams, so it needs no gh and no network. The
       # check that decides every merge was the only selftest CI did not run.
       - run: bash .pi/skills/worktree/merge-guard.sh --selftest
+      # Packaging & managed-install smoke gates (#176, #726): smoke-artifact verifies the packed
+      # tarball's files/manifest/imports in-repo, while smoke-managed-install installs the tarball
+      # into an isolated /tmp layout (--omit=peer) and exercises real Pi + delegate_task offline
+      # against a loopback mock provider (catching unmapped host subpaths like typebox/schema).
+      - run: node .github/scripts/smoke-artifact.mjs
+      - run: node scripts/smoke-managed-install.mjs

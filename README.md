@@ -2,7 +2,7 @@
 
 > Multi-agent orchestration extension for [pi](https://github.com/earendil-works/pi), enabling single, chain, parallel, and dependency-graph delegation to isolated subagents with per-step model routing, tool scoping, sandboxing, and background execution.
 
-**Version:** 3.1.1 · **Author:** Azmeen Afandi / [Beeroo Labs](https://beeroolabs.com) · **Licence:** MIT
+**Version:** 3.2.0 · **Author:** Azmeen Afandi / [Beeroo Labs](https://beeroolabs.com) · **Licence:** MIT
 
 ## Table of Contents
 
@@ -27,7 +27,7 @@ Key capabilities include:
 - **Background execution with live control:** Launch long-running subagents without blocking your session, monitor them in real time, steer them mid-run, or abort live sessions cleanly with `stop_subagent`.
 - **Presets and file-backed templates:** Scope tool access through reusable personas and parameterised Markdown task templates that live alongside your repository.
 - **Layered safety boundaries:** Combine git worktree isolation, dry-run diff previews, OS or Docker sandboxes, capability pre-flight checks, session cost limits, and per-agent timeouts.
-- **Verified behaviour:** Every dispatch contract is pinned against the real pi SDK by a 4000+ test suite, alongside owner-only persistence (`0o700` directories and `0o600` files) and sanitised error paths.
+- **Verified behaviour:** Every dispatch contract is pinned against the real pi SDK by a 4200+ test suite, alongside owner-only persistence (`0o700` directories and `0o600` files) and sanitised error paths.
 
 ## Install
 
@@ -177,6 +177,7 @@ Supported template frontmatter fields:
 | `preset` | string | Companion preset applied when the template runs. |
 | `thinkingLevel` | string | `off`, `minimal`, `low`, `medium`, `high`, or `xhigh`. |
 | `outputFile` | string | Destination file path (supports `${param}` placeholders). |
+| `outputSchema` | JSON string | Inline JSON Schema object (top-level `type: "object"`) for typed structured output. |
 | `timeout` | number | Maximum run duration in milliseconds. |
 | `tools` | list | Explicit tool allowlist (empty list disables all tools). |
 | `excludeTools` | list | Tool names to disable. |
@@ -231,7 +232,9 @@ Leaving `background` omitted resolves the execution mode from the effective `app
 
 Background sessions have no interactive approval prompt, so `approvalMode: "always"` is rejected up front and `"writes"` auto-approves with a logged warning. For security, background sessions disable extension discovery, project skills, and global skills from disk — the only exceptions are an explicitly configured `brl-subagent.backgroundGuard` project extension and hidden internal extensions registered by the runtime. Tasks that depend on installed skills or third-party extension tools should run in the foreground instead.
 
-Session cost limits are enforced before spawning in both modes. For a background `tasks` fan-out or workflow, the entire batch is validated and cost-checked up front before any subagent starts.
+Session cost limits are enforced before spawning in both modes **and live mid-run**. For a background `tasks` fan-out or workflow, the entire batch is validated and cost-checked up front before any subagent starts, and durable workflow waves halt when a session-cap breach trips.
+
+**Live budget circuit breaker:** The session cap (`sessionCostLimit` or Policy v1 `maxCostUsd`) sums uncapped settled session spend plus live in-flight spend across all active foreground and background runs, evaluated against the tightest effective session limit among the current dispatch and active runs. A session-cap breach aborts **all** in-flight runs with `errorCategory: "budget_exceeded"` and rejects new spawns while the breach holds; raising the limit above settled spend or resetting the session recovers. Per-run caps `maxRunCostUsd` (positive finite USD) and `maxTokens` (positive integer cumulative total tokens across assistant turns, toolResult usage, usage entries, and compaction/branch-summary usage) are available on `delegate_task`, per-unit `chain`/`tasks`/`graph` entries, and preset frontmatter; a per-run breach aborts only that run. Foreground breaches use the hard-abort escalation path; background breaches persist a terminal budget snapshot before calling `session.abort()`. Invalid caps fail closed pre-spawn naming the field. `budget_exceeded` is never auto-retried, is counted as an SLA failure, and declared caps survive explicit `retryRunId` retries. When `sessionCostLimit` and Policy `maxCostUsd` are 0 and no per-run cap is set, behavior is unchanged.
 
 ### Git Isolation and Dry-Run Previews
 
@@ -260,11 +263,15 @@ Operators and repositories can enforce pre-spawn governance with two canonical J
 - **Host/operator tier:** `<agentDir>/brl-subagent/policy.json` (respecting `PI_CODING_AGENT_DIR`; default `~/.pi/agent/brl-subagent/policy.json`).
 - **Repo tier:** `<repoRoot>/.pi/brl-subagent/policy.json` (anchored at the repository root so a subdirectory cannot bypass it; works in non-Node repositories and stays separate from fail-open `package.json` project flags).
 
-Schema v1 is a flat ceiling document with `"version": 1` and strict validation (unknown top-level keys fail closed): `minSandbox`, `minSandboxForWrites` (`none`/`os`/`docker`), `allowSandboxNetwork`, `requiredGitModeForWrites` (`branch`/`worktree`), `allowedGitModes`/`deniedGitModes`, `allowedModels`/`deniedModels` (`provider/id` or `provider/*`, case-insensitive), `allowedTools`/`deniedTools`, `maxTimeoutMs`, `maxCostUsd`, `maxConcurrency`, and `maxDepth`.
+Schema v1 is a flat ceiling document with `"version": 1` and strict validation (unknown top-level keys fail closed): `minSandbox`, `minSandboxForWrites` (`none`/`os`/`docker`), `allowSandboxNetwork`, `requiredGitModeForWrites` (`branch`/`worktree`), `allowedGitModes`/`deniedGitModes`, `allowedModels`/`deniedModels` (`provider/id` or `provider/*`, case-insensitive), `allowedTools`/`deniedTools`, `maxTimeoutMs`, `maxCostUsd`, `maxConcurrency`, and `maxDepth`. Policy v1 documents remain strictly validated against the frozen v1 keyset.
 
-Two-tier merge is strictly monotonic — the repo tier may only tighten the host ceiling, never loosen it: sandbox floors take the stronger tier, `allowSandboxNetwork` is `host && repo`, `requiredGitModeForWrites` prefers `worktree`, numeric ceilings take the minimum, allowlists intersect, denylists union, and every effective rule keeps `[host]`/`[repo]` provenance. Omitted call/preset fields adopt the effective floors/ceilings transparently; explicit conflicts (call parameter or preset) refuse pre-spawn with the tier and violated rule named before any run record, worktree, or scratch directory exists. Write-capability qualifiers (`minSandboxForWrites`, `requiredGitModeForWrites`) apply only to tasks whose resolved effective toolset contains `write`, `edit`, or `bash`; strictly read-only tasks stay lightweight. Absent policy files are unconstrained; present unreadable, symlink-escaping, untrusted, unknown-version, or schema-invalid policy files fail closed pre-spawn. Policy is re-read fresh on every dispatch, including `retryRunId` and transport auto-retry.
+Schema v2 (`"version": 2`) adds runtime governance on top of the v1 keyset: per-run budget ceilings `maxRunCostUsd` (positive finite USD) and `maxTokens` (positive integer), repo-relative path denies `deniedReadPaths` and `deniedWritePaths` (globs supporting `*`, `**`, `?` and dotfiles, resolved lexically and canonically inside `cwd`), and inline DLP `dlp: { mode: "audit" | "redact" | "block", builtin?, customPatterns?, allowlistPatterns? }`. `dlp.allowlistPatterns` is accepted at the host tier only; its presence in a repo policy fails closed at load time. Custom and allowlist regexes fail closed on invalid or ReDoS-unsafe patterns (backreferences, nested/stacked quantifiers).
 
-Use `/brl-subagent policy` (or the config menu's **View Effective Policy** row) to inspect the loaded host/repo paths, the effective merged ceilings, and the owning tier for each active rule. When no policy files exist, behavior is unchanged.
+Two-tier merge is strictly monotonic — the repo tier may only tighten the host ceiling, never loosen it: sandbox floors take the stronger tier, `allowSandboxNetwork` is `host && repo`, `requiredGitModeForWrites` prefers `worktree`, numeric ceilings (including per-run budget caps) take the minimum, allowlists intersect, denylists and denied path lists union, DLP mode takes the stricter tier (`audit < redact < block`), built-in detectors can only be enabled, custom patterns union, and every effective rule keeps `[host]`/`[repo]` provenance. Omitted call/preset fields adopt the effective floors/ceilings transparently; explicit conflicts (call parameter or preset) refuse pre-spawn with the tier and violated rule named before any run record, worktree, or scratch directory exists. Policy-adopted `maxRunCostUsd`/`maxTokens` are not written into `originalParams` or `WorkflowDispatchSnapshot`, so later policy tightening does not cause false explicit-conflict refusals on `retryRunId` or `resumeWorkflowId`. Write-capability qualifiers (`minSandboxForWrites`, `requiredGitModeForWrites`) apply only to tasks whose resolved effective toolset contains `write`, `edit`, or `bash`; strictly read-only tasks stay lightweight. When `deniedReadPaths`/`deniedWritePaths` are active and `bash` (or opaque extension tools) survives, an omitted `sandbox` auto-promotes to `"os"` so shell commands cannot bypass path denies, while an explicit `sandbox: "none"` refuses pre-spawn naming the path-deny rule and tier. Absent policy files are unconstrained; present unreadable, symlink-escaping, untrusted, unknown-version, or schema-invalid policy files fail closed pre-spawn. Policy is re-read fresh on every dispatch, including `retryRunId`, `resumeWorkflowId`, and transport auto-retry, and per-unit policy v2 rules evaluate against each unit's own `cwd` across single, chain, parallel, graph, background fan-out, and durable workflows.
+
+DLP runs in a hidden internal runtime extension on every file/search/bash tool call and tool result: `deniedReadPaths`/`deniedWritePaths` block matching file-tool calls (and grep/find searches that can reach an existing denied path), recording `policyDecision: "deny"` in `<scratch-root>/audit/<runId>.jsonl`. `dlp.mode: "audit"` detects matches and passes content through; `"redact"` rewrites matched secret spans to `[REDACTED:<ruleId>]` before LLM context (and drops `structuredContent`), and scrubs persisted summaries, per-run logs, and audit arguments; `"block"` replaces the result with an error refusal carrying no secret bytes. Denials and DLP hits surface in `/brl-subagent compliance` via `buildSecretsExposureReport`. With no policy files or no v2 runtime rules, behavior is unchanged.
+
+Use `/brl-subagent policy` (or the config menu's **View Effective Policy** row) to inspect the loaded host/repo paths, the effective merged v1/v2 rules, and the owning tier for each active rule. When no policy files exist, behavior is unchanged.
 
 ### Typed Output Contracts
 
@@ -314,9 +321,13 @@ All settings configured through slash commands persist across sessions.
 | `/brl-subagent history` | Browse past and interrupted subagent runs |
 | `/brl-subagent monitor` | Live-monitor running subagents |
 | `/brl-subagent dashboard` | Open the live observability dashboard |
-| `/brl-subagent compliance` | View compliance reports (file access, secrets exposure, summary) |
+| `/brl-subagent compliance` | View compliance reports (file access, secrets exposure, summary) with ground-truth audit provenance |
 | `/brl-subagent retry` | Browse failed or interrupted runs to retry or abandon |
 | `/brl-subagent reset` | Reset all configuration to defaults |
+
+**Ground-truth compliance audit log:** every foreground and background run records normalized tool calls to `<scratch-root>/audit/<runId>.jsonl` (owner-only `0o600`, pruned after 14 days alongside scratch retention). Records capture metadata only — file paths, bounded bash commands, and outcome scalars — never raw file contents or stdout/stderr; Policy v2 blocked `tool_call` path denials (`policyDecision: "deny"`) and inline DLP hits (`dlpAction` + rule IDs) are merged into the same parent-written stream and surfaced in `buildSecretsExposureReport` (`/brl-subagent compliance`). Compliance reports read this audit trail first (`Source: audit log (ground truth)`) and fall back to git-diff/summary heuristics for historical runs (`Source: heuristic`).
+
+**OpenTelemetry (OTel GenAI) export and trace propagation (issue #740):** opt in with standard OTel env vars — `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME` — or an optional host-tier Policy v2 `telemetry` block in `<agentDir>/brl-subagent/policy.json` (`endpoint`, `tracesEndpoint`, `metricsEndpoint`, `serviceName`, `headers`; repo-tier `telemetry` and v1 documents fail closed). Env vars override host-policy fields. The zero-dependency exporter POSTs OTLP/HTTP JSON (`/v1/traces`, `/v1/metrics`) and can also append pure OTLP JSONL to `BRL_OTEL_FILE` (`0o600`, `O_NOFOLLOW`). Spans follow `conductor.dispatch → workflow.wave → subagent.run → gen_ai.turn / gen_ai.tool.call` with `brl.*` governance attributes and metrics (`gen_ai.client.token.usage`, `gen_ai.client.operation.duration`, `brl.subagent.cost.usd`). Incoming `TRACEPARENT`/`TRACESTATE` link the root span; foreground children receive the child span's traceparent via explicit env overrides (never `SAFE_ENV_KEYS`), while background runs thread per-run context so concurrent traces never contaminate each other; transport auto-retries carry the original trace linkage, and `resumeWorkflowId` continues under the persisted workflow trace. Exported content is metadata-only by default; `OTEL_GENAI_CAPTURE_CONTENT=true` (or `BRL_OTEL_CAPTURE_CONTENT=true`) opts into DLP-gated content capture (`redact`/`block`/`audit`). Raw collector header values never appear in snapshots, `/brl-subagent policy`, exporter logs, or child `bash` environments. With no endpoint/file/host telemetry configured, telemetry is completely dormant (no timers, network, or files).
 
 ### Environment Variables
 
@@ -325,6 +336,7 @@ All settings configured through slash commands persist across sessions.
 | `BRL_LOG_LEVEL` | Minimum log level written to the log file: `debug`, `info` (default), `warn`, or `error`. Read once at module load; unrecognised values fall back to `info`. |
 | `BRL_SANDBOX_DOCKER_IMAGE` | Explicit Docker image for `sandbox: "docker"`, overriding `package.json`'s `brl-subagent.sandboxDockerImage`. No default image or implicit pull is used. |
 | `BRL_OUTPUT_CONTRACT` | Internal per-run manifest path set by the extension for foreground `outputSchema` runs; stripped before child `bash` execution. Do not set manually. |
+| `BRL_POLICY_RUNTIME` | Internal per-run manifest path set by the extension for foreground Policy v2 runtime rules (path denies + DLP); stripped before child `bash` execution. Do not set manually. |
 
 ### `delegate_task` Parameters
 
@@ -344,6 +356,8 @@ All settings configured through slash commands persist across sessions.
 | `outputFile` | string | None | Path where the subagent writes full findings while returning a summary. |
 | `outputSchema` | object | None | JSON Schema object (top-level `type: "object"`) validating `structuredOutput`; per-unit value overrides call/preset. |
 | `timeout` | number | 30m (bg) | Maximum duration in milliseconds (no default cap for foreground runs). |
+| `maxRunCostUsd` | number | None | Per-run live budget cap (positive finite USD). Crossing it aborts the run with `errorCategory: "budget_exceeded"`; per-unit override on `chain`/`tasks`/`graph` and preset frontmatter. |
+| `maxTokens` | number | None | Per-run live cumulative total-token cap (positive integer). Crossing it aborts the run with `errorCategory: "budget_exceeded"`; per-unit override and preset frontmatter. |
 | `cwd` | string | Conductor cwd | Working directory for the delegated subagent. |
 | `background` | boolean | Conditional | Run asynchronously; defaults to `true` for single/`tasks` under `approvalMode: "auto"`. |
 | `priority` | string | `"normal"` | Queue priority: `critical`, `high`, `normal`, or `low` (also valid per item in `tasks`/`graph`). |

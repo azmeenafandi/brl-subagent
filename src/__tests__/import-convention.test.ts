@@ -54,7 +54,12 @@ const SRC = join(ROOT, "src");
  * checkout isolation).
  * Re-point it with the commit that adds or removes a module — never to match a
  * scan that silently stopped matching. */
-const SRC_FILE_COUNT = 85;
+// Issue #737: src/budget.ts joins the tree (reachable from the runner/state/prelude tests).
+// Issue #739: src/policy-glob.ts + src/dlp.ts + src/policy-runtime-extension.ts join the tree,
+// plus src/dlp-pattern.ts (extracted DLP regex validator).
+// Issue #740: src/otel-context.ts + src/otel-exporter.ts + src/otel-instrumentation.ts + src/otel.ts
+// + src/otel-env-extension.ts join the tree.
+const SRC_FILE_COUNT = 96;
 
 const scratch = mkdtempSync(join(tmpdir(), "brl-476-imports-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));

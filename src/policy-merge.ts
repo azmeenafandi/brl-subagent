@@ -1,10 +1,12 @@
 // Purpose: Monotonic two-tier policy merge (host ceilings; repo may only tighten) with provenance.
 
+import type { DlpCustomPattern, DlpMode, EffectiveDlpPolicy } from "./dlp";
 import type { GitMode } from "./types";
 import {
 	GIT_MODE_RANK,
 	SANDBOX_RANK,
 	type EffectivePolicy,
+	type EffectiveTelemetryPolicy,
 	type PolicyDocument,
 	type PolicyRule,
 	type PolicyRuleKey,
@@ -76,11 +78,15 @@ function mergeDenylist<T extends string>(
 	repo: PolicyRule<T[]> | undefined,
 	keyOf: (item: T) => string = (item) => item,
 ): PolicyRule<T[]> | undefined {
-	if (!host) return repo ? { value: dedupeBy(repo.value, keyOf), tier: "repo" } : undefined;
-	if (!repo) return { value: dedupeBy(host.value, keyOf), tier: "host" };
-	const hostUnique = dedupeBy(host.value, keyOf);
+	// An empty denylist is absent, never an active rule: `{ value: [], tier }`
+	// must not shadow a non-empty sibling rule or trigger sandbox promotion.
+	const hostRule = host && host.value.length > 0 ? host : undefined;
+	const repoRule = repo && repo.value.length > 0 ? repo : undefined;
+	if (!hostRule) return repoRule ? { value: dedupeBy(repoRule.value, keyOf), tier: "repo" } : undefined;
+	if (!repoRule) return { value: dedupeBy(hostRule.value, keyOf), tier: "host" };
+	const hostUnique = dedupeBy(hostRule.value, keyOf);
 	const hostKeys = new Set(hostUnique.map(keyOf));
-	const repoUnique = dedupeBy(repo.value, keyOf).filter((item) => !hostKeys.has(keyOf(item)));
+	const repoUnique = dedupeBy(repoRule.value, keyOf).filter((item) => !hostKeys.has(keyOf(item)));
 	return {
 		value: [...hostUnique, ...repoUnique],
 		tier: repoUnique.length > 0 ? "repo" : "host",
@@ -161,6 +167,87 @@ function asRule<T>(value: T | undefined, tier: PolicyTier): PolicyRule<T> | unde
 	return value === undefined ? undefined : { value, tier };
 }
 
+const DLP_MODE_RANK: Record<DlpMode, number> = { audit: 0, redact: 1, block: 2 };
+
+type RawDlp = NonNullable<PolicyDocument["dlp"]>;
+
+function normalizeDlp(dlp: RawDlp): EffectiveDlpPolicy {
+	return {
+		mode: dlp.mode,
+		builtin: dlp.builtin !== false,
+		customPatterns: dlp.customPatterns ?? [],
+		allowlistPatterns: dlp.allowlistPatterns ?? [],
+	};
+}
+
+/**
+ * Monotonic DLP merge: mode takes the stricter tier (audit < redact < block);
+ * builtin can only be turned ON by the repo (host default/true wins); custom
+ * patterns union by id (host definition wins a duplicate); allowlistPatterns
+ * are host-only (repo presence is rejected at load time).
+ */
+function mergeDlpPolicy(
+	hostDoc: PolicyDocument | undefined,
+	repoDoc: PolicyDocument | undefined,
+): PolicyRule<EffectiveDlpPolicy> | undefined {
+	const hostDlp = hostDoc?.dlp;
+	const repoDlp = repoDoc?.dlp;
+	if (!hostDlp && !repoDlp) return undefined;
+	if (!hostDlp && repoDlp) return { value: normalizeDlp(repoDlp), tier: "repo" };
+	if (hostDlp && !repoDlp) return { value: normalizeDlp(hostDlp), tier: "host" };
+	if (!hostDlp || !repoDlp) return undefined;
+
+	const hostNorm = normalizeDlp(hostDlp);
+	const mode: DlpMode =
+		DLP_MODE_RANK[repoDlp.mode] > DLP_MODE_RANK[hostNorm.mode] ? repoDlp.mode : hostNorm.mode;
+
+	let builtin: boolean;
+	if (hostDlp.builtin === undefined) builtin = true;
+	else if (hostDlp.builtin === true) builtin = true;
+	else builtin = repoDlp.builtin === true;
+
+	const customPatterns: DlpCustomPattern[] = [...hostNorm.customPatterns];
+	const hostIds = new Set(customPatterns.map((entry) => entry.id));
+	for (const entry of repoDlp.customPatterns ?? []) {
+		if (hostIds.has(entry.id)) continue;
+		hostIds.add(entry.id);
+		customPatterns.push(entry);
+	}
+	const merged: EffectiveDlpPolicy = {
+		mode,
+		builtin,
+		customPatterns,
+		allowlistPatterns: hostNorm.allowlistPatterns,
+	};
+	const changed = JSON.stringify(merged) !== JSON.stringify(hostNorm);
+	return { value: merged, tier: changed ? "repo" : "host" };
+}
+
+
+function normalizeTelemetry(telemetry: EffectiveTelemetryPolicy): EffectiveTelemetryPolicy {
+	return {
+		...(telemetry.endpoint ? { endpoint: telemetry.endpoint } : {}),
+		...(telemetry.tracesEndpoint ? { tracesEndpoint: telemetry.tracesEndpoint } : {}),
+		...(telemetry.metricsEndpoint ? { metricsEndpoint: telemetry.metricsEndpoint } : {}),
+		...(telemetry.serviceName ? { serviceName: telemetry.serviceName } : {}),
+		...(telemetry.headers && Object.keys(telemetry.headers).length > 0
+			? { headers: { ...telemetry.headers } }
+			: {}),
+	};
+}
+
+/**
+ * Telemetry is host-tier only. A repo-tier document containing `telemetry` is
+ * rejected at load time; this merge guards direct callers too by ignoring any
+ * repo-tier telemetry so an untrusted repository can never contribute it.
+ */
+function mergeTelemetryPolicy(
+	hostDoc: PolicyDocument | undefined,
+): PolicyRule<EffectiveTelemetryPolicy> | undefined {
+	if (!hostDoc?.telemetry) return undefined;
+	return { value: normalizeTelemetry(hostDoc.telemetry), tier: "host" };
+}
+
 /** Model patterns match case-insensitively, so their allow/deny set keys do too. */
 const modelKey = (item: string): string => item.trim().toLowerCase();
 
@@ -237,6 +324,24 @@ export function mergePolicies(
 		host && asRule(host.maxDepth, "host"),
 		repo && asRule(repo.maxDepth, "repo"),
 	);
+	const maxRunCostUsd = mergeRuleMin(
+		host && asRule(host.maxRunCostUsd, "host"),
+		repo && asRule(repo.maxRunCostUsd, "repo"),
+	);
+	const maxTokens = mergeRuleMin(
+		host && asRule(host.maxTokens, "host"),
+		repo && asRule(repo.maxTokens, "repo"),
+	);
+	const deniedReadPaths = mergeDenylist(
+		host && asRule(host.deniedReadPaths, "host"),
+		repo && asRule(repo.deniedReadPaths, "repo"),
+	);
+	const deniedWritePaths = mergeDenylist(
+		host && asRule(host.deniedWritePaths, "host"),
+		repo && asRule(repo.deniedWritePaths, "repo"),
+	);
+	const dlp = mergeDlpPolicy(host, repo);
+	const telemetry = mergeTelemetryPolicy(host);
 
 	const provenance: Partial<Record<PolicyRuleKey, PolicyTier>> = {};
 	const rules: Array<[PolicyRuleKey, PolicyRule<unknown> | undefined]> = [
@@ -254,6 +359,12 @@ export function mergePolicies(
 		["maxCostUsd", maxCostUsd],
 		["maxConcurrency", maxConcurrency],
 		["maxDepth", maxDepth],
+		["maxRunCostUsd", maxRunCostUsd],
+		["maxTokens", maxTokens],
+		["deniedReadPaths", deniedReadPaths],
+		["deniedWritePaths", deniedWritePaths],
+		["dlp", dlp],
+		["telemetry", telemetry],
 	];
 	for (const [key, rule] of rules) {
 		if (rule) provenance[key] = rule.tier;
@@ -280,5 +391,11 @@ export function mergePolicies(
 		...(maxCostUsd ? { maxCostUsd } : {}),
 		...(maxConcurrency ? { maxConcurrency } : {}),
 		...(maxDepth ? { maxDepth } : {}),
+		...(maxRunCostUsd ? { maxRunCostUsd } : {}),
+		...(maxTokens ? { maxTokens } : {}),
+		...(deniedReadPaths ? { deniedReadPaths } : {}),
+		...(deniedWritePaths ? { deniedWritePaths } : {}),
+		...(dlp ? { dlp } : {}),
+		...(telemetry ? { telemetry } : {}),
 	};
 }

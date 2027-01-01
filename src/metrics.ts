@@ -92,7 +92,7 @@ export function computeSLAMetrics(runs: SubagentRun[]): SLAMetrics {
 	// Error category breakdown
 	const errorCategoryBreakdown: Record<string, number> = {};
 	for (const run of runs) {
-		const cat = run.originalParams?.errorCategory as ErrorCategory | undefined;
+		const cat = (run.errorCategory ?? run.originalParams?.errorCategory) as ErrorCategory | undefined;
 		if (cat) {
 			errorCategoryBreakdown[cat] = (errorCategoryBreakdown[cat] ?? 0) + 1;
 		}

@@ -415,6 +415,8 @@ const SEED: Parameters<typeof snapshotOriginalParams>[0] = {
 	priority: "p1",
 	outputFile: "sentinel-output.md",
 	outputSchema: { type: "object", properties: { ok: { type: "boolean" } } },
+	maxRunCostUsd: 1.25,
+	maxTokens: 9000,
 	timeout: 4242,
 	cwd: "/sentinel/cwd",
 	tools: ["sentinel-tool-a"],
@@ -437,7 +439,7 @@ const SEED: Parameters<typeof snapshotOriginalParams>[0] = {
  *  KNOWN_DELEGATE_KEYS ratchet in per-step-model.test.ts). */
 const RESOLVE_KEYS = [
 	"task", "label", "model", "preset", "systemPrompt", "inheritSystemPrompt",
-	"thinkingLevel", "priority", "outputFile", "outputSchema", "timeout", "cwd", "tools",
+	"thinkingLevel", "priority", "outputFile", "outputSchema", "maxRunCostUsd", "maxTokens", "timeout", "cwd", "tools",
 	"excludeTools", "noBuiltinTools", "retryOnTimeout", "background", "gitMode",
 	"worktreePolicy", "sandbox", "sandboxNetwork", "sandboxReadOnlyPaths",
 	"approvalMode", "force", "dryRun",

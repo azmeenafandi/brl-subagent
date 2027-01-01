@@ -1,4 +1,7 @@
 // Purpose: Background execution: SDK sessions (`createAgentSession`), agent records, timeouts, steering, and settle paths.
+import type { TraceContext } from './otel-context';
+import type { RunPolicyRuntimeOptions } from './policy-eval';
+import type { SessionState } from './state';
 import type { WorktreeRecord } from './worktree-state';
 import { randomUUID } from 'crypto';
 import { basename, dirname, join, resolve } from 'path';
@@ -31,6 +34,7 @@ import {
 	type WorktreePolicy,
 } from './types';
 import { sumUsageGroups, usageGroupsFromSession } from './runner';
+import { formatBudgetBreach, usageTotalsFrom, type BudgetBreach } from './budget';
 import * as eventBus from './event-bus';
 import * as transcript from './transcript';
 import { createEvent } from './event-bus';
@@ -68,6 +72,16 @@ import { ensureOwnerOnlyDir, repairOwnerOnlyFiles } from './store-permissions';
 import { writeFileAtomicSync } from './atomic-write';
 import { buildEngineeringBarSection } from './engineering-bar';
 import { prepareRunScratch, markSettled } from './scratch-spawn';
+import { createAuditSession, type AuditSession } from './audit-log';
+import { createRunTelemetry, type RunTelemetry } from './otel-instrumentation';
+import {
+	createPolicyRuntimeExtensionFactory,
+	verifyPolicyRuntimeExtensionLoaded,
+	POLICY_RUNTIME_VERSION,
+	type PolicyRuntimeManifest,
+} from './policy-runtime-extension';
+import { dlpRedactorFor, redactDlpValue, resolveDlpPolicy, wrapLoggerWithDlp, type ResolvedDlpPolicy } from './dlp';
+import { resolveCanonicalWithTail } from './policy-glob';
 import { readRequiredGuard, resolveGuardPath, verifyGuardLoaded } from './background-guard';
 import { clearArmedRetry, isRetryCancelRequested } from './retry-armed';
 import { createBackgroundEnvExtensionFactory, createSandboxExtensionFactory, verifySandboxExtensionLoaded } from './sandbox-extension';
@@ -92,7 +106,8 @@ import {
 	type WorktreeParentRef,
 } from './worktree-lifecycle';
 
-const log = createLogger('brl-subagent');
+const baseLog = createLogger('brl-subagent');
+const log = baseLog;
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 
 // Serialize concurrent spawn attempts — pi's API modules aren't safe for
@@ -1846,8 +1861,32 @@ export async function spawnBackgroundSession(
     sandboxNetwork?: boolean;
     /** Extra host read-only paths admitted into a sandbox. */
     sandboxReadOnlyPaths?: string[];
+    /** Issue #737: session live-spend registry. Omitted by legacy/test callers (no live enforcement). */
+    budgetState?: SessionState;
+    /** Issue #737: effective session cost limit for this dispatch (0 = unlimited). */
+    effectiveSessionLimit?: number;
+    /** Issue #737: per-run budget caps. */
+    maxRunCostUsd?: number;
+    maxTokens?: number;
+    /** Policy v2 runtime rules (path denies + DLP). */
+    policyRuntime?: RunPolicyRuntimeOptions;
+    /** Per-run parent trace context; never mutates process.env.TRACEPARENT. */
+    traceContext?: TraceContext;
   }
 ): Promise<BackgroundAgent> {
+  let resolvedDlp: ResolvedDlpPolicy | undefined;
+  if (params.policyRuntime?.dlp) {
+    try {
+      resolvedDlp = resolveDlpPolicy(params.policyRuntime.dlp);
+    } catch (err) {
+      throw new Error(`Policy runtime DLP refused: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  const dlpRedactor = dlpRedactorFor(resolvedDlp);
+  const scrubDlpText = (text: string): string => (dlpRedactor ? dlpRedactor(text) : text);
+  const log = wrapLoggerWithDlp(baseLog, resolvedDlp);
+  let auditSink: AuditSession | undefined;
+  let telemetryTracker: RunTelemetry | undefined;
   // Serialize access to pi API to prevent concurrent import races
   const prev = spawnQueue;
   let resolveNext!: () => void;
@@ -2116,6 +2155,30 @@ export async function spawnBackgroundSession(
     // turned that name into one absolute, contained, realpathed file, and no key
     // at all is added otherwise. F5: a relative entry would resolve against the
     // loader's cwd — the CHILD's — so the entry is absolute by construction.
+    const policyRuntimeActive = Boolean(
+      params.policyRuntime &&
+        ((params.policyRuntime.deniedReadPaths?.length ?? 0) > 0 ||
+          (params.policyRuntime.deniedWritePaths?.length ?? 0) > 0 ||
+          params.policyRuntime.dlp !== undefined),
+    );
+    const policyRuntimeManifest: PolicyRuntimeManifest | undefined = policyRuntimeActive
+      ? {
+          version: POLICY_RUNTIME_VERSION,
+          runId: id,
+          cwd: resolveCanonicalWithTail(sessionCwd).canonical,
+          deniedReadPaths: [...(params.policyRuntime?.deniedReadPaths ?? [])],
+          deniedWritePaths: [...(params.policyRuntime?.deniedWritePaths ?? [])],
+          ...(params.policyRuntime?.dlp ? { dlp: params.policyRuntime.dlp } : {}),
+        }
+      : undefined;
+    const policyRuntimeFactory = policyRuntimeManifest
+      ? createPolicyRuntimeExtensionFactory(policyRuntimeManifest, {
+          onPolicyEvent: (event) => {
+            auditSink?.recordPolicyEvent(event);
+            telemetryTracker?.onPolicyEvent(event);
+          },
+        })
+      : undefined;
     const loader = new DefaultResourceLoader({
       cwd: sessionCwd,
       agentDir,
@@ -2127,6 +2190,7 @@ export async function spawnBackgroundSession(
       ...(guardPath === null ? {} : { additionalExtensionPaths: [guardPath] }),
       extensionFactories: [
         ...(outputContractFactory ? [outputContractFactory] : []),
+        ...(policyRuntimeFactory ? [policyRuntimeFactory] : []),
         useSandbox
           ? createSandboxExtensionFactory(
               () => {
@@ -2164,6 +2228,9 @@ export async function spawnBackgroundSession(
     if (outputContractFactory) {
       verifyOutputContractExtensionLoaded(loader);
     }
+    if (policyRuntimeFactory) {
+      verifyPolicyRuntimeExtensionLoaded(loader);
+    }
     // Issue #511 (U2): the scratch seam for the BACKGROUND surface, reached only
     // once the guard is verified (F3 of the PR #627 review: a refused spawn must not
     // leave an orphan run directory). This function is the single place a background
@@ -2196,6 +2263,12 @@ export async function spawnBackgroundSession(
         projectRoot: effectiveCwd,
         sharedLinks: worktreeHandle?.sharedLinks,
         explicitReadOnlyPaths: params.sandboxReadOnlyPaths,
+        ...(params.policyRuntime?.deniedReadPaths && params.policyRuntime.deniedReadPaths.length > 0
+          ? { deniedReadPaths: params.policyRuntime.deniedReadPaths }
+          : {}),
+        ...(params.policyRuntime?.deniedWritePaths && params.policyRuntime.deniedWritePaths.length > 0
+          ? { deniedWritePaths: params.policyRuntime.deniedWritePaths }
+          : {}),
         network: params.sandboxNetwork,
         noBuiltinTools: params.toolOptions?.noBuiltinTools,
         ...(dockerImage ? { dockerImage } : {}),
@@ -2392,6 +2465,63 @@ export async function spawnBackgroundSession(
    * so a second terminal call cannot append the run's spend twice.
    */
   let snapshot: SubagentRun | undefined;
+  /** Issue #738: the single session subscription now serves both audit capture and live budget. */
+  let unsubscribeSession: (() => void) | undefined;
+  let budgetReleased = false;
+  let auditDetached = false;
+  const budgetState: SessionState | undefined = params.budgetState;
+
+  /**
+   * Issue #738: ground-truth audit capture is UNCONDITIONAL — independent of
+   * `budgetState` and never torn down by `releaseLiveBudget()`. The log lives
+   * under `<scratch-root>/audit/<id>.jsonl`, outside the child's BRL_SCRATCH.
+   */
+  const audit = createAuditSession(id, {
+    log,
+    ...(dlpRedactor ? { scrubText: dlpRedactor } : {}),
+  });
+  auditSink = audit;
+  const telemetry = createRunTelemetry({
+    runId: id,
+    mode: 'background',
+    sandbox: sandboxTier ?? 'none',
+    model: params.model || 'unknown',
+    ...(params.traceContext ? { parentContext: params.traceContext } : {}),
+    ...(resolvedDlp ? { dlp: resolvedDlp } : {}),
+    task: params.task,
+    startTimeMs: startedAtMs,
+  });
+  telemetryTracker = telemetry;
+
+  /** Flush in-flight tool calls, then detach the subscription. Idempotent. */
+  const detachAudit = (): void => {
+    if (auditDetached) return;
+    auditDetached = true;
+    try {
+      audit.flushIncomplete();
+    } catch (err) {
+      safeLog(() => log.warn(`spawnBackgroundSession: audit flush failed for ${id}`, {
+        error: thrownMessage(err),
+      }));
+    }
+    try {
+      unsubscribeSession?.();
+    } catch {
+      // unsubscribe is best-effort cleanup
+    }
+    unsubscribeSession = undefined;
+  };
+
+  /**
+   * Issue #737: a successful terminal write owns the run's single representation.
+   * Issue #738: audit capture stays armed until actual settlement/detach, so a
+   * budget-breached run still records the in-flight tool call the abort interrupts.
+   */
+  const releaseLiveBudget = (): void => {
+    if (!budgetState) return;
+    budgetReleased = true;
+    budgetState.clearLiveBudget(id);
+  };
 
   /**
    * Issue #648 (Q4/C): the child session's own entries. The child's footer sums
@@ -2443,6 +2573,35 @@ export async function spawnBackgroundSession(
           : undefined)
       : undefined;
 
+  /** Scrub every persisted background result surface in redact/block mode. */
+  const scrubBackgroundSurfaces = (): void => {
+    if (!dlpRedactor || !resolvedDlp) return;
+    if (agent.finalOutput !== undefined) {
+      agent.finalOutput = redactDlpValue(agent.finalOutput, resolvedDlp) as string;
+    }
+    if (typeof agent.error === "string") {
+      agent.error = redactDlpValue(agent.error, resolvedDlp) as string;
+    }
+    const result = agent.result;
+    if (result !== undefined) {
+      if (Array.isArray(result.messages)) {
+        result.messages = redactDlpValue(result.messages, resolvedDlp) as Array<Record<string, unknown>>;
+      }
+      if (typeof result.stderr === "string") {
+        result.stderr = redactDlpValue(result.stderr, resolvedDlp) as string;
+      }
+      if (typeof result.errorMessage === "string") {
+        result.errorMessage = redactDlpValue(result.errorMessage, resolvedDlp) as string;
+      }
+      if (result.structuredOutput !== undefined) {
+        result.structuredOutput = redactDlpValue(result.structuredOutput, resolvedDlp) as Record<string, unknown>;
+      }
+      if (typeof result.gitDiff === "string") {
+        result.gitDiff = redactDlpValue(result.gitDiff, resolvedDlp) as string;
+      }
+    }
+  };
+
   /** Returns the entry it appended (the terminal record or the amendment), if any. */
   const finalizeRunEntry = (
     status: "done" | "failed",
@@ -2477,10 +2636,27 @@ export async function spawnBackgroundSession(
     // record) is a no-op.
     markSettled(run, log);
     if (terminal?.prune !== false) disposeSandboxBackend();
+    scrubBackgroundSurfaces();
+    if (dlpRedactor && error !== undefined) error = dlpRedactor(error);
     const usage = agent.result?.usage ?? EMPTY_USAGE;
-    const finalOutput = agent.finalOutput ?? "";
+    const rawFinalOutput = agent.finalOutput ?? "";
+    const finalOutput = dlpRedactor ? dlpRedactor(rawFinalOutput) : rawFinalOutput;
+    if (dlpRedactor && agent.finalOutput !== undefined) agent.finalOutput = finalOutput;
     // The TRUE category of THIS call — see the note on `classifyFailure`.
     const errorCategory = classifyFailure(status, error, terminal);
+    if (!terminal?.snapshot) {
+      telemetryTracker?.finish({
+        errorCategory,
+        stopReason: terminal?.stopReason ?? agent.result?.stopReason,
+        usage: {
+          input: agent.result?.usage?.input ?? usage.input,
+          output: agent.result?.usage?.output ?? usage.output,
+          cost: agent.result?.usage?.cost ?? usage.cost,
+        },
+        model: params.model || run.model,
+        sandbox: sandboxTier ?? 'none',
+      });
+    }
     // U2 (D2) prune + #404 retention. THE INVARIANT: the prune/mark decision
     // precedes the run-record write, and everything above it is pure — so no
     // throw between the decision and the write can leave a terminal run's session
@@ -2536,6 +2712,7 @@ export async function spawnBackgroundSession(
         fullOutput: finalOutput || undefined,
       };
       persistSettledRunRecord(pi, amended, terminalUsageGroups());
+      releaseLiveBudget();
       // Issue #648 review r2: the latch is CONSUMED by the write that used it.
       // Leaving the snapshot set let a LATER terminal call (the catch-all after a
       // settle-handler step threw — a read-only transcript, a throwing emit) amend
@@ -2593,6 +2770,14 @@ export async function spawnBackgroundSession(
     persistSettledRunRecord(pi, entry, terminal?.snapshot ? [] : terminalUsageGroups(), {
       deferRetire: terminal?.deferRetire,
     });
+    // Issue #737 / round-1 minor: a deadline classification snapshot must keep
+    // the live entry and budget subscription fail-closed until the settle
+    // amendment or cleanup — a cooperative-abort-ignoring session may keep
+    // spending. A budget-breach snapshot IS the run's single representation, so
+    // it releases the live entry here.
+    if (!terminal?.snapshot || errorCategory === 'budget_exceeded') {
+      releaseLiveBudget();
+    }
     // Issue #453: set only AFTER the append resolved. A throwing write therefore
     // leaves `entryWritten === false`, so a later settle still classifies the run
     // instead of amending a record that was never written (mutant M3).
@@ -2869,6 +3054,11 @@ export async function spawnBackgroundSession(
         { error: thrownMessage(err) }));
     }
     agent._sessionRef = undefined;  // outside every try — cannot throw, must always run
+    // Issue #737 / round-2 P2: release the live budget entry, abort callback and
+    // subscription even when the pre-start terminal write above threw.
+    releaseLiveBudget();
+    // Issue #738: pre-start exit — flush any in-flight audit calls and detach.
+    detachAudit();
     // STEP D (#546) — retire LAST, and only when the flip is durable. Retiring a
     // run whose record is still `running` is the whole defect: the registry entry
     // is the only thing a fresh process can read, so keeping it turns this crash
@@ -2987,6 +3177,11 @@ export async function spawnBackgroundSession(
       );
     }
     agent._sessionRef = undefined;  // outside every try — cannot throw, must always run
+    // Issue #737: release the live budget entry, abort callback and subscription
+    // even when the cancelled-retry terminal write above threw.
+    releaseLiveBudget();
+    // Issue #738: cancelled-retry pre-start exit — flush and detach audit capture.
+    detachAudit();
   };
 
   // Start transcript for this agent. Issue #447 (S2): a throw here used to
@@ -3011,12 +3206,14 @@ export async function spawnBackgroundSession(
   // NOT complete — the extracted prose may come from an earlier turn, so it
   // must not be presented as the run's output unqualified.
   const captureAndReleaseSession = (failureHeadline?: string): void => {
+    scrubBackgroundSurfaces();
     const output = extractFinalOutput(session);
-    setAgentFinalOutput(
-      id,
-      failureHeadline ? buildFailureHeadline(failureHeadline, output) : output,
-    );
+    const captured = failureHeadline ? buildFailureHeadline(failureHeadline, output) : output;
+    setAgentFinalOutput(id, scrubDlpText(captured));
     agent._sessionRef = undefined;
+    // Issue #738: terminal settle — flush in-flight tool calls, then detach the
+    // shared audit/budget subscription.
+    detachAudit();
   };
 
   // Issue #122: the session's REAL usage lives on the assistant messages in
@@ -3040,17 +3237,13 @@ export async function spawnBackgroundSession(
   const recordSessionUsage = (): void => {
     try {
       const messages = session.messages ?? [];
-      const groups = usageGroupsFromSession(messages, childEntries(), run.model);
-      const totals = sumUsageGroups(groups);
+      // Issue #737: ONE unified fold over raw entries + projected messages (raw
+      // message entries take precedence, so pre-compaction spend is counted and
+      // the projection is never double-counted). Live and settled agree by construction.
+      const totals = usageTotalsFrom(messages, childEntries(), run.model, log);
       const usage: UsageStats = { ...EMPTY_USAGE };
-      for (const msg of messages) {
-        if (msg.role !== 'assistant' || !msg.usage) continue;
-        // Issue #179 (D3): a turn is an assistant message that CARRIES usage —
-        // the same rule `accumulateUsage` applies, so "did nothing" stays 0.
-        usage.turns++;
-        const totalTokens = (msg.usage as { totalTokens?: number } | undefined)?.totalTokens;
-        if (totalTokens) usage.contextTokens = totalTokens;
-      }
+      usage.turns = totals.turns;
+      usage.contextTokens = totals.contextTokens;
       usage.input = totals.input;
       usage.output = totals.output;
       usage.cacheRead = totals.cacheRead;
@@ -3076,6 +3269,169 @@ export async function spawnBackgroundSession(
       // flip, the finalize, or the ref release.
     }
   };
+
+  // Issue #737: live budget enforcement over the subscribed SDK session. One
+  // unified fold over raw entries + projected messages, recomputed on every
+  // usage-bearing event; a breach stamps terminal classification, persists a
+  // snapshot carrying the observed breach values BEFORE aborting, and keeps
+  // persistence and abort independently contained.
+  const backgroundBudgetOpts = {
+    effectiveSessionLimit: params.effectiveSessionLimit ?? 0,
+    ...(params.maxRunCostUsd !== undefined ? { maxRunCostUsd: params.maxRunCostUsd } : {}),
+    ...(params.maxTokens !== undefined ? { maxTokens: params.maxTokens } : {}),
+  };
+  let budgetAborted = false;
+
+  const applyBackgroundBudgetBreach = (breach: BudgetBreach): void => {
+    if (!budgetState || budgetAborted) return;
+    budgetAborted = true;
+    const message = formatBudgetBreach(breach);
+    if (deadlineHandle) {
+      clearTimeout(deadlineHandle);
+      deadlineHandle = undefined;
+    }
+    try {
+      stampAgentKind(agent, 'budget_exceeded', 'error');
+    } catch {
+      // best-effort kind stamp
+    }
+    // Record usage BEFORE emitting subagent:stopped so listeners observe the
+    // breaching turn's usage, not the previous stale value.
+    try {
+      recordSessionUsage();
+    } catch {
+      // usage fold is best-effort; the snapshot still carries the last observed values
+    }
+    try {
+      updateAgentStatus(id, 'stopped', message);
+    } catch (err) {
+      safeLog(() =>
+        log.warn(`spawnBackgroundSession: budget record flip failed for ${id}`, {
+          error: thrownMessage(err),
+        }),
+      );
+    }
+    try {
+      transcript.completeTranscript(id, 'stopped');
+    } catch (err) {
+      safeLog(() =>
+        log.warn(`spawnBackgroundSession: budget transcript note failed for ${id}`, {
+          error: thrownMessage(err),
+        }),
+      );
+    }
+    // Persist the terminal budget SNAPSHOT before calling abort. On success the
+    // snapshot + live entry become ONE representation (finalizeRunEntry clears
+    // the live entry); on failure the live entry stays frozen (fail-closed).
+    try {
+      const snap = finalizeRunEntry('failed', message, {
+        stopReason: 'error',
+        errorCategory: 'budget_exceeded',
+        prune: false,
+        snapshot: true,
+      });
+      if (snap) {
+        snapshot = snap;
+      } else {
+        budgetState.freezeLiveBudget(id);
+      }
+    } catch (err) {
+      budgetState.freezeLiveBudget(id);
+      safeLog(() =>
+        log.warn(`spawnBackgroundSession: budget snapshot write failed for ${id}`, {
+          error: thrownMessage(err),
+        }),
+      );
+    }
+    // Independent of persistence above — exactly one abort attempt, a sync
+    // throw or rejected promise is logged and contained.
+    try {
+      const abortPromise = session.abort();
+      void Promise.resolve(abortPromise).catch((err: unknown) => {
+        log.warn(`spawnBackgroundSession: budget abort rejected for ${id}`, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    } catch (err) {
+      log.warn(`spawnBackgroundSession: budget abort failed to start for ${id}`, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const refreshBackgroundBudget = (): void => {
+    if (!budgetState) return;
+    try {
+      const totals = usageTotalsFrom(session.messages ?? [], childEntries(), run.model, log);
+      budgetState.updateLiveBudget(id, totals.cost, totals.tokens, backgroundBudgetOpts);
+      const liveRow = budgetState.subagentSessions.get(id);
+      if (liveRow) {
+        budgetState.updateLiveSubagent(id, liveRow.liveOutput, totals.input, totals.output);
+      }
+    } catch {
+      // live fold is best-effort; never crash the session event listener
+    }
+  };
+
+  const handleBackgroundBudgetEvent = (): void => {
+    if (!budgetState || budgetAborted) return;
+    // A deadline classification snapshot keeps the live entry + subscription
+    // fail-closed while the session may keep spending, so refresh the live fold
+    // even after `entryWritten`; the shared cost prefers this live entry over
+    // the snapshot (one representation per run). Breach handling does not run
+    // again after the deadline snapshot — that snapshot owns classification and
+    // is consumed by the settle amendment, not by a re-abort.
+    refreshBackgroundBudget();
+    if (entryWritten) return;
+    const breach = budgetState.evaluateLiveBudget({
+      runId: id,
+      ctx,
+      effectiveSessionLimit: backgroundBudgetOpts.effectiveSessionLimit,
+    });
+    if (!breach) return;
+    if (breach.kind === 'session_cost') {
+      budgetState.broadcastBudgetBreach(breach);
+    } else {
+      applyBackgroundBudgetBreach(breach);
+    }
+  };
+
+  if (budgetState) {
+    budgetState.updateLiveBudget(id, 0, 0, backgroundBudgetOpts);
+    budgetState.registerBudgetAbort(id, applyBackgroundBudgetBreach);
+  }
+  // Issue #738: the audit subscriber is UNCONDITIONAL — it attaches regardless
+  // of sandbox mode or budgetState, and shares the one subscription handle.
+  if (typeof session.subscribe === 'function') {
+    try {
+      unsubscribeSession = session.subscribe((event: { type?: string; [key: string]: unknown }) => {
+        if (!event || typeof event.type !== 'string') return;
+        const record = event as Record<string, unknown>;
+        if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
+          audit.onEvent(record);
+          if (event.type === 'tool_execution_start') telemetry.onToolExecutionStart(record);
+          else telemetry.onToolExecutionEnd(record);
+        }
+        if (event.type === 'message_end' && typeof record.message === 'object' && record.message !== null) {
+          telemetry.onMessageEnd(record.message as Record<string, unknown>);
+        }
+        if (
+          !budgetReleased &&
+          budgetState &&
+          (event.type === 'message_end' ||
+            event.type === 'entry_appended' ||
+            event.type === 'compaction_end' ||
+            event.type === 'agent_settled')
+        ) {
+          handleBackgroundBudgetEvent();
+        }
+      });
+    } catch (err) {
+      log.warn(`spawnBackgroundSession: session subscription failed for ${id}`, {
+        error: thrownMessage(err),
+      });
+    }
+  }
 
   // W4 (issue #28): git isolation — create a work branch BEFORE the prompt so
   // the background agent's file writes land on the branch, never on the
@@ -3270,6 +3626,7 @@ export async function spawnBackgroundSession(
     gitInfo: GitTeardownInfo,
     stopReason: string,
   ): void => {
+    scrubBackgroundSurfaces();
     // Issue #574: FILL ONLY — never re-classify. `updateAgentStatus` already
     // persisted the kind at the flip; this shared helper runs for BOTH a user
     // stop and a deadline, and a deadline's kind is `timeout`, so an
@@ -3299,6 +3656,7 @@ export async function spawnBackgroundSession(
         ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
         ...worktreeDryRunMeta(gitInfo),
       } as SubagentResult;
+      scrubBackgroundSurfaces();
       agents.set(id, agent);
       persistAgent(agent);
     }
@@ -3318,11 +3676,17 @@ export async function spawnBackgroundSession(
     // be in `agent.finalOutput` by the time the amendment reads it. It used to
     // finalize first, which persisted the pre-deadline (usually empty) output.
     captureAndReleaseSession();
+    scrubBackgroundSurfaces();
     // Issue #120 (Track 1): agent.error carries the reason when the stop was a
     // deadline timeout ('Timed out after Xms' → 'timeout'); a user cancel
     // (stop_subagent) sets no error, so fall back to the honest user-abort
     // stamp (→ 'aborted') instead of the old ambiguous 'Aborted or timed out'.
-    finalizeRunEntry('failed', agent.error ?? SUBAGENT_ABORTED_MESSAGE, { stopReason });
+    finalizeRunEntry('failed', agent.error ?? SUBAGENT_ABORTED_MESSAGE, {
+      stopReason,
+      ...(agent.errorCategory === 'budget_exceeded'
+        ? { errorCategory: 'budget_exceeded' as ErrorCategory }
+        : {}),
+    });
   };
 
   // Issue #53: the settle handlers (.then/.catch below) run in promise
@@ -3350,7 +3714,10 @@ export async function spawnBackgroundSession(
       // released ref, which would yield ''). Guard on finalOutput to cover both.
       if (agent.finalOutput === undefined) {
         try {
-          setAgentFinalOutput(id, extractFinalOutput(agent._sessionRef ?? { messages: [] }));
+          setAgentFinalOutput(
+            id,
+            scrubDlpText(extractFinalOutput(agent._sessionRef ?? { messages: [] })),
+          );
         } catch {
           // Output capture is best-effort — it must never block the terminal
           // flip or the ref release below.
@@ -3364,6 +3731,7 @@ export async function spawnBackgroundSession(
       // fires when a settle handler threw BEFORE the branch's own extraction,
       // so this is the last chance to record the tokens the run burned.
       recordSessionUsage();
+      scrubBackgroundSurfaces();
       agents.set(id, agent);
       persistAgent(agent);
       // Issue #98 (review F2): derive the run-entry status from the agent
@@ -3379,12 +3747,18 @@ export async function spawnBackgroundSession(
       finalizeRunEntry(
         agent.status === 'completed' ? 'done' : 'failed',
         agent.error ?? SUBAGENT_ABORTED_MESSAGE,
+        agent.errorCategory === 'budget_exceeded'
+          ? { errorCategory: 'budget_exceeded' as ErrorCategory }
+          : undefined,
       );
       // Issue #31: the live session ref must not survive terminal paths —
       // including this catch-all, which fires when a settle handler throws.
       agent._sessionRef = undefined;
     } catch {
       // The record may be beyond saving — the process must survive.
+    } finally {
+      // Issue #738: the catch-all is a terminal path too — flush and detach.
+      detachAudit();
     }
   };
 
@@ -3762,9 +4136,11 @@ export async function spawnBackgroundSession(
         // Issue #179 (D4): surface the failure as the HEADLINE — the extracted
         // prose may come from an earlier turn, so it must not be presented as an
         // unqualified success narrative.
+        scrubBackgroundSurfaces();
         captureAndReleaseSession(sanitizedError);
         // Issue #122: fold the real usage (turns/tokens) the run burned.
         recordSessionUsage();
+        scrubBackgroundSurfaces();
         agents.set(id, agent);
         persistAgent(agent);
         finalizeRunEntry('failed', sanitizedError, {
@@ -3772,7 +4148,7 @@ export async function spawnBackgroundSession(
           errorCategory: failureCategory,
         });
         transcript.completeTranscript(id, 'failed');
-        eventBus.emit(eventBus.createEvent('subagent:failed', id, { error: sanitizedError }));
+        eventBus.emit(eventBus.createEvent('subagent:failed', id, { error: scrubDlpText(sanitizedError) }));
         return;
       }
 
@@ -3818,6 +4194,7 @@ export async function spawnBackgroundSession(
           structuredOutput,
         } as SubagentResult;
       }
+      scrubBackgroundSurfaces();
       agents.set(id, agent);
       persistAgent(agent);
       // Issue #98: mirror the agent-record flip in the session run entry.
@@ -3906,16 +4283,18 @@ export async function spawnBackgroundSession(
       // record is consistent and the live session graph is freed.
       // Issue #179 (D4): lead with the failure reason (the prose may be from an
       // earlier turn).
+      scrubBackgroundSurfaces();
       captureAndReleaseSession(sanitizedError);
       // Issue #122: fold any assistant turns the preflight/run did produce —
       // usually none (auth/model rejection) → honest zeros, never a crash.
       recordSessionUsage();
+      scrubBackgroundSurfaces();
       agents.set(id, agent);
       persistAgent(agent);
       // Issue #98: mirror the agent-record flip in the session run entry.
       finalizeRunEntry('failed', sanitizedError, { stopReason: 'error' });
       transcript.completeTranscript(id, 'failed');
-      eventBus.emit(eventBus.createEvent('subagent:failed', id, { error: sanitizedError }));
+      eventBus.emit(eventBus.createEvent('subagent:failed', id, { error: scrubDlpText(sanitizedError) }));
     } catch (err) {
       // Issue #53: any throw in this handler would escape as an
       // uncaughtException and kill pi. Log and mark the record terminal —

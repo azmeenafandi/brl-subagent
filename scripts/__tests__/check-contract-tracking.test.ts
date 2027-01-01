@@ -188,11 +188,11 @@ describe("contract tracking — this repository", () => {
 		for (const name of ["project-docs", "project-implementer", "project-plan-critic", "project-proposer", "project-reviewer"]) {
 			expect(tracked).toContain(join(CONTRACT_DIR, "presets", `${name}.md`));
 		}
-		for (const name of ["adversarial-review", "debug-task", "design-proposal", "focused-review", "issue-implementation", "plan-critique"]) {
+		for (const name of ["adversarial-review", "debug-task", "design-proposal", "focused-review", "issue-implementation", "plan-critique", "release-audit"]) {
 			expect(tracked).toContain(join(CONTRACT_DIR, "templates", `${name}.md`));
 		}
 		expect(tracked).toContain(join(CONTRACT_DIR, "README.md"));
-		expect(tracked.length).toBeGreaterThanOrEqual(12);
+		expect(tracked.length).toBeGreaterThanOrEqual(13);
 
 		const result = run(ROOT);
 		expect(result.code).toBe(EXIT.OK);

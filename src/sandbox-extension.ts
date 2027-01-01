@@ -28,8 +28,9 @@ import { createOsSandboxBackend, resolveHostToolBinary } from "./sandbox-os";
 import { createDockerSandboxBackend } from "./sandbox-docker";
 import { SANDBOX_POLICY_ENV_KEY, readSandboxManifest, type SandboxBackend } from "./sandbox-policy";
 import { getSafeEnv } from "./sanitize";
-import { SCRATCH_ENV_KEY } from "./scratch-spawn";
+import { POLICY_RUNTIME_ENV_KEY, SCRATCH_ENV_KEY } from "./scratch-spawn";
 import { OUTPUT_CONTRACT_ENV_KEY } from "./output-contract";
+import { stripSensitiveOtelEnv } from "./otel-exporter";
 
 /** Inline extension identifier for sandboxed background sessions. */
 export const SANDBOX_EXTENSION_ID = "brl-subagent-sandbox";
@@ -77,6 +78,8 @@ export function createBackgroundEnvSpawnHook(runScratchDir: string | (() => stri
 		}
 		delete env[SANDBOX_POLICY_ENV_KEY];
 		delete env[OUTPUT_CONTRACT_ENV_KEY];
+		delete env[POLICY_RUNTIME_ENV_KEY];
+		stripSensitiveOtelEnv(env);
 		return { ...context, env };
 	};
 }

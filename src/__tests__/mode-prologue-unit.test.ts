@@ -100,6 +100,11 @@ function fakeState(options: {
 		customPresets: [],
 		checkCostLimit: () => options.costExceeded ?? false,
 		getSessionTotalCost: () => 0.5,
+		checkSessionBudget: () =>
+			options.costExceeded
+				? { kind: "session_cost", observed: 1.5, limit: 1 }
+				: undefined,
+		getSharedSessionCost: () => 0.5,
 		checkCircuit: () => ({
 			isOpen: options.circuitOpen ?? false,
 			message: options.circuitOpen ? "Circuit breaker is open" : undefined,

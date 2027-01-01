@@ -12,6 +12,8 @@ import {
 	type OutputSchema,
 } from "./output-contract";
 import { SANDBOX_POLICY_ENV_KEY } from "./sandbox-policy";
+import { POLICY_RUNTIME_ENV_KEY } from "./scratch-spawn";
+import { stripSensitiveOtelEnv } from "./otel-exporter";
 
 /** Inline extension identifier for the output-contract extension. */
 export const OUTPUT_CONTRACT_EXTENSION_ID = "brl-subagent-output-contract";
@@ -112,6 +114,9 @@ export async function registerOutputContractTool(
 				spawnHook: (context) => {
 					const env = { ...context.env };
 					delete env[OUTPUT_CONTRACT_ENV_KEY];
+					delete env[POLICY_RUNTIME_ENV_KEY];
+					delete env[SANDBOX_POLICY_ENV_KEY];
+					stripSensitiveOtelEnv(env);
 					return { ...context, env };
 				},
 			}),
@@ -211,7 +216,11 @@ export default async function outputContractExtension(pi: ExtensionAPI): Promise
 	}
 	await registerOutputContractTool(pi, loaded.manifest.schema, {
 		resultPath: loaded.manifest.resultPath,
-		// Under the OS/Docker sandbox the sandbox extension owns bash and strips the env itself.
-		stripBashEnv: process.env[SANDBOX_POLICY_ENV_KEY] === undefined,
+		// Under the OS/Docker sandbox the sandbox extension owns bash; when the policy
+		// runtime extension is also loaded it owns the single unsandboxed bash override
+		// and strips both manifest env keys, avoiding a duplicate tool registration.
+		stripBashEnv:
+			process.env[SANDBOX_POLICY_ENV_KEY] === undefined &&
+			process.env[POLICY_RUNTIME_ENV_KEY] === undefined,
 	});
 }

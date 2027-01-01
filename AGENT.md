@@ -1,124 +1,146 @@
-# AGENT.md — brl-subagent capability reference
+# AGENT.md — brl-subagent conductor guide
 
-> The `delegate_task` prompt guidelines are a derived summary of this file; if they disagree, this file wins.
+Read the **Quick jump** table below first, then skip directly to the section you need. If tool prompt guidelines disagree with this file, this file wins.
 
-> **Naming:** deliberately `AGENT.md`, **not** `AGENTS.md`. This is *not* a pi
-> context file — it is read on demand via the extension's `delegate_task`
-> guidance, not auto-loaded into the system prompt. Renaming it would change
-> nothing for users (a package directory is not in pi's context-file lookup
-> chain) while adding its full contents to every session run inside this repo.
+## Quick jump
 
-> **Vocabulary:** *dispatch*, *spawn*, *run* and *subagent* — and the one banned synonym — are stated in
-> [`.development/VOCABULARY.md`](.development/VOCABULARY.md) and enforced by `scripts/check-vocabulary.mjs`.
+**Tools:** `delegate_task` (dispatch work) · `get_subagent_result` (inspect after wake or stall check) · `steer_subagent` (guide a live background run) · `stop_subagent` (abort a run or workflow)
 
-This file is the authoritative reference for how the brl-subagent extension behaves
-and how you (the conductor) should judge a delegation. Read it when planning
-delegation-heavy work.
+| Circumstance | Feature / parameters | Section |
+|---|---|---|
+| Pick single vs parallel vs chain vs graph, or foreground vs background | `task`, `tasks`, `chain`, `graph`, `background` | [Choosing a mode](#choosing-a-mode) |
+| Parallel repo edits, dirty working tree, or risk-free diff preview | `gitMode: "worktree"`, `worktreePolicy`, `dryRun: true` | [Git isolation and dry-run](#git-isolation-and-dry-run) |
+| Restrict filesystem/network/credentials or inspect active policy limits | `sandbox: "os" \| "docker"`, `sandboxNetwork`, `policy.json` | [Sandboxing and policy](#sandboxing-and-policy) |
+| Require validated JSON output or pass fields between steps | `outputSchema`, `{previous.path}`, `{<id>.path}` | [Typed outputs and interpolation](#typed-outputs-and-interpolation) |
+| Handle background wakes, avoid polling, verify run status | Wake contract, `completionNotify`, `get_subagent_result` | [Completion wakes and status](#completion-wakes-and-status) |
+| Set timeouts, retry failed/interrupted runs, resume workflows | `timeout`, `retryRunId`, `resumeWorkflowId`, `retryOnTimeout` | [Deadlines and retries](#deadlines-and-retries) |
+| Pick presets, templates, approval mode, or check pre-flight guards | `preset`, `template`, `approvalMode`, `force` | [Presets, templates, and defaults](#presets-templates-and-defaults) |
+| Bound spend or tokens per run, or understand live budget aborts | `maxRunCostUsd`, `maxTokens`, `sessionCostLimit`, `policy.json` | [Budget ceilings and live circuit breaker](#budget-ceilings-and-live-circuit-breaker) |
 
-## Execution models
+---
 
-| Mode | What blocks | What wakes you | Batchable? |
-| --- | --- | --- | --- |
-| single, background (**default** at effective `auto`) | returns immediately with an agent id | yes — a `subagent-completion` message on terminal state | no |
-| single, foreground (default at `writes`/`always`, or `background: false`) | blocks until it returns | — (result comes back inline) | no |
-| chain, background (`background: true`) | returns immediately with a `workflowId` | yes — one `subagent-completion` message on terminal state | yes (durable workflow) |
-| chain, foreground (default when `background` omitted) | blocks until the chain finishes or fails | — | yes (foreground) |
-| parallel (`tasks`), background fan-out (**default** at effective `auto`) | returns immediately with one agent id per task | yes — a `subagent-completion` message per agent, on each agent's terminal state | yes |
-| parallel (`tasks`), foreground (default at `writes`/`always`, or `background: false`) | blocks until every task finishes | — | yes (foreground) |
-| graph, background (`background: true`) | returns immediately with a `workflowId`; runs in waves via `dependsOn` | yes — one `subagent-completion` message on terminal state | yes (durable workflow) |
-| graph, foreground (default when `background` omitted) | blocks; runs in waves via `dependsOn` | — | yes (foreground) |
+## Choosing a mode
 
-- **`background` is a conditional default (issue #361).** With `background` omitted, a single task or a `tasks` fan-out runs in the **background** when the *effective* approval mode is `auto` (per-call param, else the configured default), and stays **foreground** when it is `writes` or `always`. Chain and graph stay foreground when `background` is omitted; pass explicit `background: true` to launch a **durable background workflow** (issue #705 M2, ADR 0036). Explicit `true`/`false` is honoured exactly.
-- Foreground single blocks: you wait for the result inline.
-- Background single returns immediately with an agent id; a completion message wakes you (see below).
-- Chain, parallel, and graph are batch — one call, many subtasks. Chain and graph stay foreground unless `background: true` is passed explicitly; `tasks` fans out by default under `auto` (and always with `background: true`): every task starts as its own background agent, the call returns with one id per task in task order, and you are woken once per agent as each finishes.
-- **Durable background workflows (`chain`/`graph` with `background: true`, issue #705 M2, ADR 0036):** persist v1 `WorkflowRecord` checkpoints atomically (`0o600`) under `<scratch-root>/workflows/<workflowId>.json`. Ready waves run asynchronously throttled to effective `maxConcurrency` (refusing pre-spawn only when `activeSubagents` already fills the limit). Individual child completion wakes are silenced; one terminal `subagent-completion` wake arrives when the workflow completes, fails, or is stopped (honoring `completionNotify`). Inspect via `get_subagent_result({ workflowId })`, stop via `stop_subagent({ workflowId })` (exact ID or unique 8+ hex prefix, failing closed on ambiguity), and resume `interrupted` or `failed` workflows via `delegate_task({ resumeWorkflowId })` — completed checkpoints are never re-run, and live Policy-as-Code rules are re-evaluated fresh for remaining nodes.
-- Fan-out rejects `gitMode: "branch"` for the batch — the git lock is awaited inside the first spawn and held until that agent settles, so branch-mode spawns targeting the same repository would serialize and block the call (the rule is blanket because the lock is keyed by the resolved repository root, so any two units of the same repo contend). Use `gitMode: "worktree"` instead for concurrent isolated writes across `tasks`, `chain`, `graph`, or single runs. Fan-out also rejects `approvalMode: "always"` up front, and the session cost limit is checked as per-task estimate × N.
-- **Managed git worktrees (`gitMode: "worktree"`):** runs each subagent in an ephemeral linked worktree under `<scratch-root>/worktrees/<runId>` on a fresh `brl-subagent-*` branch — safe on dirty host checkouts, with zero branch-lock contention and `outputFile` re-anchored inside the worktree before prompt assembly. On `chain` and `graph`, each node branches from its upstream commit SHA (`baseRef`); multi-parent DAG joins on the same `repoRoot` merge remaining parents in deterministic ID order via hardened 3-way `git merge --no-edit`, failing closed (`git merge --abort`, removing the empty join worktree/branch, preserving all parent branches) on conflict. Intermediate non-leaf branches are pruned once terminal leaf(s) settle cleanly (preserving furthest branches on failure, conflict, or stop). Set `worktreePolicy` (`"keep-branch"` | `"diff-and-discard"` | `"auto-merge"`) at call level or per item in `tasks[]` (defaults: `"keep-branch"` for background & `tasks`, `approvalMode`-driven for single foreground). `"auto-merge"` runs under a short settle-only per-repo mutex so disjoint parallel edits 3-way merge cleanly and dirty/detached/conflicted host states fall back safely to `"keep-branch"`. Explicit `gitMode: "worktree"` fails closed pre-spawn on non-git directories or unborn `HEAD`; a global config default warns and falls back to `"none"`. Repositories may opt in to pure-filesystem dependency symlinks via `package.json`'s `"brl-subagent": { "worktreeShare": ["node_modules"] }` (unlinked before commit/diff so symlinks are never committed).
-- **Docker Tier 2 execution sandbox (`sandbox: "docker"`):** runs `bash`, `find` (`fd`), and `grep` (`rg`) in a fresh ephemeral `docker run --rm --pull=never` container per command while file tools stay host-side under the same `sandbox-fs` containment. Policy roots are bind-mounted at identical absolute host paths (writable RW, read-only roots + `.git` RO); credential paths are never mounted and are masked inside mounted roots; containers run as host uid:gid with `--tmpfs /tmp`, allowlisted env, and `--network=none` by default (`sandboxNetwork: true` uses the default bridge). Requires an explicit image via `package.json` `brl-subagent.sandboxDockerImage` or `BRL_SANDBOX_DOCKER_IMAGE`; missing image config, Docker binary/daemon, or a missing local image fails closed pre-spawn (never explicitly pulls, never silently downgrades); image values starting with `-` are rejected, the preflight is uncached so a later `docker pull` is observed, the image must provide `/bin/sh`/`fd`/`rg` (missing `fd` fails the find call with a named error), and boot recovery best-effort sweeps dead-owner `brl-sbx-*` containers left by a SIGKILLed conductor.
-- **Dry-run preview (`dryRun: true`):** forces `gitMode: "worktree"` and `worktreePolicy: "diff-and-discard"` (overriding config/preset/policy), captures a structured `FileDiff[]` (`details.diffFiles`) plus a bounded text summary in the result/wake, and unconditionally discards all worktrees and branches (intermediate and leaf) on success, failure, abort, stop, or crash-record cleanup. Composes orthogonally with `sandbox: "none" | "os" | "docker"` and works with single, `tasks`, `chain`, and `graph` shapes (foreground and background); explicit `gitMode: "none" | "branch"` is rejected pre-spawn.
-- **Declarative policy-as-code (`policy.json`, issue #704):** two canonical JSON files are loaded fresh on every dispatch — host/operator `<agentDir>/brl-subagent/policy.json` (`PI_CODING_AGENT_DIR` aware) and repo `<repoRoot>/.pi/brl-subagent/policy.json` — and merged monotonically so the repo tier can only tighten host ceilings. v1 supports `minSandbox`, `minSandboxForWrites`, `allowSandboxNetwork`, `requiredGitModeForWrites`, `allowedGitModes`/`deniedGitModes`, `allowedModels`/`deniedModels`, `allowedTools`/`deniedTools`, `maxTimeoutMs`, `maxCostUsd`, `maxConcurrency`, and `maxDepth`. Omitted call/preset fields adopt effective floors/ceilings transparently; explicit conflicts refuse pre-spawn naming the tier and rule before any run record, worktree, or scratch directory exists. Write qualifiers (`minSandboxForWrites`, `requiredGitModeForWrites`) apply only to write-capable tasks (`write`/`edit`/`bash`), leaving strictly read-only tasks lightweight. Malformed, untrusted, symlink-escaping, unknown-version, or schema-invalid policy files fail closed pre-spawn. `/brl-subagent policy` (and the config menu's **View Effective Policy** row) shows the loaded paths, effective merged rules, and `[host]`/`[repo]` provenance. With no policy files, behavior is unchanged.
-- **OS execution sandbox (`sandbox: "os"`):** enforces Tier 1 OS containment (Linux `bwrap` / macOS `sandbox-exec`) across `read`, `write`, `edit`, `ls`, `find`, `grep`, and `bash` in all modes (`single`, `tasks`, `chain`, `graph`, foreground and background) and composes with any `gitMode`. Writes are restricted to `[effectiveCwd, BRL_SCRATCH]`; `.git` is read-only (subagents can inspect status/diff/log while host git owns commits); host credentials (`~/.pi/agent/auth.json`, `~/.ssh`, `~/.aws`, `~/.config/gh`, etc.) are masked and denied even if requested; MCP and extra extensions are disabled (preserving `brl-subagent.backgroundGuard`); outbound network is disabled by default (`sandboxNetwork: false`). Pass `sandboxReadOnlyPaths` (call/preset, fail-closed) or `package.json` `brl-subagent.sandboxReadOnlyPaths` (fail-open warn+skip) for extra read-only mounts; `worktreeShare` targets are admitted read-only automatically. Fails closed pre-spawn if `bwrap`/`sandbox-exec` is unavailable or fails its live probe — never silently downgrades. Background runs also receive per-run `BRL_SCRATCH` and allowlisted env even when `sandbox: "none"`.
-- Spawn failure mid-loop stops further spawns and reports the failed task plus the ids already started; abort mid-loop stops further spawns and reports the ids already started. Either way those agents are detached and still wake you.
-- Chain stops at the first failure; max 10 steps.
-- Parallel runs every task regardless of the others — no short-circuit.
-- Graph runs in waves, ordered by `dependsOn` edges; failing nodes skip transitive dependents while independent sibling branches finish.
-- **Structured output interpolation:** bare `{previous}` / `{<id>}` substitutes pretty-printed `structuredOutput` JSON when present (falling back to final assistant text). Dot-path placeholders (`{previous.verdict}`, `{<id>.findings.0.file}`) render primitives raw and objects/arrays as JSON, failing closed pre-spawn on missing paths with available top-level keys listed.
+Use `delegate_task` when work benefits from an isolated context window, parallel execution, or long-running analysis. Pre-declared multi-step work belongs in `tasks`, `chain`, or `graph`; interactive step-by-step steering belongs in sequential single calls.
 
-## Typed output contracts
+| Circumstance | Mode | Blocking & wake behavior |
+|---|---|---|
+| Quick probe whose result your next step needs immediately | Single, `background: false` | Blocks; returns result inline |
+| Standalone task while you or the user keep working | Single, `background` omitted (under `auto`) or `background: true` | Returns agent ID immediately; wakes on terminal state |
+| Independent parallel subtasks (no short-circuit on failure) | `tasks: [...]` | Fans out under `auto` (or `background: true`): one agent ID and wake per task; blocks if foreground |
+| Sequential pipeline where each step consumes the previous output (max 10 steps, stops on first failure) | `chain: [...]` | Foreground by default; pass `background: true` for a durable workflow |
+| Dependency DAG with parallel waves and `dependsOn` edges (failed node skips dependents; sibling branches finish) | `graph: [...]` | Foreground by default; pass `background: true` for a durable workflow |
 
-- **Optional `outputSchema` (issue #705 M1).** A single, `tasks`, `chain`, or `graph` dispatch — or a preset (`outputSchema` inline JSON or contained sibling `outputSchemaFile`) — may declare a JSON Schema object with top-level `type: "object"`. Boolean/non-object schemas and remote `$ref` URLs fail closed pre-spawn. Precedence is per-unit > call-level > preset; `outputSchema` is snapshotted on `originalParams` for retries.
-- **Capture.** The hidden internal `submit_output` tool validates live through `typebox/value` and returns exact JSON-path errors so the subagent can self-correct; the last valid call wins. A valid `submit_output` supplies `structuredOutput` without overwriting `outputFile`. If it is never validly called (including `tools: []`), the run falls back to `outputFile` when set/readable, else final assistant text, accepting only one raw JSON value or one fenced ```json block; ambiguous prose or multiple blocks fail closed.
-- **Failure.** A clean exit with invalid/missing output settles as `failed` with `errorCategory: "schema_violation"` (non-transport; never auto-retried), exact JSON-path diagnostics in `errorMessage`, standard failure worktree teardown, and no `structuredOutput`.
-- **Surfacing and bounds.** Accepted output is capped at 256 KB serialized JSON and rides `SubagentResult`, `SubTaskResult`, `get_subagent_result` details, and completion-wake `details.structuredOutput` in full; inline wake/result text renders a bounded 8 KB summary. Non-schema dispatches remain byte-identical.
+**Key rules:**
+- **Conditional `background` default:** When `background` is omitted, single and `tasks` dispatches run in the **background** if effective `approvalMode` is `"auto"`, and stay **foreground** under `"writes"` or `"always"`. `chain` and `graph` stay foreground unless you pass explicit `background: true`.
+- **Durable background workflows (`chain`/`graph` with `background: true`):** Return a `workflowId` immediately, checkpoint completed nodes, silence per-child wakes, and send one terminal `subagent-completion` wake when the workflow finishes, fails, or stops. Inspect with `get_subagent_result({ workflowId })`, stop with `stop_subagent({ workflowId })`, and resume with `delegate_task({ resumeWorkflowId })`.
+- **Fan-out constraints:** `tasks` rejects `gitMode: "branch"` (use `"worktree"`) and `approvalMode: "always"`. If a spawn fails or aborts mid-loop, further spawns stop while already-started agents remain detached and still wake you.
 
-## The completion contract
+---
 
-- A background run wakes you with a structured `subagent-completion` message when it reaches a terminal state (`completed`, `failed`, or `stopped`). The `details` carry `id`, `status`, `errorCategory` (`"unknown"` when unclassified) and `label`; `errorMessage`, `stopReason`, cost/tokens/duration ride along only when the run entry has been finalized — a `stopped` run is notified at stop time, **before** finalize, so those fields are usually absent there; `gitBranch` and `worktreeOutcome` ride along when the run produced git/worktree teardown metadata; dry-run previews add `dryRun: true` and `diffFiles` (`FileDiff[]`) with a bounded `Dry-run diff` summary in the content; when policy rules were applied to the run, `details.policyApplied` carries them and the content adds a `Policy applied: …` summary line (both omitted byte-identically when no rules were applied); an `outputSchema` run adds the full validated `details.structuredOutput` and a bounded 8 KB `Structured output:` summary in the content (omitted on `schema_violation`). The content carries a tail of output when one has been captured, plus the worktree branch/outcome line (or teardown summary on failure).
-- The wake triggers a turn even when you are idle — whenever the knob's wake condition covers that terminal status (see the matrix below). Do not poll for it.
-- Delivery mode by status holds at knob `"all"`: `failed`/`stopped` → steering you to act; `completed` → follow-up. The `completionNotify` knob changes both the delivery mode and the wake: under `"failed"` a `completed` run is delivered as a passive `nextTurn` (no wake) while `failed`/`stopped` still steer; under `"off"` everything is a passive `nextTurn` and nothing wakes you. (The knob controls whether an idle conductor is triggered — see below.)
-- Knob dependency: polling is correct only when wakes are disabled (`completionNotify: "off"`). The wake is per-terminal-status and knob-scoped: under `"all"` a terminal run always wakes you; under `"failed"` only a `failed` or `stopped` run wakes you — a `completed` run stays a passive `nextTurn` (no wake); under `"off"` nothing wakes you. So repeated polling is wrong; a single status check as a stall check is legitimate, and a status check is needed only when the knob will not wake you for that outcome (`"off"`, or a `completed` run under `"failed"`).
-- One message per run — the extension deduplicates on the first terminal event for a run id, so don't expect multiple messages for a single run. A fan-out wakes you once per agent — still one message per run (each agent is its own run), never coalesced.
-- **Transport failures auto-retry once.** A background run whose conductor-side transport dropped (`exit_error` with a connection/network signature — `Connection error.`, `ECONNRESET`, `socket hang up`, `fetch failed`, `ETIMEDOUT`, …) is re-dispatched **once** with its recorded task and params, recorded as `attempt: 2` (`resumeOf` the source). The retry's **system prompt** carries a short `<resume-context>` resume block — inspect `git status --short`, the recent history, the run's own progress bank under the validated cache root (`<root>/runs/<runId>/bank.md`; named only when that directory exists), and the previous attempt's retained session directory when it exists — so it continues from what survived a drop instead of redoing it. The settle path keeps that directory for exactly this class of failure (marked `.transport-retained`, bounded to 5 dirs / 50 MB / 14 days by a sweep at the same choke point), so the retry can read the conversation attempt 1 lost. The block is system-prompt-only (outside the `<task>` fence): routing, thinking, model and the capability pre-flight still see the recorded original task, which stays byte-identical to the original — the spawn result's `Task:` line therefore no longer shows the resume marker (`attempt`/`resumeOf` carry that lineage). The source run's completion message is suppressed and replaced by a warning toast, so the retry's own settle is the wake you get — do not re-dispatch it yourself. A second transport failure surfaces as an ordinary failure; non-transport failures, foreground runs, and fan-out units are never auto-retried (`retryRunId` stays your call for those).
-- Honest records: trust the message's `errorCategory`/abort source over your own guess. The provider/abort origin is authoritative on why the run stopped.
-- Steering is not an abort. Being steered to act on a terminal run is not terminating it. A real `stop` is an abort — and a stopped run still wakes you.
+## Git isolation and dry-run
 
-## Delegation judgment
+Choose `gitMode` based on concurrency and working-tree safety:
 
-- Foreground vs background: the default is background under effective `auto`, foreground otherwise. Pass `background: false` for a quick probe whose answer the next step needs inline (it keeps the call blocking, so no wake round-trip). Pass `background: true` to force a background run where the default blocks. If the user can keep working or is AFK, act on the wake. Pre-declared independent work while the user is away → `tasks` (fan-out is the default) and act on each wake.
-- Batch vs sequential: if the work is pre-declared, use chain/parallel/graph. If you're steering incrementally with the user, issue sequential calls.
-- Retry taxonomy: `retryRunId` is a retry — it re-runs with the recorded task and params. A re-dispatch (a fresh call with the same task text) is not a retry. Never re-issue an identical spec after a termination without confirming the cause with the user.
-- When to delegate: when the task needs an isolated context, a deep investigation, parallel research, or a long-running analysis.
-- Approval: `approvalMode: "always"` is rejected in background — there is no dialog. Use `auto` (default) or `writes`; `writes` auto-approves in background. This is why the background default is approval-aware: an omitted `background` stays foreground under `writes`/`always`, so the gate is never silently bypassed by a default.
+- **`gitMode: "none"` (default):** Read-only tasks, or edits you want directly in the current working tree.
+- **`gitMode: "branch"`:** Single-run edits on a clean checkout that should land on a work branch in place. Rejected on `tasks` fan-out.
+- **`gitMode: "worktree"`:** Concurrent edits across `tasks`, `chain`, or `graph`, or isolated edits on a dirty host checkout. Each subagent runs in an ephemeral linked worktree on a fresh `brl-subagent-*` branch with `outputFile` re-anchored inside the worktree. Fails closed pre-spawn on non-git directories or unborn `HEAD`.
 
-### Claim verification
+**Worktree teardown (`worktreePolicy`, call-level or per-item in `tasks[]`):**
+- `"keep-branch"` *(default for background and `tasks`)*: removes the worktree and keeps any non-empty branch.
+- `"diff-and-discard"`: captures the diff, then deletes both worktree and branch.
+- `"auto-merge"`: 3-way merges clean disjoint edits into the host base branch; falls back safely to `"keep-branch"` if the host is dirty, detached, or conflicts.
 
-- Ground claims about run state, liveness, or elapsed time in observed results — the subagent result API (`get_subagent_result`), the user-visible monitor, or a command's output.
-- Do not infer liveness from a run record: an agent's output record is finalized when the run completes, so a quiet record is not evidence the agent has stopped.
-- Measure elapsed time rather than estimating it; state the measured value.
-- When a claim is unverified, say so.
+**Multi-step worktrees:** In `chain` and `graph`, each node branches from its upstream commit. Multi-parent DAG joins 3-way merge in deterministic ID order and fail closed on conflict (preserving parent branches). Intermediate branches prune automatically when terminal leaves settle cleanly.
 
-## Canonical shapes
+**Dry-run preview (`dryRun: true`):**
+- Forces `gitMode: "worktree"` and `worktreePolicy: "diff-and-discard"`, captures structured `diffFiles` plus a diff summary, and unconditionally discards all worktrees and branches (even on failure, abort, or stop).
+- Works across single, `tasks`, `chain`, and `graph` (foreground or background) and composes with any `sandbox` tier. Rejects explicit `gitMode: "none" | "branch"`.
 
-- Batch chain with `{previous}`: `chain: [{ task: "…" }, { task: "Use {previous} …" }]` — each step gets the prior step's output.
-- Graph with `dependsOn`: subtasks declare edges; the scheduler runs them in waves.
-- Background + act on wake: spawn a background run (the default under `auto`), then act when the completion message arrives. Never poll between spawn and wake.
-- Background fan-out: `tasks: [...]` — one background agent per task, one id per task in task order, one wake per agent. Add `gitMode: "worktree"` (with optional per-task `worktreePolicy`) when parallel subagents edit files in the same repo.
-- Inline probe: `background: false` — blocks and returns the result in the same turn when the next step needs it immediately.
-- retryRunId: pass a failed or **interrupted** run's id to re-run it with its recorded task and params; explicit parameters override the originals. A run interrupted before durable task capture (a pre-enrichment registry entry) has no recorded task — pass `task` explicitly for those.
+---
 
-## Interrupted runs and recovery
+## Sandboxing and policy
 
-- An interrupted run (its conductor died mid-run) stays visible with status **Interrupted** in `/brl-subagent history` and is listed by `/brl-subagent retry` alongside failed runs — including after a crash + fresh boot, where it is reconstructed from the durable per-run registry (plus the background agent record). Recover it with `retryRunId: <run-id>` (recorded params restored), or abandon it from that menu — abandon finalizes the run as stopped, drops its persisted session file, and sends **no** completion wake.
-- **Task persistence (O3):** a foreground/unit run persists its task, label, model, thinking level and full `originalParams` snapshot in the durable registry at dispatch, so after a crash + fresh boot its row shows the real task and `retryRunId` restores the recorded shape — the same 17 fields a same-session retry restores (including `force`; explicit caller values still win). A successful retry retires the source entry so the superseded run is not re-offered at the next boot; a failed retry start leaves it intact and retryable.
-- **Legacy rows:** an entry written before task persistence lacks those fields, so its row carries `(task unavailable)` and `retryRunId` cannot restore a task — pass `task` explicitly on the retry call. A background run keeps its task via its agent record.
-- The **recovery posture** (`/brl-subagent recovery`, default `offer`) controls whether a boot surfaces interrupted runs with one turn-boundary notice; `off` silences it. Nothing is auto-resumed today.
+Use `sandbox` to isolate subagent execution. Both sandbox tiers **fail closed pre-spawn** if their runtime or image is unavailable — they never silently downgrade.
+
+- **`sandbox: "none"` (default):** Unsandboxed execution.
+- **`sandbox: "os"` (Tier 1 — Linux `bwrap` / macOS `sandbox-exec`):** Contains file tools, search tools, and `bash`. Writes are restricted to the working directory and per-run scratch; `.git` is read-only; host credentials (`~/.ssh`, `~/.aws`, `~/.config/gh`, auth files) are masked and denied; extra extensions/MCP are disabled; outbound network is disabled unless `sandboxNetwork: true`. Pass `sandboxReadOnlyPaths` for additional read-only host mounts.
+- **`sandbox: "docker"` (Tier 2 — ephemeral container):** Runs `bash`, `find`, and `grep` in `docker run --rm --pull=never` (`--network=none` unless `sandboxNetwork: true`) with only policy roots mounted and credentials excluded; file tools remain host-side under the same containment. Requires a pre-pulled local image configured via `package.json` `brl-subagent.sandboxDockerImage` or `BRL_SANDBOX_DOCKER_IMAGE`.
+
+**Policy-as-code (`policy.json`):**
+- Host (`<agentDir>/brl-subagent/policy.json`) and repo (`<repoRoot>/.pi/brl-subagent/policy.json`) policies are loaded fresh on every dispatch and merged monotonically (repo rules can only tighten host ceilings). Policy v1 (`version: 1`) stays strictly validated; Policy v2 (`version: 2`) adds per-run budget ceilings (`maxRunCostUsd`, `maxTokens`), repo-local path denies (`deniedReadPaths`, `deniedWritePaths`, globs resolved inside `cwd` including symlink-escape rejection), and inline DLP (`dlp.mode`: `audit` / `redact` / `block`, built-in detectors, custom patterns, host-only `allowlistPatterns`).
+- Omitted call/preset fields automatically adopt policy floors and ceilings; explicit conflicts are rejected pre-spawn naming the offending tier and rule. Policy-adopted per-run budget caps are not baked into `originalParams`/`WorkflowDispatchSnapshot`, so retries and workflow resumes never see a false explicit conflict when policy later tightens.
+- Write qualifiers (`minSandboxForWrites`, `requiredGitModeForWrites`) apply only when the subagent has `write`, `edit`, or `bash`, keeping read-only runs lightweight. When repo-local path denies are active and `bash` is enabled, omitted `sandbox` auto-promotes to `"os"` (explicit `sandbox: "none"` is refused pre-spawn naming the rule/tier).
+- `dlp.allowlistPatterns` in a repo policy fails closed at load time. Inline DLP rewrites `tool_result` content before LLM context (`redact` replaces secrets with `[REDACTED:<ruleId>]` and drops `structuredContent`; `block` returns an error refusal), and persists `policyDecision: "deny"` / `dlpAction` annotations in the parent-written audit log, summarized output, and `/brl-subagent compliance`. Per-unit policy v2 rules apply per unit `cwd` across single, chain, parallel, graph, background fan-out, and durable workflows. Inspect effective rules with `/brl-subagent policy`.
+
+---
+
+## Typed outputs and interpolation
+
+**Validated JSON output (`outputSchema`):**
+- Pass a JSON Schema object with top-level `type: "object"` (no remote `$ref`) on single, `tasks`, `chain`, `graph`, or preset dispatches. Precedence: per-unit > call-level > preset.
+- Subagents receive an internal `submit_output` tool with live validation so they can self-correct; if never validly called, fallback parses `outputFile` or final assistant text (must be a single JSON object or single fenced `json` block).
+- Invalid or missing output settles as `failed` with `errorCategory: "schema_violation"` (never auto-retried). Accepted output is capped at 256 KB in `details.structuredOutput` (with an 8 KB inline text summary).
+
+**Step interpolation (`chain` and `graph`):**
+- `{previous}` (chain) and `{<nodeId>}` (graph) substitute pretty-printed `structuredOutput` JSON when present, falling back to final assistant text.
+- Dot-paths (`{previous.verdict}`, `{<nodeId>.findings.0.file}`) render primitives raw and objects/arrays as JSON. Missing paths fail closed pre-spawn and list available top-level keys.
+
+---
+
+## Completion wakes and status
+
+- **Wait for the wake — do not poll.** Background runs emit exactly one `subagent-completion` message on terminal state (`completed`, `failed`, or `stopped`). Fan-out `tasks` wake once per agent; durable `chain`/`graph` workflows wake once when the workflow settles.
+- **How `completionNotify` affects wakes:**
+  - `"all"` *(default)*: `failed`/`stopped` steer you to act; `completed` wakes you as a follow-up.
+  - `"failed"`: `failed`/`stopped` wake and steer you; `completed` is delivered passively on `nextTurn` (no wake).
+  - `"off"`: nothing wakes you — only here is polling via `get_subagent_result` appropriate.
+- **When to call `get_subagent_result`:** Post-wake detail/verbose retrieval, a single stall check, or when `completionNotify` will not wake you for that outcome.
+- **Steering vs stopping:** `steer_subagent` injects guidance into a live background run (not an abort). `stop_subagent` aborts a run or workflow and still triggers a completion wake (cost/duration metadata may be omitted at stop time).
+- **Verify claims:** Ground every statement about run state, liveness, or elapsed time in `get_subagent_result` or observed command output. Run records finalize on settle, so a quiet record is not evidence that an agent has stopped. Trust the completion message's `errorCategory` over guesses.
+
+**Compliance audit trail:** both foreground and background runs write ground-truth tool-call records to `<scratch-root>/audit/<runId>.jsonl` (owner-only `0o600`, outside the selected sandbox's `BRL_SCRATCH`). `/brl-subagent compliance` reads these first and tags findings by `source: "audit"` with read/write/search/exec action metadata; historical runs without an audit file fall back to heuristic analysis tagged `source: "heuristic"`. Audit logs are metadata-only (paths, commands, exit codes/durations, result sizes) — never raw file contents or stdout/stderr.
+
+**OpenTelemetry (OTel GenAI) telemetry:** set `OTEL_EXPORTER_OTLP_ENDPOINT`/`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`/`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` + `OTEL_EXPORTER_OTLP_HEADERS`/`OTEL_SERVICE_NAME`, or a host-only Policy v2 `telemetry` block, or `BRL_OTEL_FILE` for an offline OTLP JSONL sink. The exporter is zero-dependency OTLP/HTTP JSON with no runtime packages; `conductor.dispatch → workflow.wave → subagent.run → gen_ai.turn / gen_ai.tool.call` spans share one W3C trace and carry `brl.*` governance metadata plus standard GenAI metrics. Content is metadata-only by default (opt in with `OTEL_GENAI_CAPTURE_CONTENT=true`, DLP-gated); telemetry is dormant with no timers/network/files when unconfigured. Repo-tier `telemetry` fails closed; header secrets are redacted from snapshots/logs and stripped from child `bash` environments.
+
+---
 
 ## Deadlines and retries
 
-- `timeout` (ms) is a **deadline, not a ceiling** — an explicit positive value is honored as given; 30 minutes is only the default for a background run that passes none (a foreground run is not capped). Background expiry aborts the session (the agent ends `stopped`, the run record is `failed`/`timeout`); foreground expiry kills the process. Because background is now the default under `auto`, remember the 30-minute deadline: pass an explicit `timeout` for anything expected to run longer. The exceptions to "honored as given": a raw value `≥ 2³¹−1` ms **or a nonpositive value** normalizes to no timeout (a background run then gets the 30m default, a foreground run has none), and the opt-in `processChecks` high/xhigh **foreground** switch may drop an explicit timeout.
+**Timeouts (`timeout`, in milliseconds):**
+- `timeout` is a **deadline, not a target**. Over-allocating is cheap; under-allocating loses work.
+- **Background default:** 30 minutes when omitted (or when a nonpositive or `≥ 2³¹−1` value normalizes away). Pass a larger explicit `timeout` (for example `7200000` for 2 hours) for long tasks or slow/local models.
+- **Foreground default:** none (unlimited unless set). Note: in repos with `processChecks: true`, a foreground high/xhigh-thinking dispatch with an explicit timeout may have that timeout dropped or be moved to background unless `force: true` is passed.
+- **Expiry behavior:** Foreground expiry kills the process; background expiry requests a cooperative abort and marks the run `failed`/`timeout`.
 
-  **Reference priors (2026-11-18 snapshot).** The table uses minutes; the `timeout` parameter itself is milliseconds. Reference workload: this repo, 2026-11-04T14:37Z → 2026-11-18T13:45Z; 217 settled background runs; the model cohorts are descriptive (each includes whatever tasks that model ran); the completed-only stats are the cap basis. Your mileage will vary: use your own run history when you have it; the 2h fallback is for an unknown shape, not a guarantee; a slow/local model needs more — pass a larger explicit timeout (a valid positive value is honored unless the opt-in high/xhigh foreground switch drops it; the only removals are that switch and the normalization of raw ≥2³¹−1/nonpositive values: a background run then gets the 30m default, a foreground run has none). The reference cap is not a runtime ceiling.
+**Automatic retries:**
+- **Background transport drops:** A single background run that fails due to a connection/network drop is automatically retried **once** (`attempt: 2`) with prior progress context in its system prompt. Its first failure wake is suppressed — wait for attempt 2 instead of re-dispatching. A second transport failure settles normally. Non-transport failures, foreground runs, and fan-out units are never auto-retried.
+- **Foreground timeout (`retryOnTimeout: true`):** Retries a timed-out foreground run once. Has no effect on background runs.
 
-  | model cohort (descriptive) | n (done/failed) | completed p50 | p90 | p99 | max | reference cap |
-  |---|---|---|---|---|---|---|
-  | deepseek-flash (implementation + probes + 24 failures: 23 transport + 1 abort) | 106 (82/24) | 9.1m | 19.8m | 26.9m | 28.4m | 60m |
-  | muse-spark / muse-ember (review) | 70 (60/10) | 4.8m | 8.2m | 16.0m | 16.3m | 20–30m |
-  | gpt-6.1-terra (critique) | 39 (37/2) | 1.6m | 6.1m | 10.0m | 10.6m | 30m |
-  | qwen3.8-max (critique; n=2) | 2 (2/0) | 29.7m | — | — | 35.1m | 60m (caveat) |
-  | all background | 217 (181/36) | 5.2m | 15.7m | 26.9m | 35.1m | 2h fallback |
+**Manual retries and recovery:**
+- **`retryRunId`:** Re-runs a `failed` or `interrupted` run with its recorded task and parameters (explicit parameters on the new call override; multi-step runs degrade to a single task). Never issue an identical fresh dispatch after a termination without confirming the cause.
+- **`resumeWorkflowId`:** Resumes an `interrupted` or `failed` background `chain`/`graph` workflow from its saved checkpoints without re-running completed nodes, re-evaluating live policy rules for remaining nodes.
+- **Interrupted runs (after a conductor crash):** Visible in `/brl-subagent history` and `/brl-subagent retry`. Recover via `retryRunId` or abandon from that menu (abandoning sends no wake).
 
-  - The cap is a **reference ceiling above the observed tail** for that model cohort's completed work, not a runtime ceiling or a target. A run that hits it is aborted (background) or killed (foreground); pass a larger explicit timeout if you know the task/model needs it (a valid positive value is honored unless the opt-in high/xhigh foreground switch drops it; raw ≥2³¹−1/nonpositive values normalize to no timeout, background then 30m, foreground none).
-  - The 30-minute **background** default applies when no valid timeout remains after normalization; a **foreground** run has no default. It is a default, not an enforced floor.
-  - Quick probes are not a separate validated cohort; the 4-run sample is descriptive only. Use the 30-minute **background** default for a **background** probe unless your own history supports a shorter cap; a **foreground/inline** probe (`background: false`) has no default — pass an explicit `timeout` if it needs a cap. The opt-in high/xhigh foreground switch may drop an explicit timeout.
-  - The qwen row is n=2 — a caveat, not a rule; the 60m cap covers it, and the 2h fallback is for an unknown shape.
-- `retryOnTimeout` applies to **foreground runs only**. A timed-out background run is not auto-retried on the deadline: re-dispatch it with `retryRunId` if that is the right call. The one automatic retry is the **transport-class** one above — a background run that died on a dropped connection is replayed once. The same applies to an interrupted run — recovery is always an explicit `retryRunId` call, never automatic (auto mode is not yet accepted). A run recorded before its prompt was ever issued is settled as **failed**, so the retry menu never lists it as interrupted.
+---
 
-## Mechanics pointer
+## Budget ceilings and live circuit breaker
 
-Presets and templates are documented in the schema, not here. Judgment only:
+Pre-flight cost gating is backed by **live mid-run enforcement** for both foreground subprocesses and background SDK sessions:
 
-- Prefer a preset when the delegation matches a standard shape — review/audit/test/docs; override per-call deliberately.
-- Recurring task shapes → a saved template.
+- **Session cap:** `sessionCostLimit` / Policy v1 `maxCostUsd` is checked against **uncapped settled session spend + live in-flight spend** across every active run in the session, using the tightest effective session limit across the current dispatch and all active runs. A session-cap breach aborts **all** in-flight runs with `errorCategory: "budget_exceeded"` and halts remaining durable workflow waves; new spawns are rejected while the breach holds. Raising the limit above settled spend or resetting the session recovers (no permanent latch).
+- **Per-run caps:** `maxRunCostUsd` (positive finite USD) and `maxTokens` (positive integer cumulative total tokens, counting assistant turns, toolResult usage, `type: "usage"` entries, and compaction/branch-summary usage) are accepted on `delegate_task` call level, per-unit `chain[]`/`tasks[]`/`graph[]` overrides, and preset frontmatter. Invalid values reject pre-spawn naming the field. A per-run breach aborts **only** that run.
+- **Abort behavior:** Foreground breaches take the deterministic hard-abort path (`SIGTERM` → grace → `SIGKILL`). Background breaches stamp `"budget_exceeded"`, persist a terminal snapshot carrying the observed spend/tokens, then call `session.abort()` with persistence and abort independently contained.
+- **Classification and retries:** `errorCategory: "budget_exceeded"` is never overwritten by the SDK's `"aborted"` stopReason, is counted as an SLA failure, and is **never** auto-retried by the transport-retry machinery. Declared `maxRunCostUsd`/`maxTokens` are retained in `originalParams` and restored by an explicit `retryRunId` retry. A foreground `retryOnTimeout` retry carries the prior attempt's spend into the same run total.
+- **Policy v2 ceilings:** `maxRunCostUsd` / `maxTokens` in a Policy v2 `policy.json` act as monotonic per-run ceilings (omitted caps adopt the ceiling; explicit over-ceiling values refuse pre-spawn naming the tier and rule). Policy-adopted values are excluded from retry/workflow snapshots so later tightening cannot cause false conflicts.
+- **Zero behavior change:** with `sessionCostLimit: 0`, no Policy `maxCostUsd`, no Policy v2 runtime rules, and neither per-run cap set, dispatch behavior and existing limits are unchanged.
 
-The schema's `delegate_task` parameters, the `templateSummary` and `presetRestrictionSummary` lines in the prompt guidelines, and `get_subagent_result`'s description are the mechanics reference.
+---
+
+## Presets, templates, and defaults
+
+- **Presets (`preset`):** Prefer a preset when the task fits a standard role (`code-reviewer`, `security-auditor`, `test-engineer`, `tech-writer`, `debugger`, `refactorer`, `data-analyst`, `rapid-prototyper`, or `dev-agent` as fallback). Explicit parameters override preset defaults. Verify tool restrictions before combining read-only presets with `outputFile` (which requires `write`). Presets may also declare `maxRunCostUsd` / `maxTokens` per-run budget ceilings.
+- **Templates (`template` + `params`):** Use for recurring task shapes.
+- **Approval modes (`approvalMode`):** `"auto"` (default; enables background defaults), `"writes"` (foreground default; auto-approves if explicitly forced to background), `"always"` (foreground only; rejected in background and `tasks` fan-out).
+- **Pre-flight guards:** `delegate_task` rejects `outputFile` without `write`, and rejects clear task/toolset mismatches (e.g., run/test/compile tasks without `bash`, exploration without `find`/`ls`/`grep`/`bash`; `force: true` overrides only the capability mismatch, never `outputFile` without `write`).
+- **Full parameter mechanics:** See the `delegate_task` and `get_subagent_result` tool schemas.

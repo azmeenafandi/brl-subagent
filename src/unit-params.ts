@@ -36,6 +36,9 @@ export type MergedSubTaskParams = {
 	customSP: string | undefined;
 	outputFile: string | undefined;
 	outputSchema?: Record<string, unknown>;
+	/** Issue #737: per-run caps (unit override wins, else call/preset). */
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 	timeout: number | undefined;
 	effectiveCwd: string;
 	thinkingLevel: ThinkingLevel;
@@ -93,6 +96,12 @@ export function mergeSubTaskParams(
 		customSP: subTask.systemPrompt ?? globalParams.customSP,
 		outputFile: subTask.outputFile ?? globalParams.outputFile,
 		outputSchema: subTask.outputSchema ?? globalParams.outputSchema,
+		...(subTask.maxRunCostUsd ?? globalParams.maxRunCostUsd) !== undefined
+			? { maxRunCostUsd: subTask.maxRunCostUsd ?? globalParams.maxRunCostUsd }
+			: {},
+		...(subTask.maxTokens ?? globalParams.maxTokens) !== undefined
+			? { maxTokens: subTask.maxTokens ?? globalParams.maxTokens }
+			: {},
 		timeout: subTask.timeout ?? globalParams.timeout,
 		effectiveCwd: subTask.cwd ?? globalParams.effectiveCwd,
 		thinkingLevel: mergedThinkingLevel,

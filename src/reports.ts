@@ -6,8 +6,16 @@
  * and what secrets may have been accessed.
  */
 
-import type { SubagentRun, FileAccessReport, SecretsExposureEntry, SecretsExposureReport, ComplianceSummary } from "./types";
+import type {
+	SubagentRun,
+	FileAccessReport,
+	SecretsExposureEntry,
+	SecretsExposureReport,
+	ComplianceSummary,
+	ComplianceSource,
+} from "./types";
 import { computeSLAMetrics } from "./metrics";
+import { readAuditLogForRun, type AuditToolEntry } from "./audit-log";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -165,6 +173,86 @@ function hasSensitiveTaskKeywords(task: string): { match: boolean; keyword?: str
 }
 
 // ---------------------------------------------------------------------------
+// Ground-truth audit resolution (issue #738)
+// ---------------------------------------------------------------------------
+
+/** Injectable audit reader seam for deterministic tests; defaults to the per-run JSONL log. */
+export interface ComplianceReportOptions {
+	getAuditEntries?: (runId: string) => readonly AuditToolEntry[] | undefined;
+}
+
+interface AuditRunFacts {
+	/** Path → actions observed for it (read/write/search/other). */
+	files: Map<string, Set<"read" | "write" | "search" | "exec" | "other">>;
+	/** Bash command strings (bounded at write time). */
+	commands: string[];
+}
+
+function collectAuditFacts(entries: readonly AuditToolEntry[]): AuditRunFacts {
+	const files = new Map<string, Set<"read" | "write" | "search" | "exec" | "other">>();
+	const commands: string[] = [];
+	for (const entry of entries) {
+		for (const path of entry.paths ?? []) {
+			let actions = files.get(path);
+			if (!actions) {
+				actions = new Set();
+				files.set(path, actions);
+			}
+			actions.add(entry.action);
+		}
+		if (entry.action === "exec" && entry.command) commands.push(entry.command);
+	}
+	return { files, commands };
+}
+
+function addRunId(map: Record<string, string[]>, file: string, runId: string): void {
+	if (!map[file]) map[file] = [];
+	if (!map[file].includes(runId)) map[file].push(runId);
+}
+
+function primaryAuditAction(actions: Set<string>): "read" | "write" | "search" | "exec" | "other" {
+	if (actions.has("write")) return "write";
+	if (actions.has("read")) return "read";
+	if (actions.has("search")) return "search";
+	if (actions.has("exec")) return "exec";
+	return "other";
+}
+
+/** Resolve an audit lookup to non-empty entries, or `undefined` so reports fall back to heuristics. */
+function resolveAuditEntries(
+	getAudit: (runId: string) => readonly AuditToolEntry[] | undefined,
+	runId: string,
+): readonly AuditToolEntry[] | undefined {
+	const entries = getAudit(runId);
+	return entries !== undefined && entries.length > 0 ? entries : undefined;
+}
+
+/** Expand every match of a case-insensitive global regex clone to the shell token around it. */
+function commandTargets(command: string, pattern: RegExp): string[] {
+	const targets: string[] = [];
+	const global = new RegExp(pattern.source, "gi");
+	let match: RegExpExecArray | null;
+	while ((match = global.exec(command)) !== null) {
+		if (match[0].length === 0) {
+			global.lastIndex += 1;
+			continue;
+		}
+		let start = match.index;
+		let end = match.index + match[0].length;
+		while (start > 0 && !/\s|[|&;<>()"'`]/.test(command[start - 1])) start -= 1;
+		while (end < command.length && !/\s|[|&;<>()"'`]/.test(command[end])) end += 1;
+		let token = command.slice(start, end).replace(/^["'`]+|["'`]+$/g, "");
+		if (token.startsWith("-")) {
+			const eq = token.indexOf("=");
+			if (eq > 0) token = token.slice(eq + 1);
+		}
+		const target = token.length > 0 && token.length <= 512 ? token : match[0];
+		if (!targets.includes(target)) targets.push(target);
+	}
+	return targets;
+}
+
+// ---------------------------------------------------------------------------
 // Report generators
 // ---------------------------------------------------------------------------
 
@@ -177,37 +265,48 @@ function hasSensitiveTaskKeywords(task: string): { match: boolean; keyword?: str
  * @param runs - Array of SubagentRun records
  * @returns FileAccessReport mapping file path to array of run IDs that touched it
  */
-export function buildFileAccessReport(runs: SubagentRun[]): FileAccessReport {
+export function buildFileAccessReport(
+	runs: SubagentRun[],
+	options: ComplianceReportOptions = {},
+): FileAccessReport {
 	const files: Record<string, string[]> = {};
+	const read: Record<string, string[]> = {};
+	const write: Record<string, string[]> = {};
+	const getAudit = options.getAuditEntries ?? ((runId: string) => readAuditLogForRun(runId));
+	let sawAudit = false;
+	let hasHeuristic = false;
 
 	for (const run of runs) {
-		const runFiles: string[] = [];
+		const entries = resolveAuditEntries(getAudit, run.id);
+		if (entries !== undefined) {
+			sawAudit = true;
+			const facts = collectAuditFacts(entries);
+			for (const [file, actions] of facts.files) {
+				addRunId(files, file, run.id);
+				if (actions.has("read") || actions.has("search") || actions.has("other") || actions.has("exec")) {
+					addRunId(read, file, run.id);
+				}
+				if (actions.has("write")) addRunId(write, file, run.id);
+			}
+			continue;
+		}
 
-		// Try to extract from gitDiff first (stored in fullOutput for completed runs)
+		// Historical fallback: no audit file for this run.
+		hasHeuristic = true;
+		const runFiles: string[] = [];
 		if (run.fullOutput) {
-			// Check if fullOutput contains git diff content
 			if (run.fullOutput.includes("diff --git")) {
 				runFiles.push(...extractFilesFromGitDiff(run.fullOutput));
 			}
 		}
-
-		// Fall back to outputSummary heuristics
 		if (runFiles.length === 0 && run.outputSummary) {
 			runFiles.push(...extractFilesFromOutputSummary(run.outputSummary));
 		}
-
-		// Add run ID to each file's list
-		for (const file of runFiles) {
-			if (!files[file]) {
-				files[file] = [];
-			}
-			if (!files[file].includes(run.id)) {
-				files[file].push(run.id);
-			}
-		}
+		for (const file of runFiles) addRunId(files, file, run.id);
 	}
 
-	return { files };
+	const source: ComplianceSource = sawAudit ? "audit" : "heuristic";
+	return { files, source, hasHeuristic, read, write };
 }
 
 /**
@@ -219,33 +318,105 @@ export function buildFileAccessReport(runs: SubagentRun[]): FileAccessReport {
  * @param runs - Array of SubagentRun records
  * @returns SecretsExposureReport with any findings
  */
-export function buildSecretsExposureReport(runs: SubagentRun[]): SecretsExposureReport {
+export function buildSecretsExposureReport(
+	runs: SubagentRun[],
+	options: ComplianceReportOptions = {},
+): SecretsExposureReport {
 	const exposures: SecretsExposureEntry[] = [];
-	// Dedupe key set: one exposure per (file, runId) regardless of whether the
-	// finding came from the text scan or the path scan.
+	// Dedupe key set: one exposure per (file, runId) regardless of the source.
 	const seen = new Set<string>();
+	const getAudit = options.getAuditEntries ?? ((runId: string) => readAuditLogForRun(runId));
+	let sawAudit = false;
+	let hasHeuristic = false;
+
+	const pushExposure = (
+		file: string,
+		run: SubagentRun,
+		severity: "high" | "medium" | "low",
+		source: ComplianceSource,
+		action?: SecretsExposureEntry["action"],
+		extras?: {
+			dedupeSuffix?: string;
+			policyDecision?: "allow" | "deny";
+			dlpAction?: "none" | "audit" | "redact" | "block";
+			dlpMatches?: string[];
+		},
+	): void => {
+		const key = `${file}\x00${run.id}\x00${extras?.dedupeSuffix ?? ""}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		exposures.push({
+			file,
+			runId: run.id,
+			runLabel: run.label,
+			severity,
+			source,
+			...(action ? { action } : {}),
+			...(extras?.policyDecision ? { policyDecision: extras.policyDecision } : {}),
+			...(extras?.dlpAction ? { dlpAction: extras.dlpAction } : {}),
+			...(extras?.dlpMatches && extras.dlpMatches.length > 0
+				? { dlpMatches: extras.dlpMatches }
+				: {}),
+		});
+	};
 
 	for (const run of runs) {
-		// Check task description for sensitive keywords
+		// Check task description for sensitive keywords (always heuristic: task text is not tool ground truth).
 		const taskCheck = hasSensitiveTaskKeywords(run.task);
 		if (taskCheck.match && taskCheck.keyword) {
-			const file = `task:${taskCheck.keyword}`;
-			const key = `${file}\x00${run.id}`;
-			if (!seen.has(key)) {
-				seen.add(key);
-				exposures.push({
-					file,
-					runId: run.id,
-					runLabel: run.label,
-					severity: "medium",
-				});
-			}
+			hasHeuristic = true;
+			pushExposure(`task:${taskCheck.keyword}`, run, "medium", "heuristic");
 		}
 
-		// Files this run touched (mirrors buildFileAccessReport). Computed BEFORE
-		// the text scan so a text hit that is only a FRAGMENT of a touched path
-		// (e.g. ".env" inside "config/prod/.env") is not double-reported — the
-		// path scan below reports the real, full path instead.
+		const entries = resolveAuditEntries(getAudit, run.id);
+		if (entries !== undefined) {
+			sawAudit = true;
+			const facts = collectAuditFacts(entries);
+			const touched = [...facts.files.keys()];
+
+			// Ground-truth sensitive PATH access (read, grep, write, ls, …).
+			for (const [file, actions] of facts.files) {
+				const check = isSensitiveFile(file);
+				if (!check.match) continue;
+				pushExposure(file, run, check.severity ?? "high", "audit", primaryAuditAction(actions));
+			}
+
+			// Ground-truth sensitive BASH command references (case-insensitive, all matches).
+			for (const command of facts.commands) {
+				for (const pattern of SENSITIVE_FILE_PATTERNS) {
+					for (const target of commandTargets(command, pattern)) {
+						if (touched.some((p) => p.toLowerCase() === target.toLowerCase())) continue;
+						const check = isSensitiveFile(target);
+						pushExposure(target, run, check.severity ?? "high", "audit", "exec");
+					}
+				}
+			}
+
+			// Issue #739: blocked tool_call path denials and inline DLP hits.
+			for (const entry of entries) {
+				const label = entry.paths?.[0] ?? `tool:${entry.toolName}`;
+				if (entry.policyDecision === "deny") {
+					pushExposure(label, run, "high", "audit", entry.action, {
+						dedupeSuffix: "policy:deny",
+						policyDecision: "deny",
+					});
+				}
+				if (entry.dlpAction && entry.dlpAction !== "none") {
+					const reason = entry.dlpMatches?.join(",") ?? "";
+					pushExposure(label, run, entry.dlpAction === "audit" ? "medium" : "high", "audit", entry.action, {
+						dedupeSuffix: `dlp:${entry.dlpAction}:${reason}`,
+						dlpAction: entry.dlpAction,
+						...(entry.dlpMatches && entry.dlpMatches.length > 0
+							? { dlpMatches: [...entry.dlpMatches] }
+							: {}),
+					});
+				}
+			}
+			continue;
+		}
+
+		// Historical fallback: no audit file for this run.
+		hasHeuristic = true;
 		const touched: string[] = [];
 		if (run.fullOutput && run.fullOutput.includes("diff --git")) {
 			touched.push(...extractFilesFromGitDiff(run.fullOutput));
@@ -254,68 +425,34 @@ export function buildSecretsExposureReport(runs: SubagentRun[]): SecretsExposure
 			touched.push(...extractFilesFromOutputSummary(run.outputSummary));
 		}
 
-		// Check output text for sensitive file mentions.
-		const outputToCheck = [
-			run.outputSummary,
-			run.fullOutput,
-		].filter(Boolean).join("\n");
-
+		const outputToCheck = [run.outputSummary, run.fullOutput].filter(Boolean).join("\n");
 		if (outputToCheck) {
-			// Check for direct file access mentions
 			for (const pattern of SENSITIVE_FILE_PATTERNS) {
 				const patternStr = pattern.toString();
 				if (pattern.test(outputToCheck)) {
-					// Determine severity based on the pattern
 					let severity: "high" | "medium" | "low" = "medium";
 					for (const [key, sev] of Object.entries(FILE_SEVERITY_MAP)) {
-						if (patternStr.includes(key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))) {
+						if (patternStr.includes(key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))) {
 							severity = sev;
 							break;
 						}
 					}
-
-					// Report the text that actually matched, not the regex
-					// literal — the `file` field is what a reader acts on.
 					const matched = outputToCheck.match(pattern)?.[0] ?? patternStr;
-					// Fragment of a touched file? The path scan below reports the full
-					// path — skip this fragment so one file yields ONE entry.
 					if (touched.some((p) => p.toLowerCase().includes(matched.toLowerCase()))) continue;
-					const dedupeKey = `${matched}\x00${run.id}`;
-					if (seen.has(dedupeKey)) continue;
-					seen.add(dedupeKey);
-
-					exposures.push({
-						file: matched,
-						runId: run.id,
-						runLabel: run.label,
-						severity,
-					});
+					pushExposure(matched, run, severity, "heuristic");
 				}
 			}
 		}
 
-		// Path-based detection: flag the sensitive FILES this run actually
-		// touched — the full path, even when the output text never names it (and
-		// even when it names it in a different case: the path is normalized
-		// before matching).
 		for (const file of touched) {
 			const check = isSensitiveFile(file);
 			if (!check.match) continue;
-
-			const dedupeKey = `${file}\x00${run.id}`;
-			if (seen.has(dedupeKey)) continue;
-			seen.add(dedupeKey);
-
-			exposures.push({
-				file,
-				runId: run.id,
-				runLabel: run.label,
-				severity: check.severity ?? "high",
-			});
+			pushExposure(file, run, check.severity ?? "high", "heuristic");
 		}
 	}
 
-	return { exposures };
+	const source: ComplianceSource = sawAudit ? "audit" : "heuristic";
+	return { exposures, source, hasHeuristic };
 }
 
 /**
@@ -324,7 +461,10 @@ export function buildSecretsExposureReport(runs: SubagentRun[]): SecretsExposure
  * @param runs - Array of SubagentRun records
  * @returns ComplianceSummary with aggregated data
  */
-export function generateComplianceSummary(runs: SubagentRun[]): ComplianceSummary {
+export function generateComplianceSummary(
+	runs: SubagentRun[],
+	options: ComplianceReportOptions = {},
+): ComplianceSummary {
 	if (runs.length === 0) {
 		return {
 			totalRuns: 0,
@@ -336,6 +476,8 @@ export function generateComplianceSummary(runs: SubagentRun[]): ComplianceSummar
 			filesAccessed: 0,
 			sensitiveFilesTouched: 0,
 			highSeverityFindings: 0,
+			source: "heuristic",
+			hasHeuristic: false,
 		};
 	}
 
@@ -351,11 +493,11 @@ export function generateComplianceSummary(runs: SubagentRun[]): ComplianceSummar
 	const metrics = computeSLAMetrics(runs);
 
 	// Get file access report
-	const fileReport = buildFileAccessReport(runs);
+	const fileReport = buildFileAccessReport(runs, options);
 	const filesAccessed = Object.keys(fileReport.files).length;
 
 	// Get secrets exposure report
-	const secretsReport = buildSecretsExposureReport(runs);
+	const secretsReport = buildSecretsExposureReport(runs, options);
 	const sensitiveFilesTouched = secretsReport.exposures.length;
 	const highSeverityFindings = secretsReport.exposures.filter(
 		(e) => e.severity === "high"
@@ -371,5 +513,7 @@ export function generateComplianceSummary(runs: SubagentRun[]): ComplianceSummar
 		filesAccessed,
 		sensitiveFilesTouched,
 		highSeverityFindings,
+		source: fileReport.source === "audit" || secretsReport.source === "audit" ? "audit" : "heuristic",
+		hasHeuristic: Boolean(fileReport.hasHeuristic || secretsReport.hasHeuristic),
 	};
 }

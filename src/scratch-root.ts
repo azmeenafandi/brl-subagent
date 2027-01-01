@@ -99,8 +99,14 @@ export const SANDBOX_DIR = "sandbox";
 /** The directory below the root that holds per-run 0o600 output-contract manifests and result sidecars. */
 export const CONTRACTS_DIR = "contracts";
 
+/** The directory below the root that holds per-run 0o600 runtime policy manifests and event sidecars. */
+export const POLICY_DIR = "policy";
+
 /** The directory below the root that holds durable 0o600 workflow checkpoint records. */
 export const WORKFLOWS_DIR = "workflows";
+
+/** The directory below the root that holds per-run 0o600 ground-truth tool-call audit logs. */
+export const AUDIT_DIR = "audit";
 
 /** The progress-bank filename inside a run directory. One name, so the producer and the reader agree. */
 export const BANK_FILENAME = "bank.md";
@@ -208,6 +214,25 @@ export type ContractResultPathResult = { ok: true; path: string } | ScratchRootE
 /** `ensureContractParent`: `<root>/contracts` created at `0700`. */
 export type EnsureContractParentResult =
 	| { ok: true; root: string; contractsDir: string; created: string[] }
+	| ScratchRootError;
+
+/** `policyManifestPath`: the validated path for one run's `0600` runtime policy manifest. */
+export type PolicyManifestPathResult = { ok: true; path: string } | ScratchRootError;
+
+/** `policyEventsPath`: the validated path for one run's `0600` runtime policy event sidecar. */
+export type PolicyEventsPathResult = { ok: true; path: string } | ScratchRootError;
+
+/** `ensurePolicyParent`: `<root>/policy` created at `0700`. */
+export type EnsurePolicyParentResult =
+	| { ok: true; root: string; policyDir: string; created: string[] }
+	| ScratchRootError;
+
+/** `auditLogPath`: the validated path for one run's append-only 0o600 audit log. */
+export type AuditLogPathResult = { ok: true; path: string } | ScratchRootError;
+
+/** `ensureAuditDir`: `<root>/audit` created at `0700`. */
+export type EnsureAuditDirResult =
+	| { ok: true; root: string; auditDir: string; created: string[] }
 	| ScratchRootError;
 
 /** `workflowRecordPath`: the validated path for one workflow's `0600` checkpoint record. */
@@ -984,6 +1009,71 @@ export function ensureContractParent(
 }
 
 /**
+ * Compute `<root>/policy/<runId>.manifest.json` after validating `runId` as one safe path segment.
+ * Does not touch the filesystem.
+ */
+export function policyManifestPath(root: string, runId: string): PolicyManifestPathResult {
+	const badId = checkRunId(runId);
+	if (badId !== undefined) return badId;
+	return { ok: true, path: join(resolve(root), POLICY_DIR, `${runId}.manifest.json`) };
+}
+
+/**
+ * Compute `<root>/policy/<runId>.events.jsonl` after validating `runId` as one safe path segment.
+ * Does not touch the filesystem.
+ */
+export function policyEventsPath(root: string, runId: string): PolicyEventsPathResult {
+	const badId = checkRunId(runId);
+	if (badId !== undefined) return badId;
+	return { ok: true, path: join(resolve(root), POLICY_DIR, `${runId}.events.jsonl`) };
+}
+
+/**
+ * Create `<root>` and `<root>/policy` at `0700` (umask-independent), validating the chain before
+ * and after, so per-run `0600` runtime policy manifests/event sidecars live outside `<runScratchDir>`.
+ */
+export function ensurePolicyParent(
+	root: string,
+	options: { platform?: NodeJS.Platform } = {},
+): EnsurePolicyParentResult {
+	const ensured = ensureChainAndBelow(
+		root,
+		(base) => [join(base, POLICY_DIR)],
+		options.platform ?? process.platform,
+	);
+	if (!ensured.ok) return ensured;
+	return { ok: true, root: ensured.root, policyDir: join(ensured.root, POLICY_DIR), created: ensured.created };
+}
+
+/**
+ * Compute `<root>/audit/<runId>.jsonl` after validating `runId` as one safe path segment.
+ * Does not touch the filesystem.
+ */
+export function auditLogPath(root: string, runId: string): AuditLogPathResult {
+	const badId = checkRunId(runId);
+	if (badId !== undefined) return badId;
+	return { ok: true, path: join(resolve(root), AUDIT_DIR, `${runId}.jsonl`) };
+}
+
+/**
+ * Create `<root>` and `<root>/audit` at `0700` (umask-independent), validating the chain
+ * before and after, so per-run `0600` audit logs live outside `<runScratchDir>` and
+ * sandboxed tools cannot tamper with them.
+ */
+export function ensureAuditDir(
+	root: string,
+	options: { platform?: NodeJS.Platform } = {},
+): EnsureAuditDirResult {
+	const ensured = ensureChainAndBelow(
+		root,
+		(base) => [join(base, AUDIT_DIR)],
+		options.platform ?? process.platform,
+	);
+	if (!ensured.ok) return ensured;
+	return { ok: true, root: ensured.root, auditDir: join(ensured.root, AUDIT_DIR), created: ensured.created };
+}
+
+/**
  * Compute `<root>/workflows/<workflowId>.json` after validating `workflowId` as one safe path segment.
  * Does not touch the filesystem.
  */
@@ -1088,6 +1178,16 @@ export function pruneRuns(root: string, options: PruneOptions = {}): PruneResult
 	return result;
 }
 
+/** `pruneAuditLogs`'s inputs: stale per-run audit logs older than `keepDays` are removed. */
+export interface PruneAuditLogsOptions {
+	now?: Date;
+	keepDays?: number;
+	/** Current run's audit log path(s) — never pruned. Accepts one path or a list. */
+	exclude?: string | readonly string[];
+	/** Test seam for the one best-effort operation: the default is a forced unlink. */
+	remove?: (path: string) => void;
+}
+
 /** `pruneContracts`'s inputs: stale manifest/result sidecars older than `keepDays` are removed. */
 export interface PruneContractsOptions {
 	now?: Date;
@@ -1104,32 +1204,46 @@ function isContractFileName(name: string): boolean {
 	return CONTRACT_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix));
 }
 
+/** Shared options for the per-directory stale-file sweeps below. */
+interface PruneDirectoryOptions {
+	now?: Date;
+	keepDays?: number;
+	exclude?: string | readonly string[];
+	remove?: (path: string) => void;
+}
+
 /**
- * Prune stale per-run output-contract manifests and result sidecars under `<root>/contracts`.
- * Contracts are unlinked by the parent's `finally` on normal settle, so a file older than
- * `keepDays` belongs to a run whose parent died (for example SIGKILL); run ids are random
- * UUIDs, so a later run cannot overwrite it and the leak would otherwise be permanent.
- *
- * Best effort by construction: a missing directory, an unreadable entry and a failed removal
- * are reported, never thrown — this sweep runs on the spawn path.
+ * Sweep stale regular files in one scratch-root subdirectory. One implementation so
+ * audit logs, contracts and workflow checkpoints cannot drift in their retention
+ * boundary, symlink refusal, exclusion handling, or best-effort reporting.
  */
-export function pruneContracts(root: string, options: PruneContractsOptions = {}): PruneResult {
+function pruneDirectoryFiles(
+	root: string,
+	dirName: string,
+	matches: (name: string) => boolean,
+	options: PruneDirectoryOptions = {},
+): PruneResult {
 	const now = options.now ?? new Date();
 	const keepDays = options.keepDays ?? KEEP_DAYS;
 	const cutoff = now.getTime() - keepDays * DAY_MS;
-	const excluded = new Set((options.exclude ?? []).map((path) => resolve(path)));
+	const rawExclude = options.exclude;
+	const excluded = new Set(
+		(rawExclude === undefined ? [] : typeof rawExclude === "string" ? [rawExclude] : rawExclude).map((path) =>
+			resolve(path),
+		),
+	);
 	const remove = options.remove ?? ((path: string) => rmSync(path, { force: true }));
-	const contractsDir = join(resolve(root), CONTRACTS_DIR);
+	const targetDir = join(resolve(root), dirName);
 	const result: PruneResult = { removed: [], kept: [], failed: [] };
 	let entries;
 	try {
-		entries = readdirSync(contractsDir, { withFileTypes: true });
+		entries = readdirSync(targetDir, { withFileTypes: true });
 	} catch {
 		return result;
 	}
 	for (const entry of entries) {
-		if (!entry.isFile() || !isContractFileName(entry.name)) continue;
-		const filePath = join(contractsDir, entry.name);
+		if (!entry.isFile() || !matches(entry.name)) continue;
+		const filePath = join(targetDir, entry.name);
 		if (excluded.has(resolve(filePath))) {
 			result.kept.push(filePath);
 			continue;
@@ -1157,6 +1271,41 @@ export function pruneContracts(root: string, options: PruneContractsOptions = {}
 }
 
 /**
+ * Prune stale per-run ground-truth audit logs under `<root>/audit` older than `keepDays`.
+ * Only `.jsonl` files are swept; callers pass the current run's path in `exclude` so a
+ * live log is never removed. Best effort by construction: never throws.
+ */
+export function pruneAuditLogs(root: string, options: PruneAuditLogsOptions = {}): PruneResult {
+	return pruneDirectoryFiles(root, AUDIT_DIR, (name) => name.endsWith(".jsonl"), options);
+}
+
+/**
+ * Prune stale per-run output-contract manifests and result sidecars under `<root>/contracts`.
+ * Contracts are unlinked by the parent's `finally` on normal settle, so a file older than
+ * `keepDays` belongs to a run whose parent died (for example SIGKILL); run ids are random
+ * UUIDs, so a later run cannot overwrite it and the leak would otherwise be permanent.
+ *
+ * Best effort by construction: a missing directory, an unreadable entry and a failed removal
+ * are reported, never thrown — this sweep runs on the spawn path.
+ */
+export function pruneContracts(root: string, options: PruneContractsOptions = {}): PruneResult {
+	return pruneDirectoryFiles(root, CONTRACTS_DIR, isContractFileName, options);
+}
+
+/**
+ * Prune stale runtime policy manifests/event sidecars under `<root>/policy` older than `keepDays`.
+ * Best effort by construction: never throws.
+ */
+export function prunePolicyManifests(root: string, options: PruneContractsOptions = {}): PruneResult {
+	return pruneDirectoryFiles(
+		root,
+		POLICY_DIR,
+		(name) => name.endsWith(".manifest.json") || name.endsWith(".events.jsonl"),
+		options,
+	);
+}
+
+/**
  * Prune stale terminal workflow checkpoint records under `<root>/workflows` older than `keepDays`.
  * Only files ending in `.json` (not `.tmp` siblings) are swept; callers should pass live/excluded
  * workflow paths so active records are never removed.
@@ -1164,46 +1313,7 @@ export function pruneContracts(root: string, options: PruneContractsOptions = {}
  * Best effort by construction: never throws.
  */
 export function pruneWorkflows(root: string, options: PruneContractsOptions = {}): PruneResult {
-	const now = options.now ?? new Date();
-	const keepDays = options.keepDays ?? KEEP_DAYS;
-	const cutoff = now.getTime() - keepDays * DAY_MS;
-	const excluded = new Set((options.exclude ?? []).map((path) => resolve(path)));
-	const remove = options.remove ?? ((path: string) => rmSync(path, { force: true }));
-	const workflowsDir = join(resolve(root), WORKFLOWS_DIR);
-	const result: PruneResult = { removed: [], kept: [], failed: [] };
-	let entries;
-	try {
-		entries = readdirSync(workflowsDir, { withFileTypes: true });
-	} catch {
-		return result;
-	}
-	for (const entry of entries) {
-		if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-		const filePath = join(workflowsDir, entry.name);
-		if (excluded.has(resolve(filePath))) {
-			result.kept.push(filePath);
-			continue;
-		}
-		let stats: Stats;
-		try {
-			stats = lstatSync(filePath);
-		} catch (error) {
-			result.failed.push({ path: filePath, message: codeOf(error) || describe(error) });
-			continue;
-		}
-		if (!stats.isFile() || stats.isSymbolicLink()) continue;
-		if (stats.mtimeMs > cutoff) {
-			result.kept.push(filePath);
-			continue;
-		}
-		try {
-			remove(filePath);
-			result.removed.push(filePath);
-		} catch (error) {
-			result.failed.push({ path: filePath, message: codeOf(error) || describe(error) });
-		}
-	}
-	return result;
+	return pruneDirectoryFiles(root, WORKFLOWS_DIR, (name) => name.endsWith(".json"), options);
 }
 
 /** The bank's path inside a run directory — one definition, so the writer and the reader cannot drift. */

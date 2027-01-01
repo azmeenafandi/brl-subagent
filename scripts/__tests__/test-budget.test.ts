@@ -951,7 +951,17 @@ describe("main — the two streams and the exit codes", () => {
 		// `workflow-runner.ts`, reached by their tests, so the src floor follows 81 → 84.
 		// Re-pointed with `policy-isolation.ts`, reached by `policy.test.ts`, so the src
 		// floor follows the tree 84 → 85 — the same rule, never a relaxed floor.
-		expect(/\bsrc (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["85", "85"]);
+		// Re-pointed by #737: `budget.ts`, reached by `budget-live-foreground.test.ts`,
+		// so the src floor follows the tree 85 → 86.
+		// Re-pointed by #738: `audit-log.ts`, reached by `audit-log.test.ts`,
+		// so the src floor follows the tree 86 → 87.
+		// Re-pointed by #739: `policy-glob.ts`, `dlp.ts`, and `policy-runtime-extension.ts`,
+		// reached by their tests, so the src floor follows the tree 87 → 90; then
+		// `dlp-pattern.ts` (extracted DLP regex validator), reached via dlp.ts, 90 → 91.
+		// Re-pointed by #740: `otel-context.ts`, `otel-exporter.ts`, `otel-instrumentation.ts`,
+		// and `otel.ts`, reached by their tests, so the src floor follows the tree 91 → 95;
+		// then the hidden `otel-env-extension.ts`, reached by `otel-policy.test.ts`, 95 → 96.
+		expect(/\bsrc (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["96", "96"]);
 		// Re-pointed by #591: `scripts/require-executed.mjs` is a new source module, and the floor is
 		// "every module reachable" — its test imports it, so 14 becomes 15 rather than the floor relaxing.
 		// Re-pointed by #606 (Unit 1): `verify-dispatch-header.mjs` joins the scripts surface and its test
@@ -966,7 +976,13 @@ describe("main — the two streams and the exit codes", () => {
 		// imports it, so 19 becomes 20 — the same rule, never a relaxed floor.
 		// Re-pointed by #659: `spec-evidence.mjs` joins the surface and `spec-evidence.test.ts`
 		// imports it, so 20 becomes 21 — the same rule, never a relaxed floor.
-		expect(/\bscripts (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["21", "21"]);
+		// Re-pointed by #726: `smoke-managed-install.mjs` joins the surface and
+		// `smoke-managed-install.test.ts` imports it, so 21 becomes 22 — the same rule, never a relaxed floor.
+		// Re-pointed by #728: `release-preflight.mjs` joins the surface and
+		// `release-preflight.test.ts` imports it, so 22 becomes 23 — the same rule, never a relaxed floor.
+		// Re-pointed by #729: `release.mjs` joins the surface and
+		// `release.test.ts` imports it, so 23 becomes 24 — the same rule, never a relaxed floor.
+		expect(/\bscripts (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["24", "24"]);
 		expect(measureFloors(ROOT).every((floor) => floor.unreachable.length === 0)).toBe(true);
 	});
 
@@ -1017,7 +1033,15 @@ describe("main — the two streams and the exit codes", () => {
 		// file, so the pin follows it once more.
 		// Re-pointed by #655 (Unit 1): `jev-check.mjs` deleted (−3,767), `merge-guard.sh` retired (e)/(f)
 		// and added A3 Risk class parity, `run.sh` / `sprint-metrics.py` updated — 9829 → 5871.
-		const SKILLS_SOURCE_LOC = 5871;
+		// Re-pointed by #727: `merge-guard.sh` added base-aware `resolve_pr_meta` / `resolve_flow_base`
+		// and `release/* -> main` selftest cases (+298 source lines) — 5871 → 6169.
+		// Re-pointed by #729: `sprint-metrics.py` replaced hardcoded `PROJECT` with dynamic checkout-path
+		// slug derivation (`--project` / `BRL_METRICS_PROJECT`), exact `--<slug>--` / `*-<slug>--`
+		// session glob boundaries, and project-slug selftest cases (+165 source lines) — 6169 → 6334.
+		// Re-pointed for 3.2.0 release prep: `PREFLIGHT_REFUSAL_PHRASES` recognises the
+		// `[brief-usage-guard] Refused dispatch:` pre-flight dialect and pins it with a
+		// dispatch-result selftest case (+9 source lines) — 6334 → 6343.
+		const SKILLS_SOURCE_LOC = 6343;
 		const measured = measureSurface(surface("skills"), ROOT);
 		expect(measured.sourceLoc).toBe(SKILLS_SOURCE_LOC);
 		expect(measured.reference).toBeNull();

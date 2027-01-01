@@ -384,7 +384,7 @@ function stubProbe(overrides: Record<string, unknown> = {}) {
 		srcDiffLines: () => ACTUAL.srcDiffLines,
 		suite: () => ({ files: ACTUAL.suite.files, tests: ACTUAL.suite.tests, path: "/tmp/vitest-report.json" }),
 		budget: () => ({ src: Number(ACTUAL.budget.src), scripts: Number(ACTUAL.budget.scripts), skills: Number(ACTUAL.budget.skills) }),
-		prView: () => ({ head: HEAD, body: text("clean") }),
+		prView: () => ({ head: HEAD, base: "dev", body: text("clean") }),
 		prEdit: () => undefined,
 		...overrides,
 	};
@@ -467,9 +467,71 @@ describe("pr-evidence — the CLI", () => {
 	});
 
 	it("refuses to check a PR head that is not the tree it measures (exit 2)", async () => {
-		const checked = run(["--check", "--pr", "488"], stubProbe({ prView: () => ({ head: OTHER, body: text("clean") }) }));
+		const checked = run(["--check", "--pr", "488"], stubProbe({ prView: () => ({ head: OTHER, base: "dev", body: text("clean") }) }));
 		expect(checked.code).toBe(EXIT.USAGE);
 		expect(checked.err).toContain("is not checked out here");
+	});
+
+	it("resolves base from PR baseRefName on --check --pr and --apply --pr (release/* -> main), with explicit --base winning", async () => {
+		const seenBases: string[] = [];
+		const mainFacts = { changedFiles: 18, srcDiffLines: 420 };
+		const devFacts = { changedFiles: 4, srcDiffLines: 0 };
+		const mainBlock = renderBlock(
+			{ ...ACTUAL, changedFiles: mainFacts.changedFiles, srcDiffLines: mainFacts.srcDiffLines },
+			{ base: "main" },
+		);
+		const devBlock = renderBlock(
+			{ ...ACTUAL, changedFiles: devFacts.changedFiles, srcDiffLines: devFacts.srcDiffLines },
+			{ base: "dev" },
+		);
+		const edits: Array<{ pr: string; body: string }> = [];
+		const releaseProbe = (body: string) =>
+			stubProbe({
+				changedFiles: (base: string) => {
+					seenBases.push(`changed:${base}`);
+					return base === "main" ? mainFacts.changedFiles : devFacts.changedFiles;
+				},
+				srcDiffLines: (base: string) => {
+					seenBases.push(`src:${base}`);
+					return base === "main" ? mainFacts.srcDiffLines : devFacts.srcDiffLines;
+				},
+				prView: () => ({ head: HEAD, base: "main", body }),
+				prEdit: (pr: string, nextBody: string) => void edits.push({ pr, body: nextBody }),
+			});
+
+		// --check --pr without --base resolves `main` from baseRefName.
+		const checkedMain = run(["--check", "--pr", "722", "--json"], releaseProbe(mainBlock));
+		expect(checkedMain.code).toBe(EXIT.OK);
+		expect(JSON.parse(checkedMain.out)).toMatchObject({ ok: true, base: "main" });
+		expect(seenBases).toEqual(["changed:main", "src:main"]);
+
+		// Drift control: a body computed against `dev` fails against `main` with stale counts.
+		const drifted = run(["--check", "--pr", "722", "--json"], releaseProbe(devBlock));
+		expect(drifted.code).toBe(EXIT.DRIFT);
+		expect(JSON.parse(drifted.out).findings.map((f: { code: string }) => f.code)).toEqual([
+			CODES.staleChangedFiles,
+			CODES.staleSrcDiff,
+		]);
+
+		// Explicit --base always wins over baseRefName.
+		seenBases.length = 0;
+		const override = run(["--check", "--pr", "722", "--base", "dev", "--json"], releaseProbe(devBlock));
+		expect(override.code).toBe(EXIT.OK);
+		expect(JSON.parse(override.out)).toMatchObject({ ok: true, base: "dev" });
+		expect(seenBases).toEqual(["changed:dev", "src:dev"]);
+
+		// --apply --pr without --base renders and writes the block against `main`.
+		const applied = run(["--apply", "--pr", "722", "--json"], releaseProbe("# Release v3.1.0\n"));
+		expect(applied.code).toBe(EXIT.OK);
+		expect(JSON.parse(applied.out)).toMatchObject({ ok: true, pr: 722, base: "main" });
+		expect(edits).toHaveLength(1);
+		expect(edits[0].body).toContain(`git diff --name-only main...${HEAD}`);
+		expect(edits[0].body).toContain(`changed-files: ${mainFacts.changedFiles}`);
+
+		// Missing baseRefName fails closed (exit 2) rather than silently falling back to DEFAULT_BASE.
+		const missingBase = run(["--check", "--pr", "722"], stubProbe({ prView: () => ({ head: HEAD, base: "", body: mainBlock }) }));
+		expect(missingBase.code).toBe(EXIT.USAGE);
+		expect(missingBase.err).toContain("missing baseRefName");
 	});
 
 	it("--apply rewrites the block through gh, and the rewritten body checks clean", async () => {
@@ -623,6 +685,97 @@ describe("pr-evidence — the git seam (real git, no gh)", () => {
 		expect(() => createEvidenceProbe(dir, { reportDir: reports }).suite()).toThrow(/ambiguous-reports/);
 		// A report captured at another tree is not evidence about this one.
 		expect(() => createEvidenceProbe(dir, { report: theirs }).suite(HEAD)).toThrow(/provenance-mismatch/);
+	});
+
+	it("measures a release/vX.Y.Z -> main PR against main (not dev) in a real git repo and fetches baseRefName from gh", async () => {
+		const dir = join(TMP, "release-main-base");
+		mkdirSync(join(dir, "src"), { recursive: true });
+		mkdirSync(join(dir, "scripts"), { recursive: true });
+		mkdirSync(join(dir, ".pi", "skills", "worktree"), { recursive: true });
+		git_(dir, "init", "-q", "-b", "main");
+		writeFileSync(join(dir, "README.md"), "v3.0.0\n");
+		writeFileSync(join(dir, "src", "a.ts"), "export const v = 1;\n");
+		writeFileSync(join(dir, "scripts", "g.mjs"), "export const g = 1;\n");
+		writeFileSync(join(dir, ".pi", "skills", "worktree", "guard.sh"), "echo ok\n");
+		git_(dir, "add", ".");
+		git_(dir, "commit", "-q", "-m", "main baseline");
+
+		// Cycle work lands on dev (changes src/a.ts + adds src/b.ts).
+		git_(dir, "checkout", "-q", "-b", "dev");
+		writeFileSync(join(dir, "src", "a.ts"), "export const v = 2;\nexport const w = 3;\n");
+		writeFileSync(join(dir, "src", "b.ts"), "export const b = 1;\nexport const c = 2;\n");
+		git_(dir, "add", ".");
+		git_(dir, "commit", "-q", "-m", "cycle feature");
+
+		// Release branch cut from dev with bump-only edit (no src changes vs dev).
+		git_(dir, "checkout", "-q", "-b", "release/v3.2.0");
+		writeFileSync(join(dir, "README.md"), "v3.2.0\n");
+		git_(dir, "add", ".");
+		git_(dir, "commit", "-q", "-m", "chore: bump version to 3.2.0");
+
+		const report = join(dir, "report.json");
+		writeFileSync(report, JSON.stringify(suiteBody(2, 5)));
+
+		const probe = createEvidenceProbe(dir, { report });
+		const releaseHead = probe.resolveHead("HEAD");
+		// Against `main`: README.md + src/a.ts + src/b.ts = 3 changed files, 5 src diff lines (1 del + 2 add + 2 add).
+		// Against `dev`: README.md only = 1 changed file, 0 src diff lines.
+		expect(probe.changedFiles("main", releaseHead)).toBe(3);
+		expect(probe.srcDiffLines("main", releaseHead)).toBe(5);
+		expect(probe.changedFiles("dev", releaseHead)).toBe(1);
+		expect(probe.srcDiffLines("dev", releaseHead)).toBe(0);
+
+		const mainBlock = renderBlock(
+			{ head: releaseHead, changedFiles: 3, srcDiffLines: 5, suite: { files: 2, tests: 5 }, budget: { src: 0, scripts: 0, skills: 0 } },
+			{ base: "main" },
+		);
+		const devBlock = renderBlock(
+			{ head: releaseHead, changedFiles: 1, srcDiffLines: 0, suite: { files: 2, tests: 5 }, budget: { src: 0, scripts: 0, skills: 0 } },
+			{ base: "dev" },
+		);
+
+		// Stub `gh` on PATH to exercise the real `createEvidenceProbe(dir).prView` JSON parsing.
+		const bin = join(dir, "bin");
+		mkdirSync(bin, { recursive: true });
+		const ghStub = join(bin, "gh");
+		const ghPayloadPath = join(dir, "gh-pr-view.json");
+		writeFileSync(ghPayloadPath, JSON.stringify({ headRefOid: releaseHead, baseRefName: "main", body: mainBlock }));
+		writeFileSync(
+			ghStub,
+			[
+				"#!/bin/sh",
+				'if [ "$1" = "pr" ] && [ "$2" = "view" ] && [ "$5" = "headRefOid,baseRefName,body" ]; then',
+				`  cat ${JSON.stringify(ghPayloadPath)}`,
+				"  exit 0",
+				"fi",
+				'echo "unexpected gh args: $*" >&2',
+				"exit 1",
+				"",
+			].join("\n"),
+			{ mode: 0o755 },
+		);
+
+		const prevPath = process.env.PATH ?? "";
+		process.env.PATH = `${bin}:${prevPath}`;
+		try {
+			expect(probe.prView("722")).toEqual({ head: releaseHead, base: "main", body: mainBlock });
+			expect(run(["--check", "--pr", "722"], probe).code).toBe(EXIT.OK);
+
+			// A dev-computed block on a `release/* -> main` PR must fail with stale-changed-files + stale-src-diff.
+			writeFileSync(ghPayloadPath, JSON.stringify({ headRefOid: releaseHead, baseRefName: "main", body: devBlock }));
+			const drifted = run(["--check", "--pr", "722", "--json"], probe);
+			expect(drifted.code).toBe(EXIT.DRIFT);
+			expect(JSON.parse(drifted.out).findings.map((f: { code: string }) => f.code)).toEqual([
+				CODES.staleChangedFiles,
+				CODES.staleSrcDiff,
+			]);
+
+			// Missing baseRefName in gh output fails closed with InputError.
+			writeFileSync(ghPayloadPath, JSON.stringify({ headRefOid: releaseHead, body: mainBlock }));
+			expect(() => probe.prView("722")).toThrow(/baseRefName/);
+		} finally {
+			process.env.PATH = prevPath;
+		}
 	});
 
 	it("sums numstat text without turning a binary diff into NaN", async () => {

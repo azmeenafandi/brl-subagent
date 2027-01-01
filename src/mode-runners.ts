@@ -32,6 +32,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { acquireSlot, releaseSlot, repaintStatus } from "./concurrency";
 import { Intercom } from "./messaging";
 import { runModePrologue, type ModeGlobalParams } from "./mode-prologue";
+import { currentTraceContext, startSpan } from "./otel";
 import { modelIsAvailable, parseModelString } from "./model-availability";
 import { shouldDropUnitTimeout, THINKING_UNIT_TIMEOUT_DROP_NOTICE, type UnitShape } from "./params";
 import {
@@ -45,7 +46,14 @@ import {
 	resolveModeModel,
 	validateUnitPrePass,
 } from "./prelude";
-import { buildRunPolicySnapshot, tightestConcurrencyPolicy, type EffectivePolicy } from "./policy";
+import {
+	buildRunPolicySnapshot,
+	effectiveSessionCostLimit,
+	runtimePolicyFromEffective,
+	tightestConcurrencyPolicy,
+	type EffectivePolicy,
+} from "./policy";
+import { tightestSessionLimit } from "./budget";
 import { buildSubagentPrompt, describePromptMode } from "./prompt";
 import { currentProcessOwner } from "./recovery";
 import { runSubagent } from "./runner";
@@ -447,6 +455,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			hasPerUnitOutputSchema: anyUnitHasOutputSchema(chainSteps),
 		});
 		if (!pro.ok) return pro.error;
+		const effectiveSessionLimit = effectiveSessionCostLimit(state.config.sessionCostLimit, pro.policy).value;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
 		const originalSandboxForRetry = explicitOriginalParamsSandbox(params, globalParams);
 
@@ -562,6 +571,10 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			for (let i = 0; i < chainSteps.length; i++) {
 				const step = chainSteps[i];
 				const unit = stepPass.units[i];
+				const unitEffectiveSessionLimit = tightestSessionLimit([
+					effectiveSessionLimit,
+					unit.policy ? effectiveSessionCostLimit(state.config.sessionCostLimit, unit.policy).value : 0,
+				]);
 				const isLeaf = i === chainSteps.length - 1;
 
 				// Merge params for this step
@@ -751,7 +764,15 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 						unitToolOptions?.tools !== undefined && unitToolOptions.tools.length === 0,
 					);
 
-					result = await runSubagent(
+					const waveSpan = startSpan("workflow.wave", {
+						parent: currentTraceContext(),
+						attributes: {
+							"brl.workflow.kind": "chain",
+							"brl.workflow.node": `step-${i + 1}`,
+						},
+					});
+					try {
+						result = await runSubagent(
 						// Issue #222: this step's OWN validated cwd (or its isolated worktree).
 						childCwd,
 						subagentPrompt,
@@ -787,7 +808,26 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 									...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
 								}
 							: undefined,
+						{
+							state,
+							ctx,
+							effectiveSessionLimit: unitEffectiveSessionLimit,
+							...((unit.policyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd) !== undefined
+								? { maxRunCostUsd: unit.policyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd }
+								: {}),
+							...((unit.policyEffective?.maxTokens ?? merged.maxTokens) !== undefined
+								? { maxTokens: unit.policyEffective?.maxTokens ?? merged.maxTokens }
+								: {}),
+						},
+						(() => {
+							const runtime = runtimePolicyFromEffective(unit.policyEffective);
+							return runtime ? { ...runtime, cwd: childCwd } : undefined;
+						})(),
+						waveSpan.context,
 					);
+					} finally {
+						waveSpan.end();
+					}
 
 					if (worktreeHandle) {
 						const wtSettled = await settleWorktreeRun(worktreeHandle, {
@@ -1041,6 +1081,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			hasPerUnitOutputSchema: anyUnitHasOutputSchema(taskList),
 		});
 		if (!pro.ok) return pro.error;
+		const effectiveSessionLimit = effectiveSessionCostLimit(state.config.sessionCostLimit, pro.policy).value;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
 		const originalSandboxForRetry = explicitOriginalParamsSandbox(params, globalParams);
 
@@ -1139,6 +1180,10 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			unitRepoRoot: string | undefined,
 		): Promise<boolean> => {
 			const unit = taskPass.units[index];
+			const unitEffectiveSessionLimit = tightestSessionLimit([
+				effectiveSessionLimit,
+				unit.policy ? effectiveSessionCostLimit(state.config.sessionCostLimit, unit.policy).value : 0,
+			]);
 			const declaredTimeout = merged.timeout;
 
 			// Issue #434: the unit projection of the dispatch pre-flight. Applied
@@ -1320,6 +1365,22 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 								...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
 							}
 						: undefined,
+					{
+						state,
+						ctx,
+						effectiveSessionLimit: unitEffectiveSessionLimit,
+						...((unit.policyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd) !== undefined
+							? { maxRunCostUsd: unit.policyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd }
+							: {}),
+						...((unit.policyEffective?.maxTokens ?? merged.maxTokens) !== undefined
+							? { maxTokens: unit.policyEffective?.maxTokens ?? merged.maxTokens }
+							: {}),
+					},
+					(() => {
+						const runtime = runtimePolicyFromEffective(unit.policyEffective);
+						return runtime ? { ...runtime, cwd: childCwd } : undefined;
+					})(),
+					currentTraceContext(),
 				);
 
 				if (worktreeHandle) {
@@ -1605,6 +1666,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 			},
 		});
 		if (!pro.ok) return pro.error;
+		const effectiveSessionLimit = effectiveSessionCostLimit(state.config.sessionCostLimit, pro.policy).value;
 		const { globalParams, resolvedCwd, currentDepth } = pro;
 		const originalSandboxForRetry = explicitOriginalParamsSandbox(params, globalParams);
 
@@ -1784,6 +1846,10 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 
 					const merged = mergeSubTaskParams(globalParams, subTaskParams, state.config.maxThinkingLevel);
 					const unit = nodeUnits.get(graphTask.id);
+					const unitEffectiveSessionLimit = tightestSessionLimit([
+						effectiveSessionLimit,
+						unit?.policy ? effectiveSessionCostLimit(state.config.sessionCostLimit, unit.policy).value : 0,
+					]);
 					// Issue #222: the node's OWN validated cwd (pre-pass);
 					// resolvedCwd (the mode-level cwd) is the guaranteed
 					// fallback, so a node that declares none still resolves.
@@ -2018,7 +2084,16 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 						// taskOnUpdate).
 						const stepOnUpdate = makeLiveOnUpdate(state, runId, onUpdate);
 
-						const result = await runSubagent(
+						const waveSpan = startSpan("workflow.wave", {
+							parent: currentTraceContext(),
+							attributes: {
+								"brl.workflow.kind": "graph",
+								"brl.workflow.node": graphTask.id,
+							},
+						});
+						let result: SubagentResult;
+						try {
+							result = await runSubagent(
 							childCwd,
 							subagentPrompt,
 							stepModel,
@@ -2053,7 +2128,26 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 										...(effectiveOutputFile ? { outputFile: effectiveOutputFile } : {}),
 									}
 								: undefined,
+							{
+								state,
+								ctx,
+								effectiveSessionLimit: unitEffectiveSessionLimit,
+								...((unit?.policyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd) !== undefined
+									? { maxRunCostUsd: unit?.policyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd }
+									: {}),
+								...((unit?.policyEffective?.maxTokens ?? merged.maxTokens) !== undefined
+									? { maxTokens: unit?.policyEffective?.maxTokens ?? merged.maxTokens }
+									: {}),
+							},
+							(() => {
+								const runtime = runtimePolicyFromEffective(unit?.policyEffective);
+								return runtime ? { ...runtime, cwd: childCwd } : undefined;
+							})(),
+							waveSpan.context,
 						);
+						} finally {
+							waveSpan.end();
+						}
 
 						let nodeCommitSha: string | undefined;
 						if (worktreeHandle) {
