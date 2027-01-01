@@ -93,6 +93,8 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `delegate-handler.ts` | The delegate_task tool — its definition, the dispatch pre-flight, the foreground run path — returned to the composition root to register. |
 | `diff.ts` | Parses git unified diffs into structured per-file summaries and hunks for the result UI. |
 | `dispatch-header.ts` | The mandatory dispatch header (issue #606): split it from the task body and parse it. |
+| `dlp-pattern.ts` | Zero-dependency DLP regex pattern validation — AST parser, character-set algebra, and ReDoS analyzer. |
+| `dlp.ts` | Zero-dependency inline DLP engine — built-in secret patterns, safe custom regex compilation, allowlist filtering, deterministic redaction, and per-run logger wrapping. |
 | `engineering-bar.ts` | Builds the project's `<engineering-bar>` system-prompt section for every child spawn (issue #421). |
 | `event-bus.ts` | In-memory lifecycle pub/sub (`subagent:*` events) for extensions and the completion wake. |
 | `git.ts` | Branch-based git workflow for worktree runs (branch, diff, switch-back, cleanup) plus the read-only worktree probe. |
@@ -113,10 +115,12 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `params.ts` | Param resolution: per-call + preset merge, thinking caps, timeout normalization, tool and git/approval resolution, auto-routing. |
 | `paths.ts` | Package-root path resolution (`pkgPath()`) so shipped assets resolve from the extension directory. |
 | `policy-eval.ts` | Pure pre-spawn policy evaluator: toolset semantics, model checks, floors/ceilings, and resource caps. |
+| `policy-glob.ts` | Pure repo-relative glob matching, canonical path resolution, and denied-path expansion for Policy v2. |
 | `policy-isolation.ts` | Test-only redirect state for live host and repository policy discovery. |
 | `policy-loader.ts` | Two-tier filesystem policy loader with trust checks and fail-closed path resolution. |
 | `policy-merge.ts` | Monotonic two-tier policy merge (host ceilings; repo may only tighten) with provenance. |
-| `policy-schema.ts` | Policy schema types, constants, and strict v1 document validation. |
+| `policy-runtime-extension.ts` | Hidden internal Pi extension enforcing Policy v2 repo-local path denies (tool_call) and inline DLP (tool_result), with foreground manifest + background factory surfaces. |
+| `policy-schema.ts` | Policy schema types, constants, and strict v1/v2 document validation. |
 | `policy-snapshot.ts` | Policy application audit snapshots, inspection formatting, and result-note formatting. |
 | `policy.ts` | Public facade for declarative policy-as-code: schema, two-tier loader, monotonic merge, evaluator, and audit snapshots. |
 | `preflight.ts` | Pre-spawn environment checks: pi binary, scratch-root writability, cwd readability. |
@@ -168,7 +172,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `worktree-report.ts` | Formats the read-only worktree state a failed or stopped run may have left behind (issue #474). |
 | `worktree-state.ts` | Durable per-run worktree state store (ADR 0026 pattern): write-ahead WorktreeRecord persistence, guarded boot reconciliation, shared terminal/abandon cleanup, and 30-day age sweep. |
 
-**87 modules** — every one is listed because a new module without a purpose fails CI.
+**91 modules** — every one is listed because a new module without a purpose fails CI.
 
 <!-- END GENERATED: module-map -->
 

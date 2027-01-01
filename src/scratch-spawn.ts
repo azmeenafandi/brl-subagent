@@ -55,6 +55,7 @@ import {
 	contractResultPath,
 	ensureAuditDir,
 	ensureContractParent,
+	ensurePolicyParent,
 	ensureRunDir,
 	ensureSandboxManifestParent,
 	ensureWorkflowsDir,
@@ -62,9 +63,12 @@ import {
 	markRunDone,
 	pruneAuditLogs,
 	pruneContracts,
+	prunePolicyManifests,
 	pruneRuns,
 	resolveRoot,
 	sandboxManifestPath,
+	policyEventsPath,
+	policyManifestPath,
 	workflowRecordPath,
 	worktreeDirPath,
 	type RootOptions,
@@ -78,6 +82,12 @@ import {
  * inherited value must be REPLACED, and a grandchild must resolve its own.
  */
 export const SCRATCH_ENV_KEY = "BRL_SCRATCH";
+
+/**
+ * Foreground environment key carrying the `0o600` runtime policy manifest path
+ * to `policy-runtime-extension.ts`. Stripped from child `bash` environments.
+ */
+export const POLICY_RUNTIME_ENV_KEY = "BRL_POLICY_RUNTIME";
 
 /**
  * The logger for a seam whose caller has none to pass (`createUnitRun` writes a
@@ -109,6 +119,18 @@ export type SandboxManifestParent =
 /** `prepareContractParent`'s verdict: `<root>/contracts` ensured at 0700, plus manifest and result paths. */
 export type ContractParent =
 	| { ok: true; root: string; contractsDir: string; manifestPath: string; resultPath: string }
+	| { ok: false; code: ScratchRootCode; message: string };
+
+/** `preparePolicyRuntimeParent`'s verdict: `<root>/policy` at 0700 plus manifest and event sidecar paths. */
+export type PolicyRuntimeParent =
+	| {
+			ok: true;
+			root: string;
+			policyDir: string;
+			manifestPath: string;
+			eventsPath: string;
+			created: string[];
+		}
 	| { ok: false; code: ScratchRootCode; message: string };
 
 /** `prepareAuditLogTarget`'s verdict: `<root>/audit` ensured at 0700, plus this run's log path. */
@@ -151,6 +173,8 @@ export interface PrepareScratchOptions {
 	pruneContracts?: typeof pruneContracts;
 	/** Stale audit-log cleanup sweep, injected by tests only (production uses `pruneAuditLogs`). */
 	pruneAuditLogs?: typeof pruneAuditLogs;
+	/** Stale policy manifest/event cleanup sweep, injected by tests only. */
+	prunePolicyManifests?: typeof prunePolicyManifests;
 }
 
 // ---------------------------------------------------------------------------
@@ -361,6 +385,51 @@ export function prepareContractParent(
 		contractsDir: parent.contractsDir,
 		manifestPath: manifest.path,
 		resultPath: result.path,
+	};
+}
+
+/**
+ * Resolve the scratch root (honoring `__setScratchRoot`), validate `runId`, and create
+ * `<root>/policy` at `0700` so per-run `0600` runtime policy manifests and event sidecars
+ * live outside `<runScratchDir>`.
+ */
+export function preparePolicyRuntimeParent(
+	runId: string,
+	options: PrepareScratchOptions = {},
+): PolicyRuntimeParent {
+	const log = options.log ?? fallbackLog;
+	const resolved = resolveScratchRoot(options, log);
+	if (!resolved.ok) return resolved;
+	const manifest = policyManifestPath(resolved.root, runId);
+	if (!manifest.ok) {
+		log.warn(`scratch policy manifest: refusing the spawn (${manifest.code}) — ${manifest.message}`);
+		return { ok: false, code: manifest.code, message: manifest.message };
+	}
+	const events = policyEventsPath(resolved.root, runId);
+	if (!events.ok) {
+		log.warn(`scratch policy events: refusing the spawn (${events.code}) — ${events.message}`);
+		return { ok: false, code: events.code, message: events.message };
+	}
+	const parent = ensurePolicyParent(
+		resolved.root,
+		options.root?.platform ? { platform: options.root.platform } : {},
+	);
+	if (!parent.ok) {
+		log.warn(`scratch policy parent: refusing the spawn (${parent.code}) — ${parent.message}`);
+		return { ok: false, code: parent.code, message: parent.message };
+	}
+	bestEffortPrune(parent.root, log, () =>
+		(options.prunePolicyManifests ?? prunePolicyManifests)(parent.root, {
+			exclude: [manifest.path, events.path],
+		}),
+	);
+	return {
+		ok: true,
+		root: parent.root,
+		policyDir: parent.policyDir,
+		manifestPath: manifest.path,
+		eventsPath: events.path,
+		created: parent.created,
 	};
 }
 

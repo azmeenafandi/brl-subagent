@@ -163,7 +163,7 @@ function parseAndValidate(
 			path,
 		};
 	}
-	const validated = validatePolicyDocument(parsed);
+	const validated = validatePolicyDocument(parsed, { tier });
 	if (!validated.ok || !validated.doc) {
 		return {
 			ok: false,

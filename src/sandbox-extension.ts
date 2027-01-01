@@ -28,7 +28,7 @@ import { createOsSandboxBackend, resolveHostToolBinary } from "./sandbox-os";
 import { createDockerSandboxBackend } from "./sandbox-docker";
 import { SANDBOX_POLICY_ENV_KEY, readSandboxManifest, type SandboxBackend } from "./sandbox-policy";
 import { getSafeEnv } from "./sanitize";
-import { SCRATCH_ENV_KEY } from "./scratch-spawn";
+import { POLICY_RUNTIME_ENV_KEY, SCRATCH_ENV_KEY } from "./scratch-spawn";
 import { OUTPUT_CONTRACT_ENV_KEY } from "./output-contract";
 
 /** Inline extension identifier for sandboxed background sessions. */
@@ -77,6 +77,7 @@ export function createBackgroundEnvSpawnHook(runScratchDir: string | (() => stri
 		}
 		delete env[SANDBOX_POLICY_ENV_KEY];
 		delete env[OUTPUT_CONTRACT_ENV_KEY];
+		delete env[POLICY_RUNTIME_ENV_KEY];
 		return { ...context, env };
 	};
 }

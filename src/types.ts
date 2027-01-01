@@ -356,6 +356,12 @@ export interface SecretsExposureEntry {
 	source: ComplianceSource;
 	/** Issue #738: audit action that produced the finding, when known. */
 	action?: "read" | "write" | "search" | "exec" | "other";
+	/** Issue #739: policy path-deny decision surfaced from the audit log. */
+	policyDecision?: "allow" | "deny";
+	/** Issue #739: inline DLP action surfaced from the audit log. */
+	dlpAction?: "none" | "audit" | "redact" | "block";
+	/** Issue #739: DLP rule IDs that matched the tool result. */
+	dlpMatches?: string[];
 }
 
 export interface SecretsExposureReport {

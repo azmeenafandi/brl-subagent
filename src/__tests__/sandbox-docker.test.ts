@@ -324,6 +324,28 @@ describe("docker run argv builder: same-path mounts, isolation, credential maski
 		expect(masked).not.toContain(`--volume ${deniedFile}:`);
 	});
 
+	it("masks case-variant static-prefix denied paths in Docker args when case-insensitive", () => {
+		const policy = dockerPolicy("ci-prefix");
+		mkdirSync(join(policy.cwd, "CONFIG", "secrets"), { recursive: true });
+		writeFileSync(join(policy.cwd, "CONFIG", "secrets", "key.txt"), "SECRET=1");
+		const withDeny = { ...policy, deniedReadPaths: ["config/secrets/**"] };
+		const args = buildDockerRunArgs(withDeny, ["/bin/true"], withDeny.cwd, {}, {
+			expansionOptions: { caseInsensitive: true },
+		});
+		const maskedPath = join(withDeny.cwd, "CONFIG", "secrets");
+		const index = args.indexOf(maskedPath);
+		expect(index).toBeGreaterThan(-1);
+		expect(args[index - 1]).toBe("--tmpfs");
+	});
+
+	it("fails closed when denied-path expansion is truncated in Docker args", () => {
+		const policy = dockerPolicy("trunc");
+		const withDeny: SandboxPolicy = { ...policy, deniedReadPaths: [".env"] };
+		expect(() =>
+			buildDockerRunArgs(withDeny, ["/bin/true"], withDeny.cwd, {}, { expansionOptions: { maxEntries: 0 } }),
+		).toThrow(/truncated/);
+	});
+
 	it("records the conductor owner label before the image for boot-time orphan sweeps", () => {
 		const policy = dockerPolicy("owner-label");
 		const args = buildDockerRunArgs(policy, ["/bin/true"], policy.cwd, {}, {

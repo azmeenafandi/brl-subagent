@@ -79,8 +79,10 @@ import {
 	derivePolicyExplicitFlags,
 	effectiveMaxDepth,
 	effectiveSessionCostLimit,
+	runtimePolicyFromEffective,
 	type EffectivePolicy,
 	type EvaluatedDispatch,
+	type RunPolicyRuntimeOptions,
 } from "./policy";
 import { formatPresetRestriction, formatToolRestriction } from "./presets";
 import { tightestSessionLimit } from "./budget";
@@ -204,6 +206,8 @@ export interface BackgroundAgentSpawnRequest {
 	maxRunCostUsd?: number;
 	maxTokens?: number;
 	effectiveSessionLimit?: number;
+	/** Policy v2 runtime rules (path denies + DLP) propagated to the session. */
+	policyRuntime?: RunPolicyRuntimeOptions;
 }
 
 /**
@@ -360,6 +364,8 @@ export function createBackgroundPipeline(
 			gitMode: globalParams.resolvedGitMode,
 			gitModeExplicit: globalParams.gitModeExplicit,
 			timeout: globalParams.timeout,
+			...(globalParams.maxRunCostUsd !== undefined ? { maxRunCostUsd: globalParams.maxRunCostUsd } : {}),
+			...(globalParams.maxTokens !== undefined ? { maxTokens: globalParams.maxTokens } : {}),
 			toolOptions: modeExplicit.tools ? globalParams.toolOptions : { tools: [] },
 			outputSchema: globalParams.outputSchema,
 			outputContractActive:
@@ -499,6 +505,8 @@ export function createBackgroundPipeline(
 				gitMode: globalParams.resolvedGitMode,
 				gitModeExplicit: globalParams.gitModeExplicit,
 				timeout: merged.timeout,
+				...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
+				...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
 				toolOptions: merged.toolOptions,
 				model: `${stepModel.provider}/${stepModel.id}`,
 				outputSchema: merged.outputSchema,
@@ -634,6 +642,7 @@ export function createBackgroundPipeline(
 				sandboxNetwork: taskSandboxNetwork,
 				policySnapshot: taskPolicySnapshot,
 				effectiveSessionLimit: taskEffectiveSessionLimit,
+				policyEffective: taskPolicyEffective,
 			} = fanOutTasks[i];
 			// Issue #434: called with the dispatch's `unitShape`, which is
 			// "background" here — a detached unit's deadline is the legitimate
@@ -719,8 +728,15 @@ export function createBackgroundPipeline(
 					sanitizeCwd: merged.effectiveCwd,
 					recoveryPosture: state.config.recovery,
 					effectiveSessionLimit: taskEffectiveSessionLimit,
-					...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
-					...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
+					...((taskPolicyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd) !== undefined
+						? { maxRunCostUsd: taskPolicyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd }
+						: {}),
+					...((taskPolicyEffective?.maxTokens ?? merged.maxTokens) !== undefined
+						? { maxTokens: taskPolicyEffective?.maxTokens ?? merged.maxTokens }
+						: {}),
+					...(runtimePolicyFromEffective(taskPolicyEffective)
+						? { policyRuntime: runtimePolicyFromEffective(taskPolicyEffective) }
+						: {}),
 				});
 			} catch (err) {
 				const message = sanitizeErrorMessage(
@@ -848,6 +864,7 @@ export function createBackgroundPipeline(
 				: {}),
 			...(spawn.maxRunCostUsd !== undefined ? { maxRunCostUsd: spawn.maxRunCostUsd } : {}),
 			...(spawn.maxTokens !== undefined ? { maxTokens: spawn.maxTokens } : {}),
+			...(spawn.policyRuntime ? { policyRuntime: spawn.policyRuntime } : {}),
 		});
 		
 		// -----------------------------------------------------------------
@@ -1294,6 +1311,8 @@ export function createBackgroundPipeline(
 				gitMode: bgResolved.resolvedGitMode,
 				gitModeExplicit: bgResolved.gitModeExplicit,
 				timeout: bgResolved.timeout,
+				...(bgResolved.maxRunCostUsd !== undefined ? { maxRunCostUsd: bgResolved.maxRunCostUsd } : {}),
+				...(bgResolved.maxTokens !== undefined ? { maxTokens: bgResolved.maxTokens } : {}),
 				toolOptions: bgResolved.toolOptions,
 				model: bgModel,
 				outputSchema: bgResolved.outputSchema,
@@ -1439,8 +1458,15 @@ export function createBackgroundPipeline(
 				retryCause: bgIdentity.retryCause,
 				recoveryPosture: state.config.recovery,
 				effectiveSessionLimit: bgEffectiveSessionLimit,
-				...(bgResolved.maxRunCostUsd !== undefined ? { maxRunCostUsd: bgResolved.maxRunCostUsd } : {}),
-				...(bgResolved.maxTokens !== undefined ? { maxTokens: bgResolved.maxTokens } : {}),
+				...((policyEffective.maxRunCostUsd ?? bgResolved.maxRunCostUsd) !== undefined
+					? { maxRunCostUsd: policyEffective.maxRunCostUsd ?? bgResolved.maxRunCostUsd }
+					: {}),
+				...((policyEffective.maxTokens ?? bgResolved.maxTokens) !== undefined
+					? { maxTokens: policyEffective.maxTokens ?? bgResolved.maxTokens }
+					: {}),
+				...(runtimePolicyFromEffective(policyEffective)
+					? { policyRuntime: runtimePolicyFromEffective(policyEffective) }
+					: {}),
 			});
 
 			// Retire-on-retry (O3 fold, decision 2026-10-11): the source interrupted

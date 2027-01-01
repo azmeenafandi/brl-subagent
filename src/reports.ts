@@ -335,8 +335,14 @@ export function buildSecretsExposureReport(
 		severity: "high" | "medium" | "low",
 		source: ComplianceSource,
 		action?: SecretsExposureEntry["action"],
+		extras?: {
+			dedupeSuffix?: string;
+			policyDecision?: "allow" | "deny";
+			dlpAction?: "none" | "audit" | "redact" | "block";
+			dlpMatches?: string[];
+		},
 	): void => {
-		const key = `${file}\x00${run.id}`;
+		const key = `${file}\x00${run.id}\x00${extras?.dedupeSuffix ?? ""}`;
 		if (seen.has(key)) return;
 		seen.add(key);
 		exposures.push({
@@ -346,6 +352,11 @@ export function buildSecretsExposureReport(
 			severity,
 			source,
 			...(action ? { action } : {}),
+			...(extras?.policyDecision ? { policyDecision: extras.policyDecision } : {}),
+			...(extras?.dlpAction ? { dlpAction: extras.dlpAction } : {}),
+			...(extras?.dlpMatches && extras.dlpMatches.length > 0
+				? { dlpMatches: extras.dlpMatches }
+				: {}),
 		});
 	};
 
@@ -378,6 +389,27 @@ export function buildSecretsExposureReport(
 						const check = isSensitiveFile(target);
 						pushExposure(target, run, check.severity ?? "high", "audit", "exec");
 					}
+				}
+			}
+
+			// Issue #739: blocked tool_call path denials and inline DLP hits.
+			for (const entry of entries) {
+				const label = entry.paths?.[0] ?? `tool:${entry.toolName}`;
+				if (entry.policyDecision === "deny") {
+					pushExposure(label, run, "high", "audit", entry.action, {
+						dedupeSuffix: "policy:deny",
+						policyDecision: "deny",
+					});
+				}
+				if (entry.dlpAction && entry.dlpAction !== "none") {
+					const reason = entry.dlpMatches?.join(",") ?? "";
+					pushExposure(label, run, entry.dlpAction === "audit" ? "medium" : "high", "audit", entry.action, {
+						dedupeSuffix: `dlp:${entry.dlpAction}:${reason}`,
+						dlpAction: entry.dlpAction,
+						...(entry.dlpMatches && entry.dlpMatches.length > 0
+							? { dlpMatches: [...entry.dlpMatches] }
+							: {}),
+					});
 				}
 			}
 			continue;

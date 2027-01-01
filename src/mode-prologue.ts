@@ -198,6 +198,8 @@ export function runModePrologue(input: ModePrologueInput): ModePrologueOutcome {
 		gitMode: globalParams.resolvedGitMode,
 		gitModeExplicit: globalParams.gitModeExplicit,
 		timeout: globalParams.timeout,
+		...(globalParams.maxRunCostUsd !== undefined ? { maxRunCostUsd: globalParams.maxRunCostUsd } : {}),
+		...(globalParams.maxTokens !== undefined ? { maxTokens: globalParams.maxTokens } : {}),
 		toolOptions: modeToolOptions,
 		outputSchema: globalParams.outputSchema,
 		outputContractActive:

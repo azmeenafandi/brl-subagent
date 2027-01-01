@@ -21,6 +21,7 @@ import {
 	buildRunPolicySnapshot,
 	effectiveForegroundConcurrency,
 	effectiveSessionCostLimit,
+	runtimePolicyFromEffective,
 	tightestConcurrencyPolicy,
 	type EffectivePolicy,
 	type EvaluatedDispatch,
@@ -769,8 +770,15 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 						...(globalParams.resolvedDryRun && isLeaf ? { dryRun: true } : {}),
 						...(policySnapshot ? { policy: policySnapshot } : {}),
 						effectiveSessionLimit: unit.effectiveSessionLimit,
-						...(unit.merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: unit.merged.maxRunCostUsd } : {}),
-						...(unit.merged.maxTokens !== undefined ? { maxTokens: unit.merged.maxTokens } : {}),
+						...((unit.policyEffective?.maxRunCostUsd ?? unit.merged.maxRunCostUsd) !== undefined
+							? { maxRunCostUsd: unit.policyEffective?.maxRunCostUsd ?? unit.merged.maxRunCostUsd }
+							: {}),
+						...((unit.policyEffective?.maxTokens ?? unit.merged.maxTokens) !== undefined
+							? { maxTokens: unit.policyEffective?.maxTokens ?? unit.merged.maxTokens }
+							: {}),
+						...(runtimePolicyFromEffective(unit.policyEffective)
+							? { policyRuntime: runtimePolicyFromEffective(unit.policyEffective) }
+							: {}),
 					});
 				} catch (err) {
 					releaseReservedSlot();

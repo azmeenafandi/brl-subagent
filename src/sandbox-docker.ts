@@ -41,6 +41,8 @@ import {
 } from "./sandbox-fs";
 import { buildSandboxedEnv, resolveExecutableOnPath, spawnSandboxedProcess, type BwrapPathInspector } from "./sandbox-os";
 import { OUTPUT_CONTRACT_ENV_KEY } from "./output-contract";
+import { expandExistingRepoMatchesStrict, type ExpandRepoMatchesOptions } from "./policy-glob";
+import { POLICY_RUNTIME_ENV_KEY } from "./scratch-spawn";
 import {
 	SANDBOX_POLICY_ENV_KEY,
 	validateDockerImage,
@@ -259,6 +261,8 @@ export function buildDockerRunArgs(
 		inspector?: BwrapPathInspector;
 		/** Conductor identity recorded on the container for boot-time orphan sweeps. */
 		owner?: ProcessOwner;
+		/** Optional expansion limits (tests use this to assert fail-closed truncation). */
+		expansionOptions?: ExpandRepoMatchesOptions;
 	} = {},
 ): string[] {
 	const image = options.image ?? policy.dockerImage;
@@ -313,6 +317,19 @@ export function buildDockerRunArgs(
 		}
 	}
 
+	for (const path of expandExistingRepoMatchesStrict(
+		policy.cwd,
+		policy.deniedWritePaths ?? [],
+		"Docker sandbox",
+		options.expansionOptions ?? {},
+	)) {
+		if (!isInsideAnyRoot(path, mountedRoots)) continue;
+		const kind = inspector.statKind(path);
+		if (kind === "dir" || kind === "file") {
+			args.push("--volume", `${path}:${path}:ro`);
+		}
+	}
+
 	for (const denied of policy.deniedPaths) {
 		if (!isInsideAnyRoot(denied, mountedRoots)) continue;
 		const kind = inspector.statKind(denied);
@@ -323,8 +340,27 @@ export function buildDockerRunArgs(
 		}
 	}
 
+	for (const path of expandExistingRepoMatchesStrict(
+		policy.cwd,
+		policy.deniedReadPaths ?? [],
+		"Docker sandbox",
+		options.expansionOptions ?? {},
+	)) {
+		if (!isInsideAnyRoot(path, mountedRoots)) continue;
+		const kind = inspector.statKind(path);
+		if (kind === "dir") {
+			args.push("--tmpfs", path);
+		} else if (kind === "file") {
+			args.push("--volume", `/dev/null:${path}:ro`);
+		}
+	}
+
 	for (const key of Object.keys(env).sort()) {
-		if (key === SANDBOX_POLICY_ENV_KEY || key === OUTPUT_CONTRACT_ENV_KEY) continue;
+		if (
+			key === SANDBOX_POLICY_ENV_KEY ||
+			key === OUTPUT_CONTRACT_ENV_KEY ||
+			key === POLICY_RUNTIME_ENV_KEY
+		) continue;
 		const val = env[key];
 		if (typeof val === "string") {
 			args.push("--env", `${key}=${val}`);

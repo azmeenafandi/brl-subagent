@@ -109,6 +109,7 @@ import {
 	buildRunPolicySnapshot,
 	effectiveMaxDepth,
 	effectiveSessionCostLimit,
+	runtimePolicyFromEffective,
 	type EffectivePolicy,
 	type EvaluatedDispatch,
 	type RunPolicySnapshot,
@@ -1197,6 +1198,8 @@ function prepareForeground(
 		gitMode: resolvedGitMode,
 		gitModeExplicit,
 		timeout,
+		...(resolvedMaxRunCostUsd !== undefined ? { maxRunCostUsd: resolvedMaxRunCostUsd } : {}),
+		...(resolvedMaxTokens !== undefined ? { maxTokens: resolvedMaxTokens } : {}),
 		toolOptions,
 		outputSchema: resolvedOutputSchema,
 	});
@@ -1492,11 +1495,17 @@ async function runForeground(
 			state,
 			ctx,
 			effectiveSessionLimit: prepared.effectiveSessionLimit,
-			...(prepared.resolvedMaxRunCostUsd !== undefined
-				? { maxRunCostUsd: prepared.resolvedMaxRunCostUsd }
+			...(prepared.policyEffective.maxRunCostUsd !== undefined
+				? { maxRunCostUsd: prepared.policyEffective.maxRunCostUsd }
 				: {}),
-			...(prepared.resolvedMaxTokens !== undefined ? { maxTokens: prepared.resolvedMaxTokens } : {}),
+			...(prepared.policyEffective.maxTokens !== undefined
+				? { maxTokens: prepared.policyEffective.maxTokens }
+				: {}),
 		};
+		const foregroundRuntimePolicy = (() => {
+			const runtime = runtimePolicyFromEffective(prepared.policyEffective);
+			return runtime ? { ...runtime, cwd: childCwd } : undefined;
+		})();
 
 		let result = await runSubagent(
 			childCwd,
@@ -1526,6 +1535,7 @@ async function runForeground(
 					}
 				: undefined,
 			foregroundBudget,
+			foregroundRuntimePolicy,
 		);
 
 		// Auto-retry on timeout
@@ -1588,6 +1598,7 @@ async function runForeground(
 						}
 					: undefined,
 				foregroundBudget,
+				foregroundRuntimePolicy,
 			);
 		}
 

@@ -99,6 +99,9 @@ export const SANDBOX_DIR = "sandbox";
 /** The directory below the root that holds per-run 0o600 output-contract manifests and result sidecars. */
 export const CONTRACTS_DIR = "contracts";
 
+/** The directory below the root that holds per-run 0o600 runtime policy manifests and event sidecars. */
+export const POLICY_DIR = "policy";
+
 /** The directory below the root that holds durable 0o600 workflow checkpoint records. */
 export const WORKFLOWS_DIR = "workflows";
 
@@ -211,6 +214,17 @@ export type ContractResultPathResult = { ok: true; path: string } | ScratchRootE
 /** `ensureContractParent`: `<root>/contracts` created at `0700`. */
 export type EnsureContractParentResult =
 	| { ok: true; root: string; contractsDir: string; created: string[] }
+	| ScratchRootError;
+
+/** `policyManifestPath`: the validated path for one run's `0600` runtime policy manifest. */
+export type PolicyManifestPathResult = { ok: true; path: string } | ScratchRootError;
+
+/** `policyEventsPath`: the validated path for one run's `0600` runtime policy event sidecar. */
+export type PolicyEventsPathResult = { ok: true; path: string } | ScratchRootError;
+
+/** `ensurePolicyParent`: `<root>/policy` created at `0700`. */
+export type EnsurePolicyParentResult =
+	| { ok: true; root: string; policyDir: string; created: string[] }
 	| ScratchRootError;
 
 /** `auditLogPath`: the validated path for one run's append-only 0o600 audit log. */
@@ -995,6 +1009,43 @@ export function ensureContractParent(
 }
 
 /**
+ * Compute `<root>/policy/<runId>.manifest.json` after validating `runId` as one safe path segment.
+ * Does not touch the filesystem.
+ */
+export function policyManifestPath(root: string, runId: string): PolicyManifestPathResult {
+	const badId = checkRunId(runId);
+	if (badId !== undefined) return badId;
+	return { ok: true, path: join(resolve(root), POLICY_DIR, `${runId}.manifest.json`) };
+}
+
+/**
+ * Compute `<root>/policy/<runId>.events.jsonl` after validating `runId` as one safe path segment.
+ * Does not touch the filesystem.
+ */
+export function policyEventsPath(root: string, runId: string): PolicyEventsPathResult {
+	const badId = checkRunId(runId);
+	if (badId !== undefined) return badId;
+	return { ok: true, path: join(resolve(root), POLICY_DIR, `${runId}.events.jsonl`) };
+}
+
+/**
+ * Create `<root>` and `<root>/policy` at `0700` (umask-independent), validating the chain before
+ * and after, so per-run `0600` runtime policy manifests/event sidecars live outside `<runScratchDir>`.
+ */
+export function ensurePolicyParent(
+	root: string,
+	options: { platform?: NodeJS.Platform } = {},
+): EnsurePolicyParentResult {
+	const ensured = ensureChainAndBelow(
+		root,
+		(base) => [join(base, POLICY_DIR)],
+		options.platform ?? process.platform,
+	);
+	if (!ensured.ok) return ensured;
+	return { ok: true, root: ensured.root, policyDir: join(ensured.root, POLICY_DIR), created: ensured.created };
+}
+
+/**
  * Compute `<root>/audit/<runId>.jsonl` after validating `runId` as one safe path segment.
  * Does not touch the filesystem.
  */
@@ -1239,6 +1290,19 @@ export function pruneAuditLogs(root: string, options: PruneAuditLogsOptions = {}
  */
 export function pruneContracts(root: string, options: PruneContractsOptions = {}): PruneResult {
 	return pruneDirectoryFiles(root, CONTRACTS_DIR, isContractFileName, options);
+}
+
+/**
+ * Prune stale runtime policy manifests/event sidecars under `<root>/policy` older than `keepDays`.
+ * Best effort by construction: never throws.
+ */
+export function prunePolicyManifests(root: string, options: PruneContractsOptions = {}): PruneResult {
+	return pruneDirectoryFiles(
+		root,
+		POLICY_DIR,
+		(name) => name.endsWith(".manifest.json") || name.endsWith(".events.jsonl"),
+		options,
+	);
 }
 
 /**

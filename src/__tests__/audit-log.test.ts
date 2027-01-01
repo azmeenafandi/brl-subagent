@@ -180,6 +180,80 @@ describe("createAuditSession — append-only 0o600 JSONL outside the run scratch
 		expect(warns).toEqual([]);
 	});
 
+	it("merges policy annotations into exactly one record per toolCallId for both orderings and scrubs paths", () => {
+		const runId = "run-audit-merge";
+		const session = createAuditSession(runId, {
+			scrubText: (text) => text.replaceAll(/TOK-[0-9]{6}/g, "[REDACTED:tok]"),
+		});
+		session.onToolExecutionStart({
+			toolCallId: "c-early",
+			toolName: "read",
+			args: { path: "TOK-123456" },
+		});
+		session.recordPolicyEvent({
+			kind: "tool_call_deny",
+			toolCallId: "c-early",
+			toolName: "read",
+			action: "read",
+			paths: ["TOK-123456"],
+			policyDecision: "deny",
+		});
+		session.onToolExecutionEnd({
+			toolCallId: "c-early",
+			toolName: "read",
+			result: { details: { exitCode: 1 } },
+			isError: true,
+			durationMs: 4,
+		});
+
+		session.onToolExecutionStart({ toolCallId: "c-late", toolName: "read", args: {} });
+		session.onToolExecutionEnd({
+			toolCallId: "c-late",
+			toolName: "read",
+			result: { details: { exitCode: 0 } },
+			isError: false,
+			durationMs: 5,
+		});
+		session.recordPolicyEvent({
+			kind: "dlp",
+			toolCallId: "c-late",
+			toolName: "read",
+			action: "read",
+			paths: ["TOK-654321"],
+			dlpAction: "redact",
+			dlpMatches: ["tok"],
+		});
+		session.recordPolicyEvent({
+			kind: "tool_call_deny",
+			toolCallId: "c-only",
+			toolName: "read",
+			action: "read",
+			paths: [".env"],
+			policyDecision: "deny",
+		});
+		session.flushIncomplete();
+
+		const entries = readAuditLogFile(session.path!)!;
+		expect(entries.map((entry) => entry.toolCallId)).toEqual(["c-early", "c-late", "c-only"]);
+		for (const id of ["c-early", "c-late", "c-only"]) {
+			expect(entries.filter((entry) => entry.toolCallId === id)).toHaveLength(1);
+		}
+		const early = entries.find((entry) => entry.toolCallId === "c-early")!;
+		expect(early).toMatchObject({ policyDecision: "deny", isError: true, durationMs: 4 });
+		expect(early.paths).toEqual(["[REDACTED:tok]"]);
+		const late = entries.find((entry) => entry.toolCallId === "c-late")!;
+		expect(late).toMatchObject({
+			dlpAction: "redact",
+			dlpMatches: ["tok"],
+			durationMs: 5,
+			isError: false,
+			paths: ["[REDACTED:tok]"],
+		});
+		expect(statSync(session.path!).mode & 0o777).toBe(0o600);
+		expect(readFileSync(session.path!, "utf8")).not.toContain("TOK-123456");
+		expect(readFileSync(session.path!, "utf8")).not.toContain("TOK-654321");
+	});
+
 	it("appends across same-runId sessions (never truncates) and flushes in-flight calls as interrupted", () => {
 		const runId = "run-audit-retry";
 		const first = createAuditSession(runId);

@@ -45,7 +45,13 @@ import {
 	resolveModeModel,
 	validateUnitPrePass,
 } from "./prelude";
-import { buildRunPolicySnapshot, effectiveSessionCostLimit, tightestConcurrencyPolicy, type EffectivePolicy } from "./policy";
+import {
+	buildRunPolicySnapshot,
+	effectiveSessionCostLimit,
+	runtimePolicyFromEffective,
+	tightestConcurrencyPolicy,
+	type EffectivePolicy,
+} from "./policy";
 import { tightestSessionLimit } from "./budget";
 import { buildSubagentPrompt, describePromptMode } from "./prompt";
 import { currentProcessOwner } from "./recovery";
@@ -797,9 +803,17 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 							state,
 							ctx,
 							effectiveSessionLimit: unitEffectiveSessionLimit,
-							...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
-							...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
+							...((unit.policyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd) !== undefined
+								? { maxRunCostUsd: unit.policyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd }
+								: {}),
+							...((unit.policyEffective?.maxTokens ?? merged.maxTokens) !== undefined
+								? { maxTokens: unit.policyEffective?.maxTokens ?? merged.maxTokens }
+								: {}),
 						},
+						(() => {
+							const runtime = runtimePolicyFromEffective(unit.policyEffective);
+							return runtime ? { ...runtime, cwd: childCwd } : undefined;
+						})(),
 					);
 
 					if (worktreeHandle) {
@@ -1342,9 +1356,17 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 						state,
 						ctx,
 						effectiveSessionLimit: unitEffectiveSessionLimit,
-						...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
-						...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
+						...((unit.policyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd) !== undefined
+							? { maxRunCostUsd: unit.policyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd }
+							: {}),
+						...((unit.policyEffective?.maxTokens ?? merged.maxTokens) !== undefined
+							? { maxTokens: unit.policyEffective?.maxTokens ?? merged.maxTokens }
+							: {}),
 					},
+					(() => {
+						const runtime = runtimePolicyFromEffective(unit.policyEffective);
+						return runtime ? { ...runtime, cwd: childCwd } : undefined;
+					})(),
 				);
 
 				if (worktreeHandle) {
@@ -2087,9 +2109,17 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 								state,
 								ctx,
 								effectiveSessionLimit: unitEffectiveSessionLimit,
-								...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
-								...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
+								...((unit?.policyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd) !== undefined
+									? { maxRunCostUsd: unit?.policyEffective?.maxRunCostUsd ?? merged.maxRunCostUsd }
+									: {}),
+								...((unit?.policyEffective?.maxTokens ?? merged.maxTokens) !== undefined
+									? { maxTokens: unit?.policyEffective?.maxTokens ?? merged.maxTokens }
+									: {}),
 							},
+							(() => {
+								const runtime = runtimePolicyFromEffective(unit?.policyEffective);
+								return runtime ? { ...runtime, cwd: childCwd } : undefined;
+							})(),
 						);
 
 						let nodeCommitSha: string | undefined;

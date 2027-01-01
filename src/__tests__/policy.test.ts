@@ -74,6 +74,8 @@ const ALL_FALSE: PolicyExplicitFlags = {
 	gitMode: false,
 	timeout: false,
 	tools: false,
+	maxRunCostUsd: false,
+	maxTokens: false,
 };
 
 function evalInput(
@@ -130,8 +132,8 @@ describe("validatePolicyDocument (strict v1 schema)", () => {
 			expect(result.error).toContain("JSON object");
 		}
 		expect(validatePolicyDocument({}).error).toContain("version");
-		expect(validatePolicyDocument({ version: 2 }).error).toContain("version must be 1");
-		expect(validatePolicyDocument({ version: "1" }).error).toContain("version must be 1");
+		expect(validatePolicyDocument({ version: 3 }).error).toContain("version must be 1 or 2");
+		expect(validatePolicyDocument({ version: "1" }).error).toContain("version must be 1 or 2");
 	});
 
 	it("fails closed on any unknown top-level key (catches typos like minSandox)", () => {
@@ -564,7 +566,7 @@ describe("loadEffectivePolicy (fresh two-tier loader, fail closed)", () => {
 
 	it("falsifier 2b: unknown version, unknown key, and invalid fields fail closed with tier + path", () => {
 		const invalidDocs: Array<Record<string, unknown>> = [
-			{ version: 2 },
+			{ version: 3 },
 			{ version: 1, minSandox: "docker" },
 			{ version: 1, maxTimeoutMs: -5 },
 			{ version: 1, allowedModels: ["bad-pattern"] },
@@ -1458,16 +1460,18 @@ describe("resource-cap helpers and explicit flag derivation", () => {
 			gitMode: false,
 			timeout: false,
 			tools: false,
+			maxRunCostUsd: false,
+			maxTokens: false,
 		});
 		expect(
 			derivePolicyExplicitFlags(
 				{ sandbox: "os", sandboxNetwork: false, gitMode: "branch", timeout: 100, tools: ["read"] },
 				null,
 			),
-		).toEqual({ sandbox: true, sandboxNetwork: true, gitMode: true, timeout: true, tools: true });
+		).toEqual({ sandbox: true, sandboxNetwork: true, gitMode: true, timeout: true, tools: true, maxRunCostUsd: false, maxTokens: false });
 		expect(
 			derivePolicyExplicitFlags({}, { name: "branch", sandbox: "os", sandboxNetwork: true, timeout: 50, tools: ["read"] }),
-		).toEqual({ sandbox: true, sandboxNetwork: true, gitMode: true, timeout: true, tools: true });
+		).toEqual({ sandbox: true, sandboxNetwork: true, gitMode: true, timeout: true, tools: true, maxRunCostUsd: false, maxTokens: false });
 		expect(derivePolicyExplicitFlags({ dryRun: true }, null).gitMode).toBe(true);
 		expect(derivePolicyExplicitFlags({}, null, true).gitMode).toBe(true);
 	});

@@ -1,12 +1,18 @@
-// Purpose: Policy schema types, constants, and strict v1 document validation.
+// Purpose: Policy schema types, constants, and strict v1/v2 document validation.
 
 import { isGitMode, isSandboxMode, type GitMode, type SandboxMode, type SubagentToolOptions } from "./types";
+import { validateDlpConfig, type EffectiveDlpPolicy, type DlpCustomPattern } from "./dlp";
+import { validateGlobPattern } from "./policy-glob";
 
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
 
-export const POLICY_VERSION = 1 as const;
+export const POLICY_VERSION_V1 = 1 as const;
+export const POLICY_VERSION_V2 = 2 as const;
+/** The newest supported policy document version. */
+export const POLICY_VERSION = POLICY_VERSION_V2;
+export type PolicyVersion = 1 | 2;
 
 export type PolicyTier = "host" | "repo";
 
@@ -24,10 +30,16 @@ export type PolicyRuleKey =
 	| "maxTimeoutMs"
 	| "maxCostUsd"
 	| "maxConcurrency"
-	| "maxDepth";
+	| "maxDepth"
+	| "maxRunCostUsd"
+	| "maxTokens"
+	| "deniedReadPaths"
+	| "deniedWritePaths"
+	| "dlp";
 
 export interface PolicyDocument {
-	version: typeof POLICY_VERSION;
+	version: PolicyVersion;
+	// v1 keys
 	minSandbox?: SandboxMode;
 	minSandboxForWrites?: SandboxMode;
 	allowSandboxNetwork?: boolean;
@@ -42,6 +54,17 @@ export interface PolicyDocument {
 	maxCostUsd?: number;
 	maxConcurrency?: number;
 	maxDepth?: number;
+	// v2 keys
+	maxRunCostUsd?: number;
+	maxTokens?: number;
+	deniedReadPaths?: string[];
+	deniedWritePaths?: string[];
+	dlp?: {
+		mode: "audit" | "redact" | "block";
+		builtin?: boolean;
+		customPatterns?: DlpCustomPattern[];
+		allowlistPatterns?: string[];
+	};
 }
 
 export interface PolicyRule<T> {
@@ -70,6 +93,11 @@ export interface EffectivePolicy {
 	maxCostUsd?: PolicyRule<number>;
 	maxConcurrency?: PolicyRule<number>;
 	maxDepth?: PolicyRule<number>;
+	maxRunCostUsd?: PolicyRule<number>;
+	maxTokens?: PolicyRule<number>;
+	deniedReadPaths?: PolicyRule<string[]>;
+	deniedWritePaths?: PolicyRule<string[]>;
+	dlp?: PolicyRule<EffectiveDlpPolicy>;
 }
 
 export interface PolicyExplicitFlags {
@@ -78,6 +106,8 @@ export interface PolicyExplicitFlags {
 	gitMode: boolean;
 	timeout: boolean;
 	tools: boolean;
+	maxRunCostUsd: boolean;
+	maxTokens: boolean;
 }
 
 export interface PolicyApplication {
@@ -99,6 +129,11 @@ export interface RunPolicySnapshot {
 		maxConcurrency?: number;
 		maxDepth?: number;
 		maxTimeoutMs?: number;
+		maxRunCostUsd?: number;
+		maxTokens?: number;
+		deniedReadPaths?: string[];
+		deniedWritePaths?: string[];
+		dlp?: EffectiveDlpPolicy;
 	};
 }
 
@@ -117,7 +152,16 @@ export interface EvaluatedDispatch {
 		maxConcurrency?: PolicyRule<number>;
 		maxDepth?: PolicyRule<number>;
 		maxTimeoutMs?: PolicyRule<number>;
+		maxRunCostUsd?: PolicyRule<number>;
+		maxTokens?: PolicyRule<number>;
 	};
+	/** Effective per-run budget ceilings (explicit caller value or policy-adopted). */
+	maxRunCostUsd?: number;
+	maxTokens?: number;
+	/** Effective Policy v2 runtime rules (host/repo merged). */
+	deniedReadPaths?: string[];
+	deniedWritePaths?: string[];
+	dlp?: EffectiveDlpPolicy;
 	/** Set when policy chose the effective gitMode (not merely accepted an explicit one). */
 	gitModeRule?: { rule: PolicyRuleKey; tier: PolicyTier };
 	/** Policy attribution retained so callers can record/format the result. */
@@ -143,7 +187,7 @@ export const OPAQUE_EXTENSION_TOOLS = "*" as const;
 export const SANDBOX_RANK: Record<SandboxMode, number> = { none: 0, os: 1, docker: 2 };
 export const GIT_MODE_RANK: Record<GitMode, number> = { none: 0, branch: 1, worktree: 2 };
 
-const POLICY_KEYS = new Set<string>([
+const V1_POLICY_KEYS = new Set<string>([
 	"version",
 	"minSandbox",
 	"minSandboxForWrites",
@@ -161,8 +205,18 @@ const POLICY_KEYS = new Set<string>([
 	"maxDepth",
 ]);
 
+const V2_ONLY_POLICY_KEYS = new Set<string>([
+	"maxRunCostUsd",
+	"maxTokens",
+	"deniedReadPaths",
+	"deniedWritePaths",
+	"dlp",
+]);
+
+const POLICY_KEYS = new Set<string>([...V1_POLICY_KEYS, ...V2_ONLY_POLICY_KEYS]);
+
 // ---------------------------------------------------------------------------
-// Schema validation (v1, strict)
+// Schema validation (strict v1/v2)
 // ---------------------------------------------------------------------------
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -270,19 +324,33 @@ function validatePositiveNumberField(
 }
 
 /**
- * Validate a parsed policy document against schema v1. Unknown top-level keys,
- * a missing/wrong version, and any type/range defect are errors (fail closed).
+ * Validate a parsed policy document against schema v1 or v2. Unknown top-level
+ * keys, v2-only keys in a v1 document, a missing/wrong version, and any
+ * type/range defect are errors (fail closed). Repo-tier `dlp.allowlistPatterns`
+ * is rejected at load time so an untrusted repository cannot suppress redaction.
  */
-export function validatePolicyDocument(raw: unknown): ValidatePolicyResult {
+export function validatePolicyDocument(
+	raw: unknown,
+	options: { tier?: PolicyTier } = {},
+): ValidatePolicyResult {
 	if (!isPlainObject(raw)) {
 		return { ok: false, error: "policy document must be a JSON object" };
 	}
 	const errors: string[] = [];
-	for (const key of Object.keys(raw)) {
-		if (!POLICY_KEYS.has(key)) errors.push(`unknown top-level key "${key}"`);
+	const version = raw.version;
+	const versionValid = version === POLICY_VERSION_V1 || version === POLICY_VERSION_V2;
+	if (!versionValid) {
+		errors.push(`version must be 1 or 2 (got ${JSON.stringify(raw.version)})`);
 	}
-	if (raw.version !== POLICY_VERSION) {
-		errors.push(`version must be ${POLICY_VERSION} (got ${JSON.stringify(raw.version)})`);
+	const allowedKeys = version === POLICY_VERSION_V1 ? V1_POLICY_KEYS : POLICY_KEYS;
+	for (const key of Object.keys(raw)) {
+		if (!allowedKeys.has(key)) {
+			if (version === POLICY_VERSION_V1 && V2_ONLY_POLICY_KEYS.has(key)) {
+				errors.push(`unknown top-level key "${key}" in policy version 1 (requires version 2)`);
+			} else {
+				errors.push(`unknown top-level key "${key}"`);
+			}
+		}
 	}
 
 	const minSandbox = validateEnumField(raw, "minSandbox", ["none", "os", "docker"] as const, errors);
@@ -317,9 +385,36 @@ export function validatePolicyDocument(raw: unknown): ValidatePolicyResult {
 	const maxConcurrency = validatePositiveIntegerField(raw, "maxConcurrency", errors, false);
 	const maxDepth = validatePositiveIntegerField(raw, "maxDepth", errors, true);
 
+	const isV2 = version === POLICY_VERSION_V2;
+	let maxRunCostUsd: number | undefined;
+	let maxTokens: number | undefined;
+	let deniedReadPaths: string[] | undefined;
+	let deniedWritePaths: string[] | undefined;
+	let dlp: PolicyDocument["dlp"];
+	if (isV2) {
+		maxRunCostUsd = validatePositiveNumberField(raw, "maxRunCostUsd", errors);
+		maxTokens = validatePositiveIntegerField(raw, "maxTokens", errors, false);
+		deniedReadPaths = validateStringArrayField(raw, "deniedReadPaths", errors, (item) =>
+			validateGlobPattern(item),
+		);
+		if (deniedReadPaths && deniedReadPaths.length === 0) deniedReadPaths = undefined;
+		deniedWritePaths = validateStringArrayField(raw, "deniedWritePaths", errors, (item) =>
+			validateGlobPattern(item),
+		);
+		if (deniedWritePaths && deniedWritePaths.length === 0) deniedWritePaths = undefined;
+		if (raw.dlp !== undefined) {
+			const validated = validateDlpConfig(raw.dlp, { ...(options.tier ? { tier: options.tier } : {}) });
+			if (!validated.ok || !validated.value) {
+				errors.push(validated.error ?? "dlp is invalid");
+			} else {
+				dlp = validated.value;
+			}
+		}
+	}
+
 	if (errors.length > 0) return { ok: false, error: errors.join("; ") };
 	const doc: PolicyDocument = {
-		version: POLICY_VERSION,
+		version: version as PolicyVersion,
 		...(minSandbox !== undefined ? { minSandbox } : {}),
 		...(minSandboxForWrites !== undefined ? { minSandboxForWrites } : {}),
 		...(allowSandboxNetwork !== undefined ? { allowSandboxNetwork } : {}),
@@ -334,6 +429,11 @@ export function validatePolicyDocument(raw: unknown): ValidatePolicyResult {
 		...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
 		...(maxConcurrency !== undefined ? { maxConcurrency } : {}),
 		...(maxDepth !== undefined ? { maxDepth } : {}),
+		...(maxRunCostUsd !== undefined ? { maxRunCostUsd } : {}),
+		...(maxTokens !== undefined ? { maxTokens } : {}),
+		...(deniedReadPaths !== undefined ? { deniedReadPaths } : {}),
+		...(deniedWritePaths !== undefined ? { deniedWritePaths } : {}),
+		...(dlp !== undefined ? { dlp } : {}),
 	};
 	return { ok: true, doc };
 }

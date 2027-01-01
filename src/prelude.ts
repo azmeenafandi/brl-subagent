@@ -104,7 +104,7 @@ export function rejection(text: string): ToolResult<undefined> {
 /** The caller-declared fields used to derive policy explicitness. */
 export type PolicyExplicitParams = Pick<
 	DelegateTaskParams,
-	"sandbox" | "sandboxNetwork" | "gitMode" | "timeout" | "tools" | "dryRun"
+	"sandbox" | "sandboxNetwork" | "gitMode" | "timeout" | "tools" | "dryRun" | "maxRunCostUsd" | "maxTokens"
 >;
 
 /**
@@ -159,6 +159,9 @@ export interface EvaluatePolicyInput {
 	gitMode: GitMode;
 	gitModeExplicit?: boolean;
 	timeout: number | undefined;
+	/** Resolved caller/preset per-run budget caps (before policy ceilings). */
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 	toolOptions?: SubagentToolOptions;
 	model?: string;
 	/** Resolved output contract schema; only when present is the internal `submit_output` sink exempt from allowedTools. */
@@ -188,6 +191,8 @@ export function evaluatePolicyForDispatch(
 		gitMode: base.gitMode || input.explicit?.gitMode === true,
 		timeout: base.timeout || input.explicit?.timeout === true,
 		tools: base.tools || input.explicit?.tools === true,
+		maxRunCostUsd: base.maxRunCostUsd || input.explicit?.maxRunCostUsd === true,
+		maxTokens: base.maxTokens || input.explicit?.maxTokens === true,
 	};
 	const result = evaluateDispatchPolicy({
 		policy,
@@ -198,6 +203,8 @@ export function evaluatePolicyForDispatch(
 		gitMode: input.gitMode,
 		timeout: input.timeout,
 		declaredTimeout: input.timeout ?? input.params.timeout ?? input.preset?.timeout,
+		...(input.maxRunCostUsd !== undefined ? { maxRunCostUsd: input.maxRunCostUsd } : {}),
+		...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
 		toolOptions: input.toolOptions,
 		model: input.model,
 		outputSchema: input.outputSchema,
@@ -243,6 +250,8 @@ export interface UnitPolicyAtCwdInput {
 	gitMode: GitMode;
 	gitModeExplicit?: boolean;
 	timeout: number | undefined;
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 	toolOptions?: SubagentToolOptions;
 	model?: string;
 	/** Resolved output contract schema for this unit (exempts only the real internal sink). */
@@ -273,6 +282,8 @@ export function evaluateUnitPolicyAtCwd(input: UnitPolicyAtCwdInput): UnitPolicy
 		explicit: {
 			timeout: baseFlags.timeout || input.timeout !== undefined,
 			tools: baseFlags.tools || input.toolOptions?.tools !== undefined,
+			maxRunCostUsd: baseFlags.maxRunCostUsd || input.maxRunCostUsd !== undefined,
+			maxTokens: baseFlags.maxTokens || input.maxTokens !== undefined,
 		},
 		shape: input.shape,
 		isBackground: input.isBackground,
@@ -281,6 +292,8 @@ export function evaluateUnitPolicyAtCwd(input: UnitPolicyAtCwdInput): UnitPolicy
 		gitMode: input.gitMode,
 		gitModeExplicit: input.gitModeExplicit,
 		timeout: input.timeout,
+		...(input.maxRunCostUsd !== undefined ? { maxRunCostUsd: input.maxRunCostUsd } : {}),
+		...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
 		toolOptions: input.toolOptions,
 		model: input.model,
 		outputSchema: input.outputSchema,
@@ -1052,6 +1065,8 @@ export function validateUnitPrePass<U, M extends UnitPrePassSource>(
 				gitMode: policyContext.gitMode,
 				gitModeExplicit: policyContext.gitModeExplicit,
 				timeout: merged.timeout,
+				...(merged.maxRunCostUsd !== undefined ? { maxRunCostUsd: merged.maxRunCostUsd } : {}),
+				...(merged.maxTokens !== undefined ? { maxTokens: merged.maxTokens } : {}),
 				toolOptions: merged.toolOptions,
 				model: undefined,
 				outputSchema: merged.outputSchema,
