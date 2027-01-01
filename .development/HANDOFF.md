@@ -4,9 +4,9 @@
 > History: `.development/HANDOFF-ARCHIVE-*` and `.development/FRICTION_LOG.md` — never re-read it.
 
 ## STATE
-Verified: aef2e23 (2027-01-01)
-In flight: issue #739 (Policy v2) — PR #743 reviewed approve at 5d00f3c; awaiting user gate (review-743-r5)
-Next action: #739 (open) — await user approval to run merge gate on PR #743
+Verified: 53d2e7c (2027-01-01)
+In flight: nothing — PR #743 merged; issue #739 closed; release checkpoint pending
+Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
