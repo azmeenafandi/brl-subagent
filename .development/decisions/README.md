@@ -45,8 +45,9 @@ _Generated from each `.development/decisions/NNNN-*.md` record by `npm run docs:
 | 0035 | [Typed Output Contracts (`outputSchema`)](./0035-typed-output-contracts.md) | Accepted | 2026-12-25 |
 | 0036 | [Durable Background Workflows & Worktree Chaining](./0036-durable-background-workflows.md) | Accepted | 2026-12-26 |
 | 0037 | [Policy v2 — Repo-Local Path Denies, Per-Run Budget Ceilings, and Inline DLP Redaction](./0037-policy-v2-runtime-enforcement.md) | Accepted | 2026-12-27 |
+| 0038 | [Zero-Dependency OpenTelemetry (OTel GenAI) OTLP/HTTP Export and W3C Traceparent Propagation](./0038-otel-genai-observability.md) | Accepted | 2027-01-01 |
 
-**37 decisions** — every one is listed because a record without a heading/Status/Date fails CI.
+**38 decisions** — every one is listed because a record without a heading/Status/Date fails CI.
 
 <!-- END GENERATED: adr-index -->
 
