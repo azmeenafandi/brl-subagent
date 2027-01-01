@@ -173,6 +173,8 @@ function parseDlpGroupAlternatives(pattern: string, state: DlpParseState): DlpRe
 		if (quantifier) {
 			if (atom.kind === "anchor") dlpParseError("quantifier applied to an anchor");
 			state.i += quantifier.length;
+			// A single trailing `?` is a lazy modifier, not a second quantifier.
+			if (pattern[state.i] === "?") state.i += 1;
 			if (peekDlpQuantifier(pattern, state.i)) {
 				throw new DlpRegexSafetyError("must not use consecutive quantifiers");
 			}
@@ -271,11 +273,17 @@ function parseDlpEscape(pattern: string, state: DlpParseState, inClass: boolean)
 		}
 		case "k":
 			if (pattern[state.i] === "<") {
-				const close = pattern.indexOf(">", state.i + 1);
-				if (close === -1) dlpParseError("unterminated named backreference");
-				state.i = close + 1;
+				throw new DlpRegexSafetyError("must not use backreferences");
 			}
-			return { kind: "charset", set: unknownDlpCharSet() };
+			return { kind: "literal", char: "k" };
+		case "c": {
+			const letter = pattern[state.i];
+			if (letter !== undefined && /[A-Za-z]/.test(letter)) {
+				state.i += 1;
+				return { kind: "literal", char: String.fromCharCode(letter.toUpperCase().charCodeAt(0) & 0x1f) };
+			}
+			return { kind: "literal", char: "c" };
+		}
 		case "u":
 			return parseHexEscape(pattern, state, 4, "u");
 		case "x":
@@ -525,40 +533,124 @@ function findUnsafeQuantifier(node: DlpRegexNode): string | undefined {
 	return undefined;
 }
 
-function isUnboundedQuantifier(node: DlpRegexNode): boolean {
-	return node.kind === "quant" && node.max === Number.POSITIVE_INFINITY;
+interface DlpLengthRange {
+	min: number;
+	max: number;
 }
 
-function sequenceHasAdjacentAmbiguousQuantifiers(sequence: readonly DlpRegexNode[]): boolean {
-	let previous: DlpRegexNode | undefined;
+function multiplyLength(value: number, factor: number): number {
+	if (value === 0 || factor === 0) return 0;
+	if (value === Number.POSITIVE_INFINITY || factor === Number.POSITIVE_INFINITY) {
+		return Number.POSITIVE_INFINITY;
+	}
+	return value * factor;
+}
+
+function sequenceLengthRange(sequence: readonly DlpRegexNode[]): DlpLengthRange {
+	let min = 0;
+	let max = 0;
 	for (const node of sequence) {
-		if (node.kind === "anchor" || (node.kind === "group" && node.lookaround)) continue;
-		if (isUnboundedQuantifier(node)) {
-			if (previous !== undefined && isUnboundedQuantifier(previous)) {
-				const previousFirst = firstCharsOfNode(previous);
-				const currentFirst = firstCharsOfNode(node);
-				if (previousFirst && currentFirst && charSetsOverlap(previousFirst, currentFirst)) {
-					return true;
-				}
+		const range = nodeLengthRange(node);
+		min += range.min;
+		max += range.max;
+	}
+	return { min, max };
+}
+
+function nodeLengthRange(node: DlpRegexNode): DlpLengthRange {
+	switch (node.kind) {
+		case "anchor":
+			return { min: 0, max: 0 };
+		case "literal":
+		case "charset":
+			return { min: 1, max: 1 };
+		case "quant": {
+			const child = nodeLengthRange(node.child);
+			return {
+				min: multiplyLength(child.min, node.min),
+				max: multiplyLength(child.max, node.max),
+			};
+		}
+		case "group": {
+			if (node.lookaround) return { min: 0, max: 0 };
+			let min = Number.POSITIVE_INFINITY;
+			let max = 0;
+			for (const alternative of node.alternatives) {
+				const range = sequenceLengthRange(alternative);
+				min = Math.min(min, range.min);
+				max = Math.max(max, range.max);
 			}
-			previous = node;
-		} else {
-			previous = undefined;
+			return { min, max };
 		}
 	}
-	return false;
+}
+
+interface DlpAdjacencyState {
+	violation: boolean;
+	/** First-char sets of preceding variable-length nodes reachable through nullable nodes. */
+	active: DlpCharSet[];
+}
+
+function analyzeAdjacentNode(node: DlpRegexNode, active: readonly DlpCharSet[]): DlpAdjacencyState {
+	switch (node.kind) {
+		case "anchor":
+			return { violation: false, active: [...active] };
+		case "literal":
+		case "charset":
+			// A fixed single-character atom breaks adjacency.
+			return { violation: false, active: [] };
+		case "group": {
+			if (node.lookaround) {
+				for (const alternative of node.alternatives) {
+					const result = analyzeAdjacentSequence(alternative, []);
+					if (result.violation) return result;
+				}
+				// Lookarounds are zero-width and do not consume, so preceding
+				// variable-length quantifiers remain reachable after them.
+				return { violation: false, active: [...active] };
+			}
+			const merged: DlpCharSet[] = [];
+			for (const alternative of node.alternatives) {
+				const result = analyzeAdjacentSequence(alternative, active);
+				if (result.violation) return result;
+				merged.push(...result.active);
+			}
+			return { violation: false, active: merged };
+		}
+		case "quant": {
+			// Nested quantifiers are rejected elsewhere; still check any inner
+			// sequence (e.g. a quantified group's alternatives) for adjacency.
+			const inner = analyzeAdjacentNode(node.child, []);
+			if (inner.violation) return inner;
+			const range = nodeLengthRange(node);
+			const variable = range.min < range.max;
+			const currentFirst = firstCharsOfNode(node) ?? unknownDlpCharSet();
+			if (variable && active.some((previous) => charSetsOverlap(previous, currentFirst))) {
+				return { violation: true, active: [...active] };
+			}
+			if (range.min === 0) {
+				return { violation: false, active: variable ? [...active, currentFirst] : [...active] };
+			}
+			return { violation: false, active: variable ? [currentFirst] : [] };
+		}
+	}
+}
+
+function analyzeAdjacentSequence(
+	sequence: readonly DlpRegexNode[],
+	activeIn: readonly DlpCharSet[],
+): DlpAdjacencyState {
+	let active = [...activeIn];
+	for (const node of sequence) {
+		const result = analyzeAdjacentNode(node, active);
+		if (result.violation) return result;
+		active = result.active;
+	}
+	return { violation: false, active };
 }
 
 function findAdjacentAmbiguousQuantifiers(node: DlpRegexNode): boolean {
-	if (node.kind === "group") {
-		return node.alternatives.some(
-			(sequence) =>
-				sequenceHasAdjacentAmbiguousQuantifiers(sequence) ||
-				sequence.some(findAdjacentAmbiguousQuantifiers),
-		);
-	}
-	if (node.kind === "quant") return findAdjacentAmbiguousQuantifiers(node.child);
-	return false;
+	return analyzeAdjacentNode(node, []).violation;
 }
 
 /**

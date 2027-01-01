@@ -501,7 +501,10 @@ describe("Policy v2 review-round fixes", () => {
 		expect(validateDlpPattern("(a|a)")).toContain("duplicate");
 		expect(validateDlpPattern("(a|)+")).toContain("overlapping");
 		expect(validateDlpPattern("a**")).toContain("consecutive");
-		expect(validateDlpPattern("a+?")).toContain("consecutive");
+		expect(validateDlpPattern("a+?")).toBeUndefined();
+		expect(validateDlpPattern("a??")).toBeUndefined();
+		expect(validateDlpPattern("secret=.*?$")).toBeUndefined();
+		expect(validateDlpPattern("token=[A-Za-z0-9]+?;")).toBeUndefined();
 		// Invalid syntax is still rejected fail-closed.
 		expect(validateDlpPattern("(")).toContain("not a valid");
 	});
@@ -531,6 +534,29 @@ describe("Policy v2 review-round fixes", () => {
 			"[A-Za-z0-9_-]{20,}",
 			"\\d{4}-\\d{2}-\\d{2}",
 		]) {
+			expect(validateDlpPattern(pattern), pattern).toBeUndefined();
+		}
+	});
+
+	it("rejects residual DLP ReDoS bypasses and benign lazy quantifiers fail closed", () => {
+		const unsafe = [
+			`${`a?`.repeat(20)}a+$`,
+			`${`[a-z]?`.repeat(20)}[a-z]+$`,
+			`${`a{1,2}`.repeat(15)}b`,
+			`${`(a+)`.repeat(6)}$`,
+			"a+b?a+$",
+			"a+(?:x)?a+$",
+			"a+b*a+$",
+			"(\\n|\\cJ)+$",
+			"(\\x01|\\cA)+$",
+			"(?<a>a+)\\k<a>+$",
+		];
+		for (const pattern of unsafe) {
+			const defect = validateDlpPattern(pattern);
+			expect(defect, pattern).toBeDefined();
+			expect(defect, pattern).toMatch(/adjacent|duplicate|overlapping|backreferences/);
+		}
+		for (const pattern of ["secret=.*?$", "token=[A-Za-z0-9]+?;", "a+?", "a??", "a{1,2}?"]) {
 			expect(validateDlpPattern(pattern), pattern).toBeUndefined();
 		}
 	});
