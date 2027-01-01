@@ -568,12 +568,20 @@ function evaluatePathDenySandbox(
 	explicitSandbox: boolean,
 	applied: PolicyApplication[],
 ): RuleOutcome<SandboxMode> {
-	const ruleKey: PolicyRuleKey | undefined = policy.deniedReadPaths
+	const readRule =
+		policy.deniedReadPaths && policy.deniedReadPaths.value.length > 0
+			? policy.deniedReadPaths
+			: undefined;
+	const writeRule =
+		!readRule && policy.deniedWritePaths && policy.deniedWritePaths.value.length > 0
+			? policy.deniedWritePaths
+			: undefined;
+	const ruleKey: PolicyRuleKey | undefined = readRule
 		? "deniedReadPaths"
-		: policy.deniedWritePaths
+		: writeRule
 			? "deniedWritePaths"
 			: undefined;
-	const rule = ruleKey === "deniedReadPaths" ? policy.deniedReadPaths : policy.deniedWritePaths;
+	const rule = readRule ?? writeRule;
 	if (!ruleKey || !rule) return { ok: true, value: sandbox };
 	if (sandbox !== "none") return { ok: true, value: sandbox };
 	const toolset = effectiveToolset(toolOptions);
@@ -738,8 +746,12 @@ export function evaluateDispatchPolicy(input: EvaluateDispatchPolicyInput): Poli
 			? { maxRunCostUsd: maxRunCostUsdOutcome.value }
 			: {}),
 		...(maxTokensOutcome.value !== undefined ? { maxTokens: maxTokensOutcome.value } : {}),
-		...(policy.deniedReadPaths ? { deniedReadPaths: policy.deniedReadPaths.value } : {}),
-		...(policy.deniedWritePaths ? { deniedWritePaths: policy.deniedWritePaths.value } : {}),
+		...(policy.deniedReadPaths && policy.deniedReadPaths.value.length > 0
+			? { deniedReadPaths: policy.deniedReadPaths.value }
+			: {}),
+		...(policy.deniedWritePaths && policy.deniedWritePaths.value.length > 0
+			? { deniedWritePaths: policy.deniedWritePaths.value }
+			: {}),
 		...(policy.dlp ? { dlp: policy.dlp.value } : {}),
 		...(gitOutcome.value.gitModeRule ? { gitModeRule: gitOutcome.value.gitModeRule } : {}),
 		policy,

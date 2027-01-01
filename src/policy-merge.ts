@@ -77,11 +77,15 @@ function mergeDenylist<T extends string>(
 	repo: PolicyRule<T[]> | undefined,
 	keyOf: (item: T) => string = (item) => item,
 ): PolicyRule<T[]> | undefined {
-	if (!host) return repo ? { value: dedupeBy(repo.value, keyOf), tier: "repo" } : undefined;
-	if (!repo) return { value: dedupeBy(host.value, keyOf), tier: "host" };
-	const hostUnique = dedupeBy(host.value, keyOf);
+	// An empty denylist is absent, never an active rule: `{ value: [], tier }`
+	// must not shadow a non-empty sibling rule or trigger sandbox promotion.
+	const hostRule = host && host.value.length > 0 ? host : undefined;
+	const repoRule = repo && repo.value.length > 0 ? repo : undefined;
+	if (!hostRule) return repoRule ? { value: dedupeBy(repoRule.value, keyOf), tier: "repo" } : undefined;
+	if (!repoRule) return { value: dedupeBy(hostRule.value, keyOf), tier: "host" };
+	const hostUnique = dedupeBy(hostRule.value, keyOf);
 	const hostKeys = new Set(hostUnique.map(keyOf));
-	const repoUnique = dedupeBy(repo.value, keyOf).filter((item) => !hostKeys.has(keyOf(item)));
+	const repoUnique = dedupeBy(repoRule.value, keyOf).filter((item) => !hostKeys.has(keyOf(item)));
 	return {
 		value: [...hostUnique, ...repoUnique],
 		tier: repoUnique.length > 0 ? "repo" : "host",

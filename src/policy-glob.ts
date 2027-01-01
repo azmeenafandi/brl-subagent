@@ -1,6 +1,6 @@
 // Purpose: Pure repo-relative glob matching, canonical path resolution, and denied-path expansion for Policy v2.
 
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, type Dirent } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** Normalize a repo-relative glob pattern to POSIX separators (no leading "./" or "/"). */
@@ -26,6 +26,20 @@ export function validateGlobPattern(pattern: string): string | undefined {
 	return undefined;
 }
 
+export interface GlobMatchOptions {
+	/** Override filesystem case sensitivity; defaults to platform detection (darwin/win32). */
+	caseInsensitive?: boolean;
+}
+
+/** True when the host filesystem is expected to match paths case-insensitively. */
+export function isCaseInsensitiveGlobPlatform(platform: NodeJS.Platform = process.platform): boolean {
+	return platform === "darwin" || platform === "win32";
+}
+
+function resolveGlobCaseInsensitive(options?: GlobMatchOptions): boolean {
+	return options?.caseInsensitive ?? isCaseInsensitiveGlobPlatform();
+}
+
 function escapeRegExpChar(ch: string): string {
 	return /[.+^${}()|[\]\\]/.test(ch) ? `\\${ch}` : ch;
 }
@@ -33,15 +47,17 @@ function escapeRegExpChar(ch: string): string {
 const globRegExpCache = new Map<string, RegExp>();
 
 /** Compile one normalized repo-relative glob into a RegExp over POSIX relative paths (cached). */
-export function globToRegExp(pattern: string): RegExp {
+export function globToRegExp(pattern: string, options: GlobMatchOptions = {}): RegExp {
 	const normalized = normalizeGlobPattern(pattern);
-	const cached = globRegExpCache.get(normalized);
+	const caseInsensitive = resolveGlobCaseInsensitive(options);
+	const cacheKey = `${caseInsensitive ? "i" : "s"}:${normalized}`;
+	const cached = globRegExpCache.get(cacheKey);
 	if (cached) return cached;
 	const noSlash = !normalized.includes("/");
 	const body = globBodyToRegExpSource(normalized);
 	const prefix = noSlash && normalized !== "**" ? "(?:^|/)" : "^";
-	const compiled = new RegExp(`${prefix}${body}$`);
-	globRegExpCache.set(normalized, compiled);
+	const compiled = new RegExp(`${prefix}${body}$`, caseInsensitive ? "i" : "");
+	globRegExpCache.set(cacheKey, compiled);
 	return compiled;
 }
 
@@ -81,9 +97,76 @@ export function globBodyToRegExpSource(normalizedPattern: string): string {
 	return out;
 }
 
+const POSIX_ERE_META = /[.*+?^${}()|[\]\\]/;
+
+/** One POSIX ERE literal character (optionally expanded to a case-insensitive class). */
+function posixEreLiteralChar(ch: string, caseInsensitive: boolean): string {
+	if (caseInsensitive && /[A-Za-z]/.test(ch)) {
+		return `[${ch.toLowerCase()}${ch.toUpperCase()}]`;
+	}
+	return POSIX_ERE_META.test(ch) ? `\\${ch}` : ch;
+}
+
+/** Escape a plain string for interpolation into a POSIX ERE (Seatbelt regex). */
+export function escapePosixEreLiteral(value: string, options: GlobMatchOptions = {}): string {
+	const caseInsensitive = options.caseInsensitive ?? isCaseInsensitiveGlobPlatform();
+	let out = "";
+	for (const ch of value) out += posixEreLiteralChar(ch, caseInsensitive);
+	return out;
+}
+
+/**
+ * The POSIX ERE source body for a normalized glob (`*`, `**`, `?`; dotfiles are
+ * matched). Unlike {@link globBodyToRegExpSource}, this emits no JS-only
+ * non-capturing groups — only constructs accepted by `REG_EXTENDED` — and can
+ * expand letters into `[aA]` classes for case-insensitive Seatbelt matching.
+ */
+export function globBodyToPosixEreSource(
+	normalizedPattern: string,
+	options: GlobMatchOptions = {},
+): string {
+	const caseInsensitive = resolveGlobCaseInsensitive(options);
+	let out = "";
+	for (let i = 0; i < normalizedPattern.length; ) {
+		if (normalizedPattern.startsWith("/**", i) && i + 3 === normalizedPattern.length) {
+			out += "(/.*)?";
+			i += 3;
+			continue;
+		}
+		const ch = normalizedPattern[i];
+		if (ch === "*") {
+			if (normalizedPattern[i + 1] === "*") {
+				if (normalizedPattern[i + 2] === "/") {
+					out += "(.*/)?";
+					i += 3;
+					continue;
+				}
+				out += ".*";
+				i += 2;
+				continue;
+			}
+			out += "[^/]*";
+			i += 1;
+			continue;
+		}
+		if (ch === "?") {
+			out += "[^/]";
+			i += 1;
+			continue;
+		}
+		out += posixEreLiteralChar(ch, caseInsensitive);
+		i += 1;
+	}
+	return out;
+}
+
 /** True when `relativePath` matches the repo-relative glob `pattern`. */
-export function globMatches(pattern: string, relativePath: string): boolean {
-	return globToRegExp(pattern).test(normalizeCandidatePath(relativePath));
+export function globMatches(
+	pattern: string,
+	relativePath: string,
+	options: GlobMatchOptions = {},
+): boolean {
+	return globToRegExp(pattern, options).test(normalizeCandidatePath(relativePath));
 }
 
 function normalizeCandidatePath(candidate: string): string {
@@ -97,10 +180,11 @@ function normalizeCandidatePath(candidate: string): string {
 export function matchesAnyGlob(
 	patterns: readonly string[],
 	relativePath: string,
+	options: GlobMatchOptions = {},
 ): string | undefined {
 	const normalized = normalizeCandidatePath(relativePath);
 	for (const pattern of patterns) {
-		if (globToRegExp(pattern).test(normalized)) return pattern;
+		if (globToRegExp(pattern, options).test(normalized)) return pattern;
 	}
 	return undefined;
 }
@@ -160,15 +244,19 @@ export interface RepoPathResolution {
 
 export function resolveRepoPath(cwd: string, rawPath: string): RepoPathResolution {
 	const root = resolve(cwd);
+	// `cwd` itself may live under a symlinked ancestor (macOS /tmp -> /private/tmp,
+	// /var/folders, symlinked Linux workspaces). Compare canonical paths against
+	// the canonical root so such a cwd does not flag every file as an escape.
+	const canonicalRoot = resolveCanonicalWithTail(root).canonical;
 	const lexical = isAbsolute(rawPath) ? resolve(rawPath) : resolve(root, rawPath);
 	const { canonical } = resolveCanonicalWithTail(lexical);
 	const lexicalInside = isInsideOrEqual(root, lexical);
-	const canonicalInside = isInsideOrEqual(root, canonical);
+	const canonicalInside = isInsideOrEqual(canonicalRoot, canonical);
 	return {
 		lexical,
 		...(lexicalInside ? { lexicalRelative: relative(root, lexical).split(sep).join("/") } : {}),
 		canonical,
-		...(canonicalInside ? { canonicalRelative: relative(root, canonical).split(sep).join("/") } : {}),
+		...(canonicalInside ? { canonicalRelative: relative(canonicalRoot, canonical).split(sep).join("/") } : {}),
 		symlinkEscape: lexicalInside && !canonicalInside,
 	};
 }
@@ -182,43 +270,55 @@ export interface DeniedPathMatch {
 
 /**
  * Evaluate whether `rawPath` is denied by repo-relative globs: matches both the
- * lexical and canonical repo-relative paths, and rejects symlinks that escape
- * the repository root.
+ * lexical and canonical repo-relative paths plus the canonical basename for
+ * symlink/outside targets. Symlinks resolving inside approved read-only roots
+ * (`worktreeShare`, `sandboxReadOnlyPaths`) are therefore allowed unless their
+ * lexical path or target basename matches a denied glob.
  */
 export function checkDeniedRepoPath(
 	cwd: string,
 	rawPath: string,
 	patterns: readonly string[],
+	options: GlobMatchOptions = {},
 ): DeniedPathMatch {
 	if (patterns.length === 0) return { denied: false };
 	if (!rawPath || rawPath.includes("\0")) {
-		return { denied: true, rule: patterns[0], reason: "path is empty or contains a NUL byte" };
+		return { denied: true, reason: "path is empty or contains a NUL byte" };
 	}
 	const resolved = resolveRepoPath(cwd, rawPath);
-	if (resolved.symlinkEscape) {
-		return {
-			denied: true,
-			rule: patterns[0],
-			reason: "path resolves outside the repository root through a symbolic link",
-			...(resolved.lexicalRelative ? { relative: resolved.lexicalRelative } : {}),
-		};
-	}
 	if (resolved.lexicalRelative !== undefined) {
-		const match = matchesAnyGlob(patterns, resolved.lexicalRelative);
+		const match = matchesAnyGlob(patterns, resolved.lexicalRelative, options);
 		if (match !== undefined) {
 			return { denied: true, rule: match, relative: resolved.lexicalRelative };
 		}
 	}
 	if (resolved.canonicalRelative !== undefined) {
-		const match = matchesAnyGlob(patterns, resolved.canonicalRelative);
+		const match = matchesAnyGlob(patterns, resolved.canonicalRelative, options);
 		if (match !== undefined) {
 			return { denied: true, rule: match, relative: resolved.canonicalRelative };
+		}
+	} else {
+		// Target is outside the repository root (or is a symlink escaping it):
+		// still match the target basename against denied globs so a symlink to a
+		// denied credential file cannot bypass the lexical check, while an
+		// unrelated outside symlink (e.g. worktreeShare) stays allowed.
+		const targetBase = basename(resolved.canonical);
+		const match = matchesAnyGlob(patterns, targetBase, options);
+		if (match !== undefined) {
+			return {
+				denied: true,
+				rule: match,
+				...(resolved.symlinkEscape
+					? { reason: "path resolves outside the repository root through a symbolic link" }
+					: {}),
+				relative: resolved.lexicalRelative ?? targetBase,
+			};
 		}
 	}
 	return { denied: false };
 }
 
-export interface ExpandRepoMatchesOptions {
+export interface ExpandRepoMatchesOptions extends GlobMatchOptions {
 	maxEntries?: number;
 	maxDepth?: number;
 }
@@ -228,10 +328,124 @@ export interface ExpandRepoMatchesResult {
 	truncated: boolean;
 }
 
+export interface SearchTouchesDeniedOptions extends GlobMatchOptions {
+	maxEntries?: number;
+	maxDepth?: number;
+}
+
+interface RepoWalkEntry {
+	full: string;
+	rel: string;
+	dirent: Dirent;
+	depth: number;
+}
+
+type RepoWalkDecision = "continue" | "stop" | "skip-descend" | void;
+
+interface RepoWalkOptions {
+	maxEntries?: number;
+	maxDepth?: number;
+	/** Decided before an entry is counted; false prunes the entry (and subtree for dirs). */
+	shouldConsider?: (entry: RepoWalkEntry) => boolean;
+	onEntry: (entry: RepoWalkEntry) => RepoWalkDecision;
+}
+
+interface RepoWalkResult {
+	truncated: boolean;
+}
+
+/**
+ * The ONE shared repository tree walker used by both spawn-time expansion and
+ * search-root checks. Never follows directory symlinks. Exhaustive by default
+ * (no artificial entry/depth truncation); `truncated` reports a caller-supplied
+ * limit (or an unrestorable depth boundary) so callers can fail closed.
+ */
+function walkRepoTree(root: string, startDir: string, options: RepoWalkOptions): RepoWalkResult {
+	const maxEntries = options.maxEntries ?? Number.POSITIVE_INFINITY;
+	const maxDepth = options.maxDepth ?? Number.POSITIVE_INFINITY;
+	let visited = 0;
+	let truncated = false;
+	let stopped = false;
+
+	const walk = (dir: string, depth: number): void => {
+		if (truncated || stopped) return;
+		let entries: Dirent[];
+		try {
+			entries = readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const dirent of entries) {
+			if (truncated || stopped) return;
+			const full = join(dir, dirent.name);
+			const rel = relative(root, full).split(sep).join("/");
+			const entry: RepoWalkEntry = { full, rel, dirent, depth };
+			if (options.shouldConsider && !options.shouldConsider(entry)) continue;
+			visited += 1;
+			if (visited > maxEntries) {
+				truncated = true;
+				return;
+			}
+			const decision = options.onEntry(entry);
+			if (decision === "stop") {
+				stopped = true;
+				return;
+			}
+			if (decision === "skip-descend") continue;
+			if (dirent.isDirectory()) {
+				if (depth + 1 > maxDepth) {
+					truncated = true;
+					return;
+				}
+				walk(full, depth + 1);
+			}
+		}
+	};
+
+	walk(startDir, 0);
+	return { truncated };
+}
+
+/**
+ * The leading directory segments a glob can require: everything before the
+ * first wildcard segment. An empty result means the glob may match at any depth.
+ */
+function globStaticDirPrefix(pattern: string): string[] {
+	const normalized = normalizeGlobPattern(pattern);
+	const segments = normalized.split("/");
+	if (segments.length === 1) return [];
+	const prefix: string[] = [];
+	for (const segment of segments) {
+		if (segment === "**" || segment.includes("*") || segment.includes("?")) break;
+		prefix.push(segment);
+	}
+	return prefix;
+}
+
+/** True when a directory (repo-relative) can contain paths under `requiredPrefix`. */
+function dirMayContainRequiredPrefix(dirRel: string, requiredPrefix: readonly string[]): boolean {
+	if (requiredPrefix.length === 0) return true;
+	const dirSegments = dirRel === "" ? [] : dirRel.split("/");
+	const minLen = Math.min(dirSegments.length, requiredPrefix.length);
+	for (let i = 0; i < minLen; i++) {
+		if (dirSegments[i] !== requiredPrefix[i]) return false;
+	}
+	return true;
+}
+
+function parentDirRel(rel: string): string {
+	const idx = rel.lastIndexOf("/");
+	return idx === -1 ? "" : rel.slice(0, idx);
+}
+
+function isUnderAnyStaticPrefix(dirRel: string, prefixes: readonly string[][]): boolean {
+	return prefixes.some((prefix) => dirMayContainRequiredPrefix(dirRel, prefix));
+}
+
 /**
  * Expand repo-relative globs to existing paths inside `cwd` at spawn time.
- * Never follows directory symlinks; a symlink entry is matched on its canonical
- * target only when that target stays inside the repository.
+ * Never follows directory symlinks; exhaustive by default. Callers that must
+ * not launch with partial masks (bwrap, Docker) use the strict wrapper below.
  */
 export function expandExistingRepoMatches(
 	cwd: string,
@@ -240,56 +454,159 @@ export function expandExistingRepoMatches(
 ): ExpandRepoMatchesResult {
 	if (patterns.length === 0) return { matched: [], truncated: false };
 	const root = resolve(cwd);
-	const maxEntries = options.maxEntries ?? 5000;
-	const maxDepth = options.maxDepth ?? 12;
+	const prefixes = patterns.map(globStaticDirPrefix);
 	const matched = new Set<string>();
-	let visited = 0;
-	let truncated = false;
 
-	const walk = (dir: string, depth: number): void => {
-		if (truncated) return;
-		let entries;
-		try {
-			entries = readdirSync(dir, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		for (const entry of entries) {
-			visited += 1;
-			if (visited > maxEntries) {
-				truncated = true;
-				return;
-			}
-			const full = join(dir, entry.name);
-			const rel = relative(root, full).split(sep).join("/");
-			const hit = matchesAnyGlob(patterns, rel);
-			if (entry.isSymbolicLink()) {
-				if (hit !== undefined) matched.add(full);
-				continue;
+	const result = walkRepoTree(root, root, {
+		maxEntries: options.maxEntries,
+		maxDepth: options.maxDepth,
+		shouldConsider: (entry) => {
+			const dirRel = entry.dirent.isDirectory() ? entry.rel : parentDirRel(entry.rel);
+			return isUnderAnyStaticPrefix(dirRel, prefixes);
+		},
+		onEntry: (entry) => {
+			const hit = matchesAnyGlob(patterns, entry.rel, options);
+			if (entry.dirent.isSymbolicLink()) {
+				if (hit !== undefined) matched.add(entry.full);
+				return "skip-descend";
 			}
 			if (hit !== undefined) {
-				matched.add(full);
-				if (entry.isDirectory()) continue; // masking the directory covers descendants
+				matched.add(entry.full);
+				if (entry.dirent.isDirectory()) return "skip-descend";
 			}
-			if (entry.isDirectory() && depth + 1 <= maxDepth) {
-				walk(full, depth + 1);
-			}
-		}
-	};
-
-	walk(root, 0);
-	return { matched: [...matched].sort(), truncated };
+			return "continue";
+		},
+	});
+	return { matched: [...matched].sort(), truncated: result.truncated };
 }
 
-export interface SearchTouchesDeniedOptions {
-	maxEntries?: number;
-	maxDepth?: number;
+/**
+ * Expand existing denied-path matches for a sandbox backend, refusing to
+ * launch when the walk was truncated (fail closed instead of partial masks).
+ */
+export function expandExistingRepoMatchesStrict(
+	cwd: string,
+	patterns: readonly string[],
+	backendLabel: string,
+	options: ExpandRepoMatchesOptions = {},
+): string[] {
+	if (patterns.length === 0) return [];
+	const expansion = expandExistingRepoMatches(cwd, patterns, options);
+	if (expansion.truncated) {
+		throw new Error(
+			`Refusing to launch ${backendLabel}: denied-path glob expansion was truncated ` +
+				`(${patterns.join(", ")}); partial masks would leave denied paths exposed.`,
+		);
+	}
+	return expansion.matched;
+}
+
+/**
+ * Detailed search-root check: returns the actual matched rule/reason when a
+ * search rooted at `searchRoot` could reach an existing denied read path.
+ * `filterGlob` (grep's glob / find's pattern) narrows the entries that can be
+ * surfaced; an absent filter means all files are in scope (fail closed).
+ */
+export function findDeniedPathUnderSearchRoot(
+	cwd: string,
+	searchRoot: string,
+	patterns: readonly string[],
+	filterGlob?: string,
+	options: SearchTouchesDeniedOptions = {},
+): DeniedPathMatch {
+	if (patterns.length === 0) return { denied: false };
+	const root = resolve(cwd);
+	const canonicalRoot = resolveCanonicalWithTail(root).canonical;
+	const absRoot = isAbsolute(searchRoot) ? resolve(searchRoot) : resolve(root, searchRoot);
+	const targetCheck = checkDeniedRepoPath(root, absRoot, patterns, options);
+	if (targetCheck.denied) return targetCheck;
+	if (!isInsideOrEqual(root, absRoot)) return { denied: false };
+
+	let isDir = false;
+	try {
+		isDir = lstatSync(absRoot).isDirectory();
+	} catch {
+		return { denied: false };
+	}
+	if (!isDir) return { denied: false };
+
+	const filterActive = filterGlob !== undefined && filterGlob.trim() !== "";
+	const filterMatches = (rel: string): boolean =>
+		!filterActive || globMatches(filterGlob!, rel, options);
+	const relRoot = relative(root, absRoot).split(sep).join("/");
+	if (relRoot) {
+		const rootMatch = matchesAnyGlob(patterns, relRoot, options);
+		if (rootMatch !== undefined) return { denied: true, rule: rootMatch, relative: relRoot };
+	}
+
+	const deniedPrefixes = patterns.map(globStaticDirPrefix);
+	const filterPrefixes = filterActive ? [globStaticDirPrefix(filterGlob!)] : [];
+	let found: DeniedPathMatch | undefined;
+
+	const result = walkRepoTree(root, absRoot, {
+		maxEntries: options.maxEntries,
+		maxDepth: options.maxDepth,
+		shouldConsider: (entry) => {
+			const isDirEntry = entry.dirent.isDirectory();
+			if (isDirEntry) {
+				if (!isUnderAnyStaticPrefix(entry.rel, deniedPrefixes)) return false;
+				if (filterActive && !isUnderAnyStaticPrefix(entry.rel, filterPrefixes)) return false;
+				return true;
+			}
+			if (entry.dirent.isSymbolicLink()) {
+				// A symlink's canonical target may match even when its lexical name
+				// does not, so only the denied-pattern subtree can prune it.
+				return isUnderAnyStaticPrefix(parentDirRel(entry.rel), deniedPrefixes);
+			}
+			// Regular file: only entries the filter can surface and some denied
+			// pattern can match are counted against the walk budget.
+			if (filterActive && !filterMatches(entry.rel)) return false;
+			if (!isUnderAnyStaticPrefix(parentDirRel(entry.rel), deniedPrefixes)) return false;
+			return true;
+		},
+		onEntry: (entry) => {
+			const match = matchesAnyGlob(patterns, entry.rel, options);
+			if (match !== undefined && filterMatches(entry.rel)) {
+				found = { denied: true, rule: match, relative: entry.rel };
+				return "stop";
+			}
+			if (entry.dirent.isSymbolicLink()) {
+				let canonical: string;
+				try {
+					canonical = realpathSync(entry.full);
+				} catch {
+					return "continue";
+				}
+				if (isInsideOrEqual(canonicalRoot, canonical)) {
+					const canonicalRel = relative(canonicalRoot, canonical).split(sep).join("/");
+					const canonicalMatch = matchesAnyGlob(patterns, canonicalRel, options);
+					if (canonicalMatch !== undefined && filterMatches(canonicalRel)) {
+						found = { denied: true, rule: canonicalMatch, relative: canonicalRel };
+						return "stop";
+					}
+				}
+				const baseMatch = matchesAnyGlob(patterns, basename(canonical), options);
+				if (baseMatch !== undefined && (!filterActive || filterMatches(basename(canonical)))) {
+					found = { denied: true, rule: baseMatch, relative: basename(canonical) };
+					return "stop";
+				}
+			}
+			return "continue";
+		},
+	});
+	if (found !== undefined) return found;
+	if (result.truncated) {
+		return {
+			denied: true,
+			reason: "search-root denied-path expansion was truncated before all denied paths could be checked (fail-closed)",
+		};
+	}
+	return { denied: false };
 }
 
 /**
  * True when a search rooted at `searchRoot` could reach an existing denied read
- * path. `filterGlob` (grep's glob / find's pattern) narrows the entries that can
- * be surfaced; an absent filter means all files are in scope (fail closed).
+ * path. Boolean facade over {@link findDeniedPathUnderSearchRoot}.
  */
 export function searchRootTouchesDeniedReadPath(
 	cwd: string,
@@ -298,75 +615,5 @@ export function searchRootTouchesDeniedReadPath(
 	filterGlob?: string,
 	options: SearchTouchesDeniedOptions = {},
 ): boolean {
-	if (patterns.length === 0) return false;
-	const root = resolve(cwd);
-	const absRoot = isAbsolute(searchRoot) ? resolve(searchRoot) : resolve(root, searchRoot);
-	const targetCheck = checkDeniedRepoPath(root, absRoot, patterns);
-	if (targetCheck.denied) return true;
-	if (!isInsideOrEqual(root, absRoot)) return false;
-
-	let isDir = false;
-	try {
-		isDir = lstatSync(absRoot).isDirectory();
-	} catch {
-		return false;
-	}
-	if (!isDir) return false;
-
-	const filterMatches = (rel: string): boolean =>
-		filterGlob === undefined || filterGlob.trim() === "" || globMatches(filterGlob, rel);
-	const relRoot = relative(root, absRoot).split(sep).join("/");
-	const maxEntries = options.maxEntries ?? 4000;
-	const maxDepth = options.maxDepth ?? 12;
-	let visited = 0;
-	let found = false;
-	let truncated = false;
-
-	const walk = (dir: string, depth: number): void => {
-		if (found || truncated) return;
-		let entries;
-		try {
-			entries = readdirSync(dir, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		for (const entry of entries) {
-			visited += 1;
-			if (visited > maxEntries) {
-				truncated = true;
-				return;
-			}
-			const full = join(dir, entry.name);
-			const rel = relative(root, full).split(sep).join("/");
-			if (matchesAnyGlob(patterns, rel) !== undefined && filterMatches(rel)) {
-				found = true;
-				return;
-			}
-			if (entry.isSymbolicLink()) {
-				let canonical: string;
-				try {
-					canonical = realpathSync(full);
-				} catch {
-					continue;
-				}
-				if (isInsideOrEqual(root, canonical)) {
-					const canonicalRel = relative(root, canonical).split(sep).join("/");
-					if (
-						matchesAnyGlob(patterns, canonicalRel) !== undefined &&
-						filterMatches(canonicalRel)
-					) {
-						found = true;
-						return;
-					}
-				}
-				continue;
-			}
-			if (entry.isDirectory() && depth + 1 <= maxDepth) walk(full, depth + 1);
-		}
-	};
-
-	// The root itself may be a directory whose relative path matches a directory deny.
-	if (relRoot && matchesAnyGlob(patterns, relRoot) !== undefined) return true;
-	walk(absRoot, 0);
-	return found || truncated;
+	return findDeniedPathUnderSearchRoot(cwd, searchRoot, patterns, filterGlob, options).denied;
 }

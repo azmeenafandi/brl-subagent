@@ -36,7 +36,13 @@ import {
 	parseFdGlobOutput,
 } from "./sandbox-fs";
 import { OUTPUT_CONTRACT_ENV_KEY } from "./output-contract";
-import { expandExistingRepoMatches, globBodyToRegExpSource, normalizeGlobPattern } from "./policy-glob";
+import {
+	escapePosixEreLiteral,
+	expandExistingRepoMatchesStrict,
+	globBodyToPosixEreSource,
+	normalizeGlobPattern,
+	type ExpandRepoMatchesOptions,
+} from "./policy-glob";
 import { POLICY_RUNTIME_ENV_KEY } from "./scratch-spawn";
 import {
 	SANDBOX_POLICY_ENV_KEY,
@@ -248,6 +254,7 @@ export function buildBwrapArgs(
 	cwd: string,
 	env: Record<string, string>,
 	inspector: BwrapPathInspector = { statKind: defaultStatKind },
+	expansionOptions: ExpandRepoMatchesOptions = {},
 ): string[] {
 	const args: string[] = [
 		"--ro-bind",
@@ -281,7 +288,12 @@ export function buildBwrapArgs(
 		}
 	}
 
-	for (const path of expandExistingRepoMatches(policy.cwd, policy.deniedWritePaths ?? []).matched) {
+	for (const path of expandExistingRepoMatchesStrict(
+		policy.cwd,
+		policy.deniedWritePaths ?? [],
+		"OS sandbox",
+		expansionOptions,
+	)) {
 		const kind = inspector.statKind(path);
 		if (kind === "dir" || kind === "file") {
 			args.push("--ro-bind", path, path);
@@ -297,7 +309,12 @@ export function buildBwrapArgs(
 		}
 	}
 
-	for (const path of expandExistingRepoMatches(policy.cwd, policy.deniedReadPaths ?? []).matched) {
+	for (const path of expandExistingRepoMatchesStrict(
+		policy.cwd,
+		policy.deniedReadPaths ?? [],
+		"OS sandbox",
+		expansionOptions,
+	)) {
 		const kind = inspector.statKind(path);
 		if (kind === "dir") {
 			args.push("--tmpfs", path);
@@ -335,18 +352,33 @@ export function escapeSbplString(value: string): string {
 	return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
-function regexEscape(value: string): string {
-	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Escape a POSIX ERE regex source for the SBPL `(regex #"...")` literal form. */
+export function escapeSbplRegexLiteral(value: string): string {
+	if (/[\0\r\n]/.test(value)) {
+		throw new Error("SBPL regex must not contain NUL, CR, or LF control characters");
+	}
+	// `#"..."` is an SBPL regex literal: backslashes belong to the regex engine,
+	// so only a literal double quote needs escaping. (Seatbelt compiles regexes
+	// with POSIX REG_EXTENDED, which has no `(?:...)` non-capturing group.)
+	return value.replace(/"/g, '\\"');
 }
 
-/** Compile one repo-relative glob into an absolute-path SBPL regex for `policy.cwd`. */
+/**
+ * Compile one repo-relative glob into an absolute-path SBPL regex for
+ * `policy.cwd`. macOS filesystems (APFS) are case-insensitive by default, so
+ * every letter is emitted as an `[aA]` class; the source uses only POSIX ERE
+ * constructs (no JS `(?:...)` non-capturing groups).
+ */
 export function repoGlobToAbsoluteRegex(cwd: string, pattern: string): string {
 	const normalized = normalizeGlobPattern(pattern);
 	const noSlash = !normalized.includes("/") && normalized !== "**";
-	const body = globBodyToRegExpSource(normalized);
-	const root = regexEscape(cwd.replace(/\\/g, "/").replace(/\/$/, ""));
-	const prefix = noSlash ? `${root}/(?:.*/)?` : `${root}/`;
-	return `^${prefix}${body}(?:/.*)?$`;
+	const body = globBodyToPosixEreSource(normalized, { caseInsensitive: true });
+	const root = escapePosixEreLiteral(
+		cwd.replace(/\\/g, "/").replace(/\/$/, ""),
+		{ caseInsensitive: true },
+	);
+	const prefix = noSlash ? `${root}/(.*/)?` : `${root}/`;
+	return `^${prefix}${body}(/.*)?$`;
 }
 
 /**
@@ -385,12 +417,12 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, privateTmpDir?: stri
 		lines.push(`(deny file-read* file-write* (literal "${esc}") (subpath "${esc}"))`);
 	}
 	for (const pattern of policy.deniedReadPaths ?? []) {
-		const esc = escapeSbplString(repoGlobToAbsoluteRegex(policy.cwd, pattern));
-		lines.push(`(deny file-read* file-write* (regex "${esc}"))`);
+		const esc = escapeSbplRegexLiteral(repoGlobToAbsoluteRegex(policy.cwd, pattern));
+		lines.push(`(deny file-read* file-write* (regex #"${esc}"))`);
 	}
 	for (const pattern of policy.deniedWritePaths ?? []) {
-		const esc = escapeSbplString(repoGlobToAbsoluteRegex(policy.cwd, pattern));
-		lines.push(`(deny file-write* (regex "${esc}"))`);
+		const esc = escapeSbplRegexLiteral(repoGlobToAbsoluteRegex(policy.cwd, pattern));
+		lines.push(`(deny file-write* (regex #"${esc}"))`);
 	}
 
 	lines.push(policy.network ? "(allow network*)" : "(deny network*)");

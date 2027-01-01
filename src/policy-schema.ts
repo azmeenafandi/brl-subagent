@@ -397,9 +397,11 @@ export function validatePolicyDocument(
 		deniedReadPaths = validateStringArrayField(raw, "deniedReadPaths", errors, (item) =>
 			validateGlobPattern(item),
 		);
+		if (deniedReadPaths && deniedReadPaths.length === 0) deniedReadPaths = undefined;
 		deniedWritePaths = validateStringArrayField(raw, "deniedWritePaths", errors, (item) =>
 			validateGlobPattern(item),
 		);
+		if (deniedWritePaths && deniedWritePaths.length === 0) deniedWritePaths = undefined;
 		if (raw.dlp !== undefined) {
 			const validated = validateDlpConfig(raw.dlp, { ...(options.tier ? { tier: options.tier } : {}) });
 			if (!validated.ok || !validated.value) {

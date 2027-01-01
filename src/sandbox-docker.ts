@@ -41,7 +41,7 @@ import {
 } from "./sandbox-fs";
 import { buildSandboxedEnv, resolveExecutableOnPath, spawnSandboxedProcess, type BwrapPathInspector } from "./sandbox-os";
 import { OUTPUT_CONTRACT_ENV_KEY } from "./output-contract";
-import { expandExistingRepoMatches } from "./policy-glob";
+import { expandExistingRepoMatchesStrict, type ExpandRepoMatchesOptions } from "./policy-glob";
 import { POLICY_RUNTIME_ENV_KEY } from "./scratch-spawn";
 import {
 	SANDBOX_POLICY_ENV_KEY,
@@ -261,6 +261,8 @@ export function buildDockerRunArgs(
 		inspector?: BwrapPathInspector;
 		/** Conductor identity recorded on the container for boot-time orphan sweeps. */
 		owner?: ProcessOwner;
+		/** Optional expansion limits (tests use this to assert fail-closed truncation). */
+		expansionOptions?: ExpandRepoMatchesOptions;
 	} = {},
 ): string[] {
 	const image = options.image ?? policy.dockerImage;
@@ -315,7 +317,12 @@ export function buildDockerRunArgs(
 		}
 	}
 
-	for (const path of expandExistingRepoMatches(policy.cwd, policy.deniedWritePaths ?? []).matched) {
+	for (const path of expandExistingRepoMatchesStrict(
+		policy.cwd,
+		policy.deniedWritePaths ?? [],
+		"Docker sandbox",
+		options.expansionOptions ?? {},
+	)) {
 		if (!isInsideAnyRoot(path, mountedRoots)) continue;
 		const kind = inspector.statKind(path);
 		if (kind === "dir" || kind === "file") {
@@ -333,7 +340,12 @@ export function buildDockerRunArgs(
 		}
 	}
 
-	for (const path of expandExistingRepoMatches(policy.cwd, policy.deniedReadPaths ?? []).matched) {
+	for (const path of expandExistingRepoMatchesStrict(
+		policy.cwd,
+		policy.deniedReadPaths ?? [],
+		"Docker sandbox",
+		options.expansionOptions ?? {},
+	)) {
 		if (!isInsideAnyRoot(path, mountedRoots)) continue;
 		const kind = inspector.statKind(path);
 		if (kind === "dir") {
