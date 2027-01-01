@@ -792,6 +792,24 @@ describe("Policy v2 review-round fixes", () => {
 		expect(findDeniedPathUnderSearchRoot(root, "share/node_modules", patterns).denied).toBe(false);
 	});
 
+	it("documents the accepted boundary: symlinks nested under lexically pruned dirs are skipped by root walks", () => {
+		const root = temp("brl-glob-nested-symlink-root-");
+		const outside = temp("brl-glob-nested-symlink-outside-");
+		mkdirSync(join(root, "x", "deep"), { recursive: true });
+		mkdirSync(join(outside, "config", "secrets"), { recursive: true });
+		writeFileSync(join(outside, "config", "secrets", "key.txt"), "SECRET=1");
+		symlinkSync(join(outside, "config", "secrets", "key.txt"), join(root, "x", "deep", "link.txt"));
+		const patterns = ["config/secrets/**"];
+		// Direct reads resolve the symlink canonically and stay denied.
+		expect(checkDeniedRepoPath(root, "x/deep/link.txt", patterns).denied).toBe(true);
+		// Starting the walk inside the pruned directory reaches the symlink entry.
+		expect(findDeniedPathUnderSearchRoot(root, "x/deep", patterns).denied).toBe(true);
+		// Accepted tradeoff: a walk from x or . prunes the x subtree lexically before
+		// the nested symlink is seen, avoiding full-tree walks across node_modules/.
+		expect(findDeniedPathUnderSearchRoot(root, "x", patterns).denied).toBe(false);
+		expect(findDeniedPathUnderSearchRoot(root, ".", patterns).denied).toBe(false);
+	});
+
 	it("resolves a cwd with a symlinked ancestor consistently (canonical root comparison)", () => {
 		const real = temp("brl-glob-real-");
 		const linkParent = temp("brl-glob-link-");

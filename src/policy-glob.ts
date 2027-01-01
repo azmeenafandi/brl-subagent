@@ -598,6 +598,12 @@ export function findDeniedPathUnderSearchRoot(
 			const isDirEntry = entry.dirent.isDirectory();
 			if (isDirEntry) {
 				if (!rootTraversesSymlink) {
+					// Accepted performance boundary: lexically pruning a directory
+					// skips symlink entries nested beneath it (e.g. `x/deep/link.txt`
+					// when `x` cannot lead to a denied static prefix). Walking every
+					// directory would traverse `node_modules/` on each root grep/find.
+					// Direct reads of the symlink path still resolve canonically in
+					// `checkDeniedRepoPath`, and pi grep/find do not follow nested symlinks.
 					if (!isUnderAnyStaticPrefix(entry.rel, deniedPrefixes, caseInsensitive)) return false;
 					if (filterActive && !isUnderAnyStaticPrefix(entry.rel, filterPrefixes, caseInsensitive)) return false;
 				}
