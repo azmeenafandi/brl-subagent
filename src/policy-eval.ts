@@ -753,6 +753,7 @@ export function evaluateDispatchPolicy(input: EvaluateDispatchPolicyInput): Poli
 			? { deniedWritePaths: policy.deniedWritePaths.value }
 			: {}),
 		...(policy.dlp ? { dlp: policy.dlp.value } : {}),
+		...(policy.telemetry ? { telemetry: policy.telemetry.value } : {}),
 		...(gitOutcome.value.gitModeRule ? { gitModeRule: gitOutcome.value.gitModeRule } : {}),
 		policy,
 	};

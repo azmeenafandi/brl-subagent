@@ -22,6 +22,7 @@ import { SANDBOX_POLICY_ENV_KEY } from "./sandbox-policy";
 import { FILE_MODE } from "./scratch-root";
 import { POLICY_RUNTIME_ENV_KEY, preparePolicyRuntimeParent, type PrepareScratchOptions } from "./scratch-spawn";
 import { OUTPUT_CONTRACT_ENV_KEY } from "./output-contract";
+import { stripSensitiveOtelEnv } from "./otel-exporter";
 
 /** Inline extension identifier for the hidden policy runtime extension. */
 export const POLICY_RUNTIME_EXTENSION_ID = "brl-subagent-policy-runtime";
@@ -296,6 +297,7 @@ export function createPolicyRuntimeBashSpawnHook(): BashSpawnHook {
 		delete env[POLICY_RUNTIME_ENV_KEY];
 		delete env[OUTPUT_CONTRACT_ENV_KEY];
 		delete env[SANDBOX_POLICY_ENV_KEY];
+		stripSensitiveOtelEnv(env);
 		return { ...context, env };
 	};
 }

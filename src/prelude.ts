@@ -87,6 +87,7 @@ import {
 	type PolicyRuleKey,
 	type PolicyTier,
 } from "./policy";
+import { setHostTelemetryPolicy } from "./otel";
 import { modelIsAvailable, parseModelString } from "./model-availability";
 import { validateBudgetCaps } from "./budget";
 
@@ -143,6 +144,7 @@ export function policyCwdForDispatch(rawCwd: string | undefined, ctxCwd: string)
 export function loadDispatchPolicy(cwd: string): LoadedDispatchPolicy {
 	const loaded = loadEffectivePolicy({ cwd });
 	if (!loaded.ok) return { ok: false, error: rejection(`Cannot delegate: ${loaded.error}`) };
+	setHostTelemetryPolicy(loaded.policy.telemetry?.value);
 	return { ok: true, policy: loaded.policy };
 }
 

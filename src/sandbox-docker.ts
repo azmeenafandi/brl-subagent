@@ -53,6 +53,7 @@ import {
 	type SandboxPreflightResult,
 } from "./sandbox-policy";
 import { getSafeEnv } from "./sanitize";
+import { SENSITIVE_OTEL_BASH_KEYS as OTEL_SENSITIVE_BASH_KEYS, stripSensitiveOtelEnv } from "./otel-exporter";
 
 /** Environment override for the Docker sandbox image (beats project config). */
 export const SANDBOX_DOCKER_IMAGE_ENV_KEY = "BRL_SANDBOX_DOCKER_IMAGE";
@@ -361,6 +362,7 @@ export function buildDockerRunArgs(
 			key === OUTPUT_CONTRACT_ENV_KEY ||
 			key === POLICY_RUNTIME_ENV_KEY
 		) continue;
+		if (OTEL_SENSITIVE_BASH_KEYS.some((sensitive) => sensitive === key)) continue;
 		const val = env[key];
 		if (typeof val === "string") {
 			args.push("--env", `${key}=${val}`);
@@ -377,6 +379,7 @@ function dockerCliEnv(): NodeJS.ProcessEnv {
 		const value = process.env[key];
 		if (typeof value === "string") env[key] = value;
 	}
+	stripSensitiveOtelEnv(env);
 	return env;
 }
 

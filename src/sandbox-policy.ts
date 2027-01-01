@@ -29,6 +29,7 @@ import { getSafeEnv } from "./sanitize";
 import { FILE_MODE } from "./scratch-root";
 import { POLICY_RUNTIME_ENV_KEY, SCRATCH_ENV_KEY, prepareSandboxManifestParent, type PrepareScratchOptions } from "./scratch-spawn";
 import { OUTPUT_CONTRACT_ENV_KEY } from "./output-contract";
+import { stripSensitiveOtelEnv } from "./otel-exporter";
 
 /** Supported execution sandbox backend tiers (Tier 1 OS + Tier 2 Docker). */
 export type SandboxTier = "os" | "docker";
@@ -430,6 +431,7 @@ export function resolveSandboxPolicy(input: ResolveSandboxPolicyInput): ResolveS
 	delete env[SANDBOX_POLICY_ENV_KEY];
 	delete env[OUTPUT_CONTRACT_ENV_KEY];
 	delete env[POLICY_RUNTIME_ENV_KEY];
+	stripSensitiveOtelEnv(env);
 
 	let dockerImage: string | undefined;
 	if (input.tier === "docker") {
