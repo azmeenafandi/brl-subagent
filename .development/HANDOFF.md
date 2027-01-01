@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: aef2e23 (2027-01-01)
-In flight: issue #739 (Policy v2) — C1 adversarial review in flight (review-743, PR #743); awaiting verdict
-Next action: #739 (open) — await review-743 verdict, then user loop and merge gate
+In flight: issue #739 (Policy v2) — PR #743 reviewed changes-requested; awaiting user loop (review-743)
+Next action: #739 (open) — await user go on review-743 fixes, then re-review and gate the PR
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
