@@ -102,6 +102,7 @@ import {
 	loadDispatchPolicy,
 	modelNotConfiguredRejection,
 	policyCwdForDispatch,
+	primeHostTelemetryPolicy,
 	resolveSubagentModelPrecedence,
 	validateSandboxPreflight,
 	validateWorktreePreflight,
@@ -2644,6 +2645,10 @@ export function createDelegateHandler(
 			onUpdate: AgentToolUpdateCallback<DelegateTaskDetails> | undefined,
 			ctx: ExtensionContext,
 		) {
+			// Issue #745: host-tier telemetry policy must be resolved BEFORE the root
+			// span is created, or host-policy-only configuration resolves the runtime
+			// disabled and the first dispatch loses `conductor.dispatch`.
+			primeHostTelemetryPolicy();
 			const dispatchSpan = startRootSpan("conductor.dispatch", {
 				attributes: {
 					"gen_ai.operation.name": "invoke_agent",

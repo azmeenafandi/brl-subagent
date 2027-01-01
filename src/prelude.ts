@@ -80,6 +80,7 @@ import {
 	evaluateDispatchPolicy,
 	formatPolicyApplicationNote,
 	loadEffectivePolicy,
+	loadHostTelemetryPolicy,
 	type EffectivePolicy,
 	type EvaluatedDispatch,
 	type PolicyApplication,
@@ -146,6 +147,18 @@ export function loadDispatchPolicy(cwd: string): LoadedDispatchPolicy {
 	if (!loaded.ok) return { ok: false, error: rejection(`Cannot delegate: ${loaded.error}`) };
 	setHostTelemetryPolicy(loaded.policy.telemetry?.value);
 	return { ok: true, policy: loaded.policy };
+}
+
+/**
+ * Issue #745: resolve host-tier telemetry policy before a dispatch creates its
+ * `conductor.dispatch` root span, so host-policy-only configuration is active
+ * on the FIRST dispatch. Reads only the host tier (no repo-policy/git walk) and
+ * is best-effort — a failed load leaves the dispatch's own policy gate to
+ * report the fail-closed rejection in its established order.
+ */
+export function primeHostTelemetryPolicy(): void {
+	const loaded = loadHostTelemetryPolicy();
+	if (loaded.ok) setHostTelemetryPolicy(loaded.telemetry);
 }
 
 export interface EvaluatePolicyInput {
