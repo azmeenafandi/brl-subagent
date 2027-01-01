@@ -38,12 +38,14 @@
  */
 
 import type { BatchGuardContext } from "./mode-runners";
+import type { TraceContext } from "./otel-context";
 import type { RuntimeContext } from "./runtime";
 import type { WorktreeRecord } from "./worktree-state";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolve as resolvePath } from "node:path";
 import { drainPendingQueue, repaintStatus } from "./concurrency";
 import { resolveRetryParams } from "./history";
+import { currentTraceContext } from "./otel";
 import { buildMonitoringDegradedParagraph, claimTerminalNotice, sendMonitoringDegradedAdvisory } from "./notify-completion";
 import { resolveDispatchPreset, resolveSubagentParams, snapshotOriginalParams } from "./params";
 import {
@@ -208,6 +210,8 @@ export interface BackgroundAgentSpawnRequest {
 	effectiveSessionLimit?: number;
 	/** Policy v2 runtime rules (path denies + DLP) propagated to the session. */
 	policyRuntime?: RunPolicyRuntimeOptions;
+	/** Per-run parent trace context (never process.env.TRACEPARENT). */
+	traceContext?: TraceContext;
 }
 
 /**
@@ -737,6 +741,7 @@ export function createBackgroundPipeline(
 					...(runtimePolicyFromEffective(taskPolicyEffective)
 						? { policyRuntime: runtimePolicyFromEffective(taskPolicyEffective) }
 						: {}),
+					...(currentTraceContext() ? { traceContext: currentTraceContext() } : {}),
 				});
 			} catch (err) {
 				const message = sanitizeErrorMessage(
@@ -865,6 +870,7 @@ export function createBackgroundPipeline(
 			...(spawn.maxRunCostUsd !== undefined ? { maxRunCostUsd: spawn.maxRunCostUsd } : {}),
 			...(spawn.maxTokens !== undefined ? { maxTokens: spawn.maxTokens } : {}),
 			...(spawn.policyRuntime ? { policyRuntime: spawn.policyRuntime } : {}),
+			...(spawn.traceContext ? { traceContext: spawn.traceContext } : {}),
 		});
 		
 		// -----------------------------------------------------------------
@@ -1467,6 +1473,7 @@ export function createBackgroundPipeline(
 				...(runtimePolicyFromEffective(policyEffective)
 					? { policyRuntime: runtimePolicyFromEffective(policyEffective) }
 					: {}),
+				...(currentTraceContext() ? { traceContext: currentTraceContext() } : {}),
 			});
 
 			// Retire-on-retry (O3 fold, decision 2026-10-11): the source interrupted

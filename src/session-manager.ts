@@ -1,4 +1,5 @@
 // Purpose: Background execution: SDK sessions (`createAgentSession`), agent records, timeouts, steering, and settle paths.
+import type { TraceContext } from './otel-context';
 import type { RunPolicyRuntimeOptions } from './policy-eval';
 import type { SessionState } from './state';
 import type { WorktreeRecord } from './worktree-state';
@@ -72,6 +73,7 @@ import { writeFileAtomicSync } from './atomic-write';
 import { buildEngineeringBarSection } from './engineering-bar';
 import { prepareRunScratch, markSettled } from './scratch-spawn';
 import { createAuditSession, type AuditSession } from './audit-log';
+import { createRunTelemetry, type RunTelemetry } from './otel-instrumentation';
 import {
 	createPolicyRuntimeExtensionFactory,
 	verifyPolicyRuntimeExtensionLoaded,
@@ -1868,6 +1870,8 @@ export async function spawnBackgroundSession(
     maxTokens?: number;
     /** Policy v2 runtime rules (path denies + DLP). */
     policyRuntime?: RunPolicyRuntimeOptions;
+    /** Per-run parent trace context; never mutates process.env.TRACEPARENT. */
+    traceContext?: TraceContext;
   }
 ): Promise<BackgroundAgent> {
   let resolvedDlp: ResolvedDlpPolicy | undefined;
@@ -1882,6 +1886,7 @@ export async function spawnBackgroundSession(
   const scrubDlpText = (text: string): string => (dlpRedactor ? dlpRedactor(text) : text);
   const log = wrapLoggerWithDlp(baseLog, resolvedDlp);
   let auditSink: AuditSession | undefined;
+  let telemetryTracker: RunTelemetry | undefined;
   // Serialize access to pi API to prevent concurrent import races
   const prev = spawnQueue;
   let resolveNext!: () => void;
@@ -2168,7 +2173,10 @@ export async function spawnBackgroundSession(
       : undefined;
     const policyRuntimeFactory = policyRuntimeManifest
       ? createPolicyRuntimeExtensionFactory(policyRuntimeManifest, {
-          onPolicyEvent: (event) => auditSink?.recordPolicyEvent(event),
+          onPolicyEvent: (event) => {
+            auditSink?.recordPolicyEvent(event);
+            telemetryTracker?.onPolicyEvent(event);
+          },
         })
       : undefined;
     const loader = new DefaultResourceLoader({
@@ -2473,6 +2481,17 @@ export async function spawnBackgroundSession(
     ...(dlpRedactor ? { scrubText: dlpRedactor } : {}),
   });
   auditSink = audit;
+  const telemetry = createRunTelemetry({
+    runId: id,
+    mode: 'background',
+    sandbox: sandboxTier ?? 'none',
+    model: params.model || 'unknown',
+    ...(params.traceContext ? { parentContext: params.traceContext } : {}),
+    ...(resolvedDlp ? { dlp: resolvedDlp } : {}),
+    task: params.task,
+    startTimeMs: startedAtMs,
+  });
+  telemetryTracker = telemetry;
 
   /** Flush in-flight tool calls, then detach the subscription. Idempotent. */
   const detachAudit = (): void => {
@@ -2625,6 +2644,19 @@ export async function spawnBackgroundSession(
     if (dlpRedactor && agent.finalOutput !== undefined) agent.finalOutput = finalOutput;
     // The TRUE category of THIS call — see the note on `classifyFailure`.
     const errorCategory = classifyFailure(status, error, terminal);
+    if (!terminal?.snapshot) {
+      telemetryTracker?.finish({
+        errorCategory,
+        stopReason: terminal?.stopReason ?? agent.result?.stopReason,
+        usage: {
+          input: agent.result?.usage?.input ?? usage.input,
+          output: agent.result?.usage?.output ?? usage.output,
+          cost: agent.result?.usage?.cost ?? usage.cost,
+        },
+        model: params.model || run.model,
+        sandbox: sandboxTier ?? 'none',
+      });
+    }
     // U2 (D2) prune + #404 retention. THE INVARIANT: the prune/mark decision
     // precedes the run-record write, and everything above it is pure — so no
     // throw between the decision and the write can leave a terminal run's session
@@ -3372,10 +3404,16 @@ export async function spawnBackgroundSession(
   // of sandbox mode or budgetState, and shares the one subscription handle.
   if (typeof session.subscribe === 'function') {
     try {
-      unsubscribeSession = session.subscribe((event: { type?: string }) => {
+      unsubscribeSession = session.subscribe((event: { type?: string; [key: string]: unknown }) => {
         if (!event || typeof event.type !== 'string') return;
+        const record = event as Record<string, unknown>;
         if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
-          audit.onEvent(event as Record<string, unknown>);
+          audit.onEvent(record);
+          if (event.type === 'tool_execution_start') telemetry.onToolExecutionStart(record);
+          else telemetry.onToolExecutionEnd(record);
+        }
+        if (event.type === 'message_end' && typeof record.message === 'object' && record.message !== null) {
+          telemetry.onMessageEnd(record.message as Record<string, unknown>);
         }
         if (
           !budgetReleased &&

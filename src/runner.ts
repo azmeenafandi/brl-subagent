@@ -10,6 +10,7 @@
  * - Temp file management
  */
 
+import type { TraceContext } from "./otel-context";
 import type { RunPolicyRuntimeOptions } from "./policy-eval";
 import type { SessionState } from "./state";
 import type { TranscriptMessage, TranscriptContentBlock, TranscriptToolCallBlock } from "./transcript-tail";
@@ -73,6 +74,8 @@ import {
 } from "./policy-runtime-extension";
 import { dlpRedactorFor, redactDlpValue, resolveDlpPolicy, wrapLoggerWithDlp, type ResolvedDlpPolicy } from "./dlp";
 import { createAuditSession } from "./audit-log";
+import { otelChildEnvOverrides } from "./otel";
+import { createRunTelemetry } from "./otel-instrumentation";
 import { resolveCanonicalWithTail } from "./policy-glob";
 import { formatBudgetBreach, mergeUsageGroups, usageTotalsFrom, type BudgetBreach, type LiveBudgetUsage } from "./budget";
 import { extractMessages, formatPendingMessages, type Intercom } from "./messaging";
@@ -117,6 +120,7 @@ const activeChildren = new Map<string, ActiveChild>();
 
 /** Monotonic counter making every registry key unique (B5). */
 let spawnTokenSeq = 0;
+let foregroundTelemetrySeq = 0;
 
 /** TEST-ONLY: how many foreground children are currently registered. */
 export function activeChildCount(): number {
@@ -1269,6 +1273,7 @@ export async function runSubagent(
 	outputContract?: RunSubagentOutputContractOptions,
 	budget?: RunBudgetOptions,
 	policyRuntime?: RunPolicyRuntimeOptions,
+	traceContext?: TraceContext,
 ): Promise<SubagentResult> {
 	let resolvedDlp: ResolvedDlpPolicy | undefined;
 	if (policyRuntime?.dlp) {
@@ -1344,6 +1349,15 @@ export async function runSubagent(
 					log,
 					...(dlpRedactor ? { scrubText: dlpRedactor } : {}),
 				});
+	const telemetry = createRunTelemetry({
+		runId: runId ?? subagentId ?? `foreground-${++foregroundTelemetrySeq}`,
+		mode: "foreground",
+		sandbox: sandboxTier ?? "none",
+		model: `${model.provider}/${model.id}`,
+		...(traceContext ? { parentContext: traceContext } : {}),
+		...(resolvedDlp ? { dlp: resolvedDlp } : {}),
+		task,
+	});
 
 	// Issue #737: internal per-run abort controller composed with the caller's
 	// signal, live budget tracking (raw entries included) and breach handler.
@@ -1434,6 +1448,7 @@ export async function runSubagent(
 		const fresh = events.slice(policyEventsConsumed);
 		policyEventsConsumed = events.length;
 		audit?.recordPolicyEvents(fresh);
+		for (const event of fresh) telemetry.onPolicyEvent(event);
 	};
 
 	const lineHooks: SubagentLineHooks = {
@@ -1443,6 +1458,7 @@ export async function runSubagent(
 			if (msg.usage !== undefined || msg.role === "toolResult" || msg.role === "assistant") {
 				if (budget) applyForegroundUsage(true);
 			}
+			telemetry.onMessageEnd(msg);
 		},
 		onToolResultEnd: () => {
 			if (budget) applyForegroundUsage(true);
@@ -1458,12 +1474,14 @@ export async function runSubagent(
 		onToolExecutionStart: (event) => {
 			drainPolicyEvents();
 			audit?.onToolExecutionStart(event);
+			telemetry.onToolExecutionStart(event);
 		},
 		onToolExecutionEnd: (event) => {
 			// Drain sidecar policy events first so a DLP/deny annotation merges
 			// into this call's single audit record instead of following it.
 			drainPolicyEvents();
 			audit?.onToolExecutionEnd(event);
+			telemetry.onToolExecutionEnd(event);
 		},
 	};
 
@@ -1687,6 +1705,7 @@ ${msgBlock}`;
 				if (sandboxManifestPath) envOverrides[SANDBOX_POLICY_ENV_KEY] = sandboxManifestPath;
 				if (contractManifestPath) envOverrides[OUTPUT_CONTRACT_ENV_KEY] = contractManifestPath;
 				if (policyManifestPath) envOverrides[POLICY_RUNTIME_ENV_KEY] = policyManifestPath;
+				Object.assign(envOverrides, otelChildEnvOverrides(telemetry.spanContext));
 				const hasEnvOverrides = Object.keys(envOverrides).length > 0;
 				const proc = spawn(invocation.command, invocation.args, {
 					cwd,
@@ -1851,6 +1870,17 @@ ${msgBlock}`;
 			drainPolicyEvents();
 			// Issue #738: belt for any early return/throw after a tool started; idempotent.
 			audit?.flushIncomplete();
+			telemetry.finish({
+				errorCategory: result.errorCategory,
+				stopReason: result.stopReason,
+				usage: {
+					input: result.usage.input,
+					output: result.usage.output,
+					cost: result.usage.cost,
+				},
+				model: `${model.provider}/${model.id}`,
+				sandbox: sandboxTier ?? "none",
+			});
 			if (resolvedDlp && (resolvedDlp.mode === "redact" || resolvedDlp.mode === "block")) {
 				result.messages = redactDlpValue(result.messages, resolvedDlp) as Array<Record<string, unknown>>;
 				result.stderr = redactDlpValue(result.stderr, resolvedDlp) as string;

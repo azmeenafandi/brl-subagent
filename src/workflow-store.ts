@@ -140,6 +140,9 @@ export interface WorkflowRecord {
 	nodes: WorkflowNodeRecord[];
 	errorMessage?: string;
 	policyApplied?: string[];
+	/** Optional W3C trace linkage for resume continuity (v1-compatible, outside dispatch snapshot). */
+	traceparent?: string;
+	tracestate?: string;
 }
 
 export type WorkflowIdResolution =
@@ -166,6 +169,8 @@ function isValidWorkflowRecord(value: unknown): value is WorkflowRecord {
 	if (typeof rec.createdAt !== "string" || typeof rec.updatedAt !== "string") return false;
 	if (typeof rec.dispatch !== "object" || rec.dispatch === null) return false;
 	if (!Array.isArray(rec.nodes)) return false;
+	if (rec.traceparent !== undefined && typeof rec.traceparent !== "string") return false;
+	if (rec.tracestate !== undefined && typeof rec.tracestate !== "string") return false;
 	return true;
 }
 
