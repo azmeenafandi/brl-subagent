@@ -285,6 +285,7 @@ PREFLIGHT_REFUSAL_PHRASES = (
     "does not exist",
     "invalid task",
     "is not json",
+    "brief-usage-guard] refused dispatch",
 )
 
 # Friction candidates (issue #574). A stop call OWNS the abort it caused inside
@@ -1048,6 +1049,14 @@ DISPATCH_SELFTEST_CASES = [
     {"name": "a refused dispatch in another pre-flight shape is refused too",
      "session": [_tool_call("delegate_task", DIRECT_ARGS, "call-1", DISPATCH_TS),
                  _result_row(RESULT_TS, "call-1", True, OTHER_REFUSAL_TEXT)],
+     "spawn": [],
+     "expect": {"direct": 0, "refused": 1, "failed_after_spawn": 0,
+                "unresolved": 0, "duplicate_results": 0},
+     "line": "dispatches:      0 (direct 0 + codemode 0) · refused: 1 (harness-rejected) · spawns: 0 · Δ 0"},
+    {"name": "a brief-usage-guard pre-flight refusal is not a dispatch",
+     "session": [_tool_call("delegate_task", DIRECT_ARGS, "call-1", DISPATCH_TS),
+                 _result_row(RESULT_TS, "call-1", True,
+                             "[brief-usage-guard] Refused dispatch: invalid or unverifiable invocation in task prompt.")],
      "spawn": [],
      "expect": {"direct": 0, "refused": 1, "failed_after_spawn": 0,
                 "unresolved": 0, "duplicate_results": 0},
