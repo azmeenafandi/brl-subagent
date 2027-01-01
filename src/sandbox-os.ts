@@ -52,6 +52,7 @@ import {
 	type SandboxPolicy,
 	type SandboxPreflightResult,
 } from "./sandbox-policy";
+import { stripSensitiveOtelEnv } from "./otel-exporter";
 
 /** Timeout for the one-shot OS sandbox live smoke probe. */
 const PROBE_TIMEOUT_MS = 5_000;
@@ -229,6 +230,7 @@ export function buildSandboxedEnv(
 	delete env[SANDBOX_POLICY_ENV_KEY];
 	delete env[OUTPUT_CONTRACT_ENV_KEY];
 	delete env[POLICY_RUNTIME_ENV_KEY];
+	stripSensitiveOtelEnv(env);
 	return env;
 }
 

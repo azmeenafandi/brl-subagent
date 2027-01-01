@@ -101,6 +101,8 @@ Use `sandbox` to isolate subagent execution. Both sandbox tiers **fail closed pr
 
 **Compliance audit trail:** both foreground and background runs write ground-truth tool-call records to `<scratch-root>/audit/<runId>.jsonl` (owner-only `0o600`, outside the selected sandbox's `BRL_SCRATCH`). `/brl-subagent compliance` reads these first and tags findings by `source: "audit"` with read/write/search/exec action metadata; historical runs without an audit file fall back to heuristic analysis tagged `source: "heuristic"`. Audit logs are metadata-only (paths, commands, exit codes/durations, result sizes) — never raw file contents or stdout/stderr.
 
+**OpenTelemetry (OTel GenAI) telemetry:** set `OTEL_EXPORTER_OTLP_ENDPOINT`/`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`/`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` + `OTEL_EXPORTER_OTLP_HEADERS`/`OTEL_SERVICE_NAME`, or a host-only Policy v2 `telemetry` block, or `BRL_OTEL_FILE` for an offline OTLP JSONL sink. The exporter is zero-dependency OTLP/HTTP JSON with no runtime packages; `conductor.dispatch → workflow.wave → subagent.run → gen_ai.turn / gen_ai.tool.call` spans share one W3C trace and carry `brl.*` governance metadata plus standard GenAI metrics. Content is metadata-only by default (opt in with `OTEL_GENAI_CAPTURE_CONTENT=true`, DLP-gated); telemetry is dormant with no timers/network/files when unconfigured. Repo-tier `telemetry` fails closed; header secrets are redacted from snapshots/logs and stripped from child `bash` environments.
+
 ---
 
 ## Deadlines and retries

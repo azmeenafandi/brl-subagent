@@ -6,6 +6,7 @@ import {
 	GIT_MODE_RANK,
 	SANDBOX_RANK,
 	type EffectivePolicy,
+	type EffectiveTelemetryPolicy,
 	type PolicyDocument,
 	type PolicyRule,
 	type PolicyRuleKey,
@@ -223,6 +224,30 @@ function mergeDlpPolicy(
 }
 
 
+function normalizeTelemetry(telemetry: EffectiveTelemetryPolicy): EffectiveTelemetryPolicy {
+	return {
+		...(telemetry.endpoint ? { endpoint: telemetry.endpoint } : {}),
+		...(telemetry.tracesEndpoint ? { tracesEndpoint: telemetry.tracesEndpoint } : {}),
+		...(telemetry.metricsEndpoint ? { metricsEndpoint: telemetry.metricsEndpoint } : {}),
+		...(telemetry.serviceName ? { serviceName: telemetry.serviceName } : {}),
+		...(telemetry.headers && Object.keys(telemetry.headers).length > 0
+			? { headers: { ...telemetry.headers } }
+			: {}),
+	};
+}
+
+/**
+ * Telemetry is host-tier only. A repo-tier document containing `telemetry` is
+ * rejected at load time; this merge guards direct callers too by ignoring any
+ * repo-tier telemetry so an untrusted repository can never contribute it.
+ */
+function mergeTelemetryPolicy(
+	hostDoc: PolicyDocument | undefined,
+): PolicyRule<EffectiveTelemetryPolicy> | undefined {
+	if (!hostDoc?.telemetry) return undefined;
+	return { value: normalizeTelemetry(hostDoc.telemetry), tier: "host" };
+}
+
 /** Model patterns match case-insensitively, so their allow/deny set keys do too. */
 const modelKey = (item: string): string => item.trim().toLowerCase();
 
@@ -316,6 +341,7 @@ export function mergePolicies(
 		repo && asRule(repo.deniedWritePaths, "repo"),
 	);
 	const dlp = mergeDlpPolicy(host, repo);
+	const telemetry = mergeTelemetryPolicy(host);
 
 	const provenance: Partial<Record<PolicyRuleKey, PolicyTier>> = {};
 	const rules: Array<[PolicyRuleKey, PolicyRule<unknown> | undefined]> = [
@@ -338,6 +364,7 @@ export function mergePolicies(
 		["deniedReadPaths", deniedReadPaths],
 		["deniedWritePaths", deniedWritePaths],
 		["dlp", dlp],
+		["telemetry", telemetry],
 	];
 	for (const [key, rule] of rules) {
 		if (rule) provenance[key] = rule.tier;
@@ -369,5 +396,6 @@ export function mergePolicies(
 		...(deniedReadPaths ? { deniedReadPaths } : {}),
 		...(deniedWritePaths ? { deniedWritePaths } : {}),
 		...(dlp ? { dlp } : {}),
+		...(telemetry ? { telemetry } : {}),
 	};
 }

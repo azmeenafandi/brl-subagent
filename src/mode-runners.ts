@@ -32,6 +32,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { acquireSlot, releaseSlot, repaintStatus } from "./concurrency";
 import { Intercom } from "./messaging";
 import { runModePrologue, type ModeGlobalParams } from "./mode-prologue";
+import { currentTraceContext, startSpan } from "./otel";
 import { modelIsAvailable, parseModelString } from "./model-availability";
 import { shouldDropUnitTimeout, THINKING_UNIT_TIMEOUT_DROP_NOTICE, type UnitShape } from "./params";
 import {
@@ -763,7 +764,15 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 						unitToolOptions?.tools !== undefined && unitToolOptions.tools.length === 0,
 					);
 
-					result = await runSubagent(
+					const waveSpan = startSpan("workflow.wave", {
+						parent: currentTraceContext(),
+						attributes: {
+							"brl.workflow.kind": "chain",
+							"brl.workflow.node": `step-${i + 1}`,
+						},
+					});
+					try {
+						result = await runSubagent(
 						// Issue #222: this step's OWN validated cwd (or its isolated worktree).
 						childCwd,
 						subagentPrompt,
@@ -814,7 +823,11 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 							const runtime = runtimePolicyFromEffective(unit.policyEffective);
 							return runtime ? { ...runtime, cwd: childCwd } : undefined;
 						})(),
+						waveSpan.context,
 					);
+					} finally {
+						waveSpan.end();
+					}
 
 					if (worktreeHandle) {
 						const wtSettled = await settleWorktreeRun(worktreeHandle, {
@@ -1367,6 +1380,7 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 						const runtime = runtimePolicyFromEffective(unit.policyEffective);
 						return runtime ? { ...runtime, cwd: childCwd } : undefined;
 					})(),
+					currentTraceContext(),
 				);
 
 				if (worktreeHandle) {
@@ -2070,7 +2084,16 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 						// taskOnUpdate).
 						const stepOnUpdate = makeLiveOnUpdate(state, runId, onUpdate);
 
-						const result = await runSubagent(
+						const waveSpan = startSpan("workflow.wave", {
+							parent: currentTraceContext(),
+							attributes: {
+								"brl.workflow.kind": "graph",
+								"brl.workflow.node": graphTask.id,
+							},
+						});
+						let result: SubagentResult;
+						try {
+							result = await runSubagent(
 							childCwd,
 							subagentPrompt,
 							stepModel,
@@ -2120,7 +2143,11 @@ function formatParallelWorktreeSummary(results: readonly SubTaskResult[]): strin
 								const runtime = runtimePolicyFromEffective(unit?.policyEffective);
 								return runtime ? { ...runtime, cwd: childCwd } : undefined;
 							})(),
+							waveSpan.context,
 						);
+						} finally {
+							waveSpan.end();
+						}
 
 						let nodeCommitSha: string | undefined;
 						if (worktreeHandle) {

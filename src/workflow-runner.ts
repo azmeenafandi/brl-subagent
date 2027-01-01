@@ -5,6 +5,8 @@ import type { BatchGuardContext } from "./mode-runners";
 import type { RuntimeContext } from "./runtime";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { formatStructuredDiffSummary, parseDiff } from "./diff";
+import { currentTraceContext, startSpan, traceContextFromHeaders } from "./otel";
+import { formatTraceparent } from "./otel-context";
 import * as eventBus from "./event-bus";
 import {
 	checkPolicyModelForDispatch,
@@ -740,6 +742,14 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 				if (unit.worktreeRepoRoot) node.repoRoot = unit.worktreeRepoRoot;
 				persistRecord(record);
 
+				const waveSpan = startSpan("workflow.wave", {
+					parent: traceContextFromHeaders(record.traceparent, record.tracestate),
+					attributes: {
+						"brl.workflow.id": record.id,
+						"brl.workflow.kind": record.kind,
+						"brl.workflow.node": node.id,
+					},
+				});
 				let spawned: BackgroundAgentSpawnResult;
 				try {
 					spawned = await deps.startBackgroundAgent(pi, ctx, {
@@ -779,8 +789,10 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 						...(runtimePolicyFromEffective(unit.policyEffective)
 							? { policyRuntime: runtimePolicyFromEffective(unit.policyEffective) }
 							: {}),
+						...(waveSpan.context ? { traceContext: waveSpan.context } : {}),
 					});
 				} catch (err) {
+					waveSpan.end();
 					releaseReservedSlot();
 					node.status = active.stopped ? "stopped" : "failed";
 					node.completedAt = new Date().toISOString();
@@ -790,6 +802,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 					if (!active.stopped) markTransitiveDependentsSkipped(record, node.id);
 					return;
 				}
+				waveSpan.end();
 
 				const agentId = spawned.identity.id;
 				node.agentId = agentId;
@@ -1151,9 +1164,22 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 			...(globalParams.maxTokens !== undefined ? { maxTokens: globalParams.maxTokens } : {}),
 		};
 
+		const dispatchTrace = currentTraceContext();
+		const traceFields: Pick<WorkflowRecord, "traceparent" | "tracestate"> = existingRecord?.traceparent
+			? {
+					traceparent: existingRecord.traceparent,
+					...(existingRecord.tracestate !== undefined ? { tracestate: existingRecord.tracestate } : {}),
+				}
+			: dispatchTrace
+				? {
+						traceparent: formatTraceparent(dispatchTrace),
+						...(dispatchTrace.tracestate !== undefined ? { tracestate: dispatchTrace.tracestate } : {}),
+					}
+				: {};
 		const record: WorkflowRecord = existingRecord
 			? {
 					...existingRecord,
+					...traceFields,
 					status: "running",
 					owner: currentProcessOwner(),
 					updatedAt: now,
@@ -1180,6 +1206,7 @@ export function createWorkflowRunner(rt: RuntimeContext, deps: WorkflowRunnerDep
 					owner: currentProcessOwner(),
 					createdAt: now,
 					updatedAt: now,
+					...traceFields,
 					...(globalParams.label ? { label: globalParams.label } : {}),
 					dispatch: {
 						cwd: resolvedCwd,

@@ -110,6 +110,11 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `mode-runners.ts` | The three foreground batch-mode runners (chain, parallel, graph) plus their per-unit helpers, built over one runtime context. |
 | `model-availability.ts` | Model identity + auth-aware availability: parse a provider/model-id string and check catalog presence plus configured provider auth. |
 | `notify-completion.ts` | Builds and sends the completion-push wake message for terminal background runs. |
+| `otel-context.ts` | Pure W3C trace context parsing, validation, ID generation, and child context construction for OTel GenAI propagation. |
+| `otel-env-extension.ts` | Hidden internal Pi extension stripping sensitive OTel env keys from child bash environments in plain foreground runs. |
+| `otel-exporter.ts` | Zero-dependency OTLP/HTTP JSON exporter — config resolution, pure span/metric serializers, bounded batch queue, fetch sender, and hardened 0o600 JSONL file sink. |
+| `otel-instrumentation.ts` | Per-run OTel GenAI instrumentation tracker — subagent.run, gen_ai.turn, gen_ai.tool.call spans and metrics over existing runner/session hooks. |
+| `otel.ts` | Dormant-safe OpenTelemetry facade — runtime config cache, span/meter helpers, DLP-aware content capture, trace-context propagation, and bounded flush. |
 | `output-contract-extension.ts` | Hidden internal Pi extension registering the `submit_output` contract tool (foreground manifest entry + background in-memory factory). |
 | `output-contract.ts` | Typed output contract core — schema/payload validation, strict JSON fallback extraction, 0o600 manifest/result I/O, and bounded text rendering. |
 | `params.ts` | Param resolution: per-call + preset merge, thinking caps, timeout normalization, tool and git/approval resolution, auto-routing. |
@@ -172,7 +177,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `worktree-report.ts` | Formats the read-only worktree state a failed or stopped run may have left behind (issue #474). |
 | `worktree-state.ts` | Durable per-run worktree state store (ADR 0026 pattern): write-ahead WorktreeRecord persistence, guarded boot reconciliation, shared terminal/abandon cleanup, and 30-day age sweep. |
 
-**91 modules** — every one is listed because a new module without a purpose fails CI.
+**96 modules** — every one is listed because a new module without a purpose fails CI.
 
 <!-- END GENERATED: module-map -->
 
@@ -196,6 +201,7 @@ no gate, hook, or artifact for it.
 | `.pi/subagents/sessions/<id>/` | per-run SDK session dirs — live during a run; pruned at terminal settle, except interrupted runs and (bounded) transport-failed attempt-1 runs retained for the auto-retry (#404) |
 | `.pi/output/agent-<id>.jsonl` | transcripts — every run, enabling the drill-in view and the steering audit trail |
 | `<scratch-root>/audit/<runId>.jsonl` | ground-truth tool-call audit logs — append-only owner-only `0o600` JSONL metadata (outside `BRL_SCRATCH`), 14-day retention, read by compliance reports (#738) |
+| `$BRL_OTEL_FILE` (optional) | pure OTLP JSONL spans/metrics (`0o600`, `O_NOFOLLOW`) for offline inspection and deterministic telemetry tests (#740) |
 | `.pi/subagent-logs/` | leveled structured logs with rotation |
 | `<scratch-root>/workflows/<workflowId>.json` | durable v1 `WorkflowRecord` checkpoints — owner-only `0o600` atomic records for background `chain`/`graph` workflows (`workflow-store.ts`) |
 | session state (`state.ts`) | concurrency counters, config, preset/template caches — session-bound, version-validated on restore |

@@ -10,6 +10,7 @@
  * - Temp file management
  */
 
+import type { TraceContext } from "./otel-context";
 import type { RunPolicyRuntimeOptions } from "./policy-eval";
 import type { SessionState } from "./state";
 import type { TranscriptMessage, TranscriptContentBlock, TranscriptToolCallBlock } from "./transcript-tail";
@@ -73,6 +74,10 @@ import {
 } from "./policy-runtime-extension";
 import { dlpRedactorFor, redactDlpValue, resolveDlpPolicy, wrapLoggerWithDlp, type ResolvedDlpPolicy } from "./dlp";
 import { createAuditSession } from "./audit-log";
+import { otelChildEnvOverrides } from "./otel";
+import { otelEnvExtensionEntryPath } from "./otel-env-extension";
+import { SENSITIVE_OTEL_BASH_KEYS } from "./otel-exporter";
+import { createRunTelemetry } from "./otel-instrumentation";
 import { resolveCanonicalWithTail } from "./policy-glob";
 import { formatBudgetBreach, mergeUsageGroups, usageTotalsFrom, type BudgetBreach, type LiveBudgetUsage } from "./budget";
 import { extractMessages, formatPendingMessages, type Intercom } from "./messaging";
@@ -117,6 +122,7 @@ const activeChildren = new Map<string, ActiveChild>();
 
 /** Monotonic counter making every registry key unique (B5). */
 let spawnTokenSeq = 0;
+let foregroundTelemetrySeq = 0;
 
 /** TEST-ONLY: how many foreground children are currently registered. */
 export function activeChildCount(): number {
@@ -1269,6 +1275,7 @@ export async function runSubagent(
 	outputContract?: RunSubagentOutputContractOptions,
 	budget?: RunBudgetOptions,
 	policyRuntime?: RunPolicyRuntimeOptions,
+	traceContext?: TraceContext,
 ): Promise<SubagentResult> {
 	let resolvedDlp: ResolvedDlpPolicy | undefined;
 	if (policyRuntime?.dlp) {
@@ -1335,6 +1342,21 @@ export async function runSubagent(
 		stderr: "",
 		...(sandboxTier ? { sandbox: sandboxTier } : {}),
 	};
+	// Pre-spawn refusals return the shared outer result so the finally block's
+	// telemetry.finish reads their failure category instead of a blank one.
+	const refusePreSpawn = (input: {
+		stderr: string;
+		errorMessage?: string;
+		errorCategory: "crash" | "schema_violation";
+	}): SubagentResult => {
+		result.messages = [];
+		result.usage = { ...EMPTY_USAGE };
+		result.exitCode = 1;
+		result.stderr = input.stderr;
+		result.errorMessage = input.errorMessage ?? input.stderr;
+		result.errorCategory = input.errorCategory;
+		return result;
+	};
 	// Issue #738: ground-truth audit capture is unconditional — independent of
 	// sandbox mode and independent of live budget configuration.
 	const audit =
@@ -1344,6 +1366,15 @@ export async function runSubagent(
 					log,
 					...(dlpRedactor ? { scrubText: dlpRedactor } : {}),
 				});
+	const telemetry = createRunTelemetry({
+		runId: runId ?? subagentId ?? `foreground-${++foregroundTelemetrySeq}`,
+		mode: "foreground",
+		sandbox: sandboxTier ?? "none",
+		model: `${model.provider}/${model.id}`,
+		...(traceContext ? { parentContext: traceContext } : {}),
+		...(resolvedDlp ? { dlp: resolvedDlp } : {}),
+		task,
+	});
 
 	// Issue #737: internal per-run abort controller composed with the caller's
 	// signal, live budget tracking (raw entries included) and breach handler.
@@ -1434,6 +1465,7 @@ export async function runSubagent(
 		const fresh = events.slice(policyEventsConsumed);
 		policyEventsConsumed = events.length;
 		audit?.recordPolicyEvents(fresh);
+		for (const event of fresh) telemetry.onPolicyEvent(event);
 	};
 
 	const lineHooks: SubagentLineHooks = {
@@ -1443,6 +1475,7 @@ export async function runSubagent(
 			if (msg.usage !== undefined || msg.role === "toolResult" || msg.role === "assistant") {
 				if (budget) applyForegroundUsage(true);
 			}
+			telemetry.onMessageEnd(msg);
 		},
 		onToolResultEnd: () => {
 			if (budget) applyForegroundUsage(true);
@@ -1458,12 +1491,14 @@ export async function runSubagent(
 		onToolExecutionStart: (event) => {
 			drainPolicyEvents();
 			audit?.onToolExecutionStart(event);
+			telemetry.onToolExecutionStart(event);
 		},
 		onToolExecutionEnd: (event) => {
 			// Drain sidecar policy events first so a DLP/deny annotation merges
 			// into this call's single audit record instead of following it.
 			drainPolicyEvents();
 			audit?.onToolExecutionEnd(event);
+			telemetry.onToolExecutionEnd(event);
 		},
 	};
 
@@ -1471,35 +1506,25 @@ export async function runSubagent(
 		if (outputContract) {
 			const validated = validateOutputSchema(outputContract.schema);
 			if (!validated.ok) {
-				return {
-					messages: [],
-					usage: { ...EMPTY_USAGE },
-					exitCode: 1,
+				return refusePreSpawn({
 					stderr: validated.error,
 					errorMessage: `Invalid outputSchema: ${validated.error}`,
 					errorCategory: "schema_violation",
-				};
+				});
 			}
 			if (!runId || !scratch?.ok) {
-				return {
-					messages: [],
-					usage: { ...EMPTY_USAGE },
-					exitCode: 1,
+				return refusePreSpawn({
 					stderr: "output contract requires a runId and writable per-run scratch directory.",
-					errorMessage: "output contract requires a runId and writable per-run scratch directory.",
 					errorCategory: "crash",
-				};
+				});
 			}
 			const written = writeOutputContractManifest({ runId, schema: validated.schema }, { log });
 			if (!written.ok) {
-				return {
-					messages: [],
-					usage: { ...EMPTY_USAGE },
-					exitCode: 1,
+				return refusePreSpawn({
 					stderr: written.error,
 					errorMessage: `Output contract manifest refused: ${written.error}`,
 					errorCategory: "crash",
-				};
+				});
 			}
 			contractManifestPath = written.manifestPath;
 			contractResultPath = written.resultPath;
@@ -1507,14 +1532,8 @@ export async function runSubagent(
 		}
 
 		if (policyRuntimeActive && policyRuntime) {
-			const failPolicy = (error: string): SubagentResult => ({
-				messages: [],
-				usage: { ...EMPTY_USAGE },
-				exitCode: 1,
-				stderr: error,
-				errorMessage: error,
-				errorCategory: "crash",
-			});
+			const failPolicy = (error: string): SubagentResult =>
+				refusePreSpawn({ stderr: error, errorCategory: "crash" });
 			if (!runId || !scratch?.ok) {
 				return failPolicy("runtime policy requires a runId and writable per-run scratch directory.");
 			}
@@ -1537,14 +1556,8 @@ export async function runSubagent(
 
 		if (sandboxTier && sandboxOpts) {
 			const tierLabel = sandboxTier === "docker" ? "Docker" : "OS";
-			const sandboxFail = (error: string): SubagentResult => ({
-				messages: [],
-				usage: { ...EMPTY_USAGE },
-				exitCode: 1,
-				stderr: error,
-				errorMessage: error,
-				errorCategory: "crash",
-			});
+			const sandboxFail = (error: string): SubagentResult =>
+				refusePreSpawn({ stderr: error, errorCategory: "crash" });
 			if (!runId || !scratch?.ok) {
 				return sandboxFail(`${tierLabel} sandbox requires a runId and writable per-run scratch directory.`);
 			}
@@ -1618,6 +1631,7 @@ ${msgBlock}`;
 			}
 		}
 
+		const otelEnvOverrides = otelChildEnvOverrides(telemetry.spanContext);
 		const args = buildSubagentArgs(
 			model,
 			thinkingLevel,
@@ -1631,6 +1645,19 @@ ${msgBlock}`;
 		}
 		if (policyManifestPath) {
 			args.push("-e", policyRuntimeExtensionEntryPath());
+		}
+		// Plain foreground (no sandbox/policy/contract extension loaded) has no
+		// bash-env-stripping hook yet; when we forward a sensitive OTel env key
+		// into the child `pi`, load the tiny hook extension so child `bash`
+		// cannot read BRL_OTEL_FILE / OTEL_EXPORTER_OTLP_HEADERS while recursive
+		// grandchildren still inherit the export target in their pi env.
+		const plainForeground =
+			sandboxExtraArgs.length === 0 && !contractManifestPath && !policyManifestPath;
+		if (
+			plainForeground &&
+			SENSITIVE_OTEL_BASH_KEYS.some((key) => otelEnvOverrides[key] !== undefined)
+		) {
+			args.push("-e", otelEnvExtensionEntryPath());
 		}
 
 		// Issue #421: the project's engineering bar rides the same
@@ -1687,6 +1714,7 @@ ${msgBlock}`;
 				if (sandboxManifestPath) envOverrides[SANDBOX_POLICY_ENV_KEY] = sandboxManifestPath;
 				if (contractManifestPath) envOverrides[OUTPUT_CONTRACT_ENV_KEY] = contractManifestPath;
 				if (policyManifestPath) envOverrides[POLICY_RUNTIME_ENV_KEY] = policyManifestPath;
+				Object.assign(envOverrides, otelEnvOverrides);
 				const hasEnvOverrides = Object.keys(envOverrides).length > 0;
 				const proc = spawn(invocation.command, invocation.args, {
 					cwd,
@@ -1851,6 +1879,17 @@ ${msgBlock}`;
 			drainPolicyEvents();
 			// Issue #738: belt for any early return/throw after a tool started; idempotent.
 			audit?.flushIncomplete();
+			telemetry.finish({
+				errorCategory: result.errorCategory,
+				stopReason: result.stopReason,
+				usage: {
+					input: result.usage.input,
+					output: result.usage.output,
+					cost: result.usage.cost,
+				},
+				model: `${model.provider}/${model.id}`,
+				sandbox: sandboxTier ?? "none",
+			});
 			if (resolvedDlp && (resolvedDlp.mode === "redact" || resolvedDlp.mode === "block")) {
 				result.messages = redactDlpValue(result.messages, resolvedDlp) as Array<Record<string, unknown>>;
 				result.stderr = redactDlpValue(result.stderr, resolvedDlp) as string;

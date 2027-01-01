@@ -46,6 +46,7 @@ import type { createWorkflowRunner } from "./workflow-runner";
 import type { AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, Theme, ToolDefinition, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
 import * as path from "node:path";
+import { currentTraceContext, runWithTraceContext, startRootSpan } from "./otel";
 import {
 	DEFAULT_PRIORITY,
 	EMPTY_USAGE,
@@ -1536,6 +1537,7 @@ async function runForeground(
 				: undefined,
 			foregroundBudget,
 			foregroundRuntimePolicy,
+			currentTraceContext(),
 		);
 
 		// Auto-retry on timeout
@@ -1599,6 +1601,7 @@ async function runForeground(
 					: undefined,
 				foregroundBudget,
 				foregroundRuntimePolicy,
+				currentTraceContext(),
 			);
 		}
 
@@ -2641,6 +2644,14 @@ export function createDelegateHandler(
 			onUpdate: AgentToolUpdateCallback<DelegateTaskDetails> | undefined,
 			ctx: ExtensionContext,
 		) {
+			const dispatchSpan = startRootSpan("conductor.dispatch", {
+				attributes: {
+					"gen_ai.operation.name": "invoke_agent",
+					"brl.dispatch.tool": "delegate_task",
+				},
+			});
+			return runWithTraceContext(dispatchSpan, async () => {
+			try {
 			// #705 M2 (D2/D7/D8): resumeWorkflowId routes directly to the durable workflow runner.
 			if (params.resumeWorkflowId) {
 				if (!resumeWorkflow) {
@@ -2721,6 +2732,10 @@ export function createDelegateHandler(
 				log,
 				signal,
 				onUpdate,
+			});
+			} finally {
+				dispatchSpan.end();
+			}
 			});
 		},
 

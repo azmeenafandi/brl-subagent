@@ -16,6 +16,17 @@ export type PolicyVersion = 1 | 2;
 
 export type PolicyTier = "host" | "repo";
 
+export interface TelemetryPolicy {
+	endpoint?: string;
+	tracesEndpoint?: string;
+	metricsEndpoint?: string;
+	serviceName?: string;
+	headers?: Record<string, string>;
+}
+
+/** Merged, serializable effective telemetry policy carried on EffectivePolicy. */
+export type EffectiveTelemetryPolicy = TelemetryPolicy;
+
 export type PolicyRuleKey =
 	| "minSandbox"
 	| "minSandboxForWrites"
@@ -35,7 +46,8 @@ export type PolicyRuleKey =
 	| "maxTokens"
 	| "deniedReadPaths"
 	| "deniedWritePaths"
-	| "dlp";
+	| "dlp"
+	| "telemetry";
 
 export interface PolicyDocument {
 	version: PolicyVersion;
@@ -65,6 +77,7 @@ export interface PolicyDocument {
 		customPatterns?: DlpCustomPattern[];
 		allowlistPatterns?: string[];
 	};
+	telemetry?: TelemetryPolicy;
 }
 
 export interface PolicyRule<T> {
@@ -98,6 +111,7 @@ export interface EffectivePolicy {
 	deniedReadPaths?: PolicyRule<string[]>;
 	deniedWritePaths?: PolicyRule<string[]>;
 	dlp?: PolicyRule<EffectiveDlpPolicy>;
+	telemetry?: PolicyRule<EffectiveTelemetryPolicy>;
 }
 
 export interface PolicyExplicitFlags {
@@ -134,6 +148,7 @@ export interface RunPolicySnapshot {
 		deniedReadPaths?: string[];
 		deniedWritePaths?: string[];
 		dlp?: EffectiveDlpPolicy;
+		telemetry?: EffectiveTelemetryPolicy;
 	};
 }
 
@@ -162,6 +177,7 @@ export interface EvaluatedDispatch {
 	deniedReadPaths?: string[];
 	deniedWritePaths?: string[];
 	dlp?: EffectiveDlpPolicy;
+	telemetry?: EffectiveTelemetryPolicy;
 	/** Set when policy chose the effective gitMode (not merely accepted an explicit one). */
 	gitModeRule?: { rule: PolicyRuleKey; tier: PolicyTier };
 	/** Policy attribution retained so callers can record/format the result. */
@@ -211,6 +227,7 @@ const V2_ONLY_POLICY_KEYS = new Set<string>([
 	"deniedReadPaths",
 	"deniedWritePaths",
 	"dlp",
+	"telemetry",
 ]);
 
 const POLICY_KEYS = new Set<string>([...V1_POLICY_KEYS, ...V2_ONLY_POLICY_KEYS]);
@@ -323,11 +340,100 @@ function validatePositiveNumberField(
 	return value;
 }
 
+const TELEMETRY_KEYS = new Set<string>([
+	"endpoint",
+	"tracesEndpoint",
+	"metricsEndpoint",
+	"serviceName",
+	"headers",
+]);
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+function validateTelemetryUrlField(
+	raw: Record<string, unknown>,
+	key: string,
+	errors: string[],
+): string | undefined {
+	const value = raw[key];
+	if (value === undefined) return undefined;
+	if (typeof value !== "string" || value.trim().length === 0) {
+		errors.push(`telemetry.${key} must be a non-empty URL string`);
+		return undefined;
+	}
+	try {
+		const url = new URL(value);
+		if (url.protocol !== "http:" && url.protocol !== "https:") {
+			errors.push(`telemetry.${key} must use http or https`);
+			return undefined;
+		}
+	} catch {
+		errors.push(`telemetry.${key} must be a valid absolute URL`);
+		return undefined;
+	}
+	return value;
+}
+
+function validateTelemetryConfig(
+	raw: unknown,
+	errors: string[],
+): EffectiveTelemetryPolicy | undefined {
+	if (!isPlainObject(raw)) {
+		errors.push("telemetry must be an object");
+		return undefined;
+	}
+	for (const key of Object.keys(raw)) {
+		if (!TELEMETRY_KEYS.has(key)) errors.push(`telemetry has unknown key \"${key}\"`);
+	}
+	const before = errors.length;
+	const endpoint = validateTelemetryUrlField(raw, "endpoint", errors);
+	const tracesEndpoint = validateTelemetryUrlField(raw, "tracesEndpoint", errors);
+	const metricsEndpoint = validateTelemetryUrlField(raw, "metricsEndpoint", errors);
+	let serviceName: string | undefined;
+	if (raw.serviceName !== undefined) {
+		if (typeof raw.serviceName !== "string" || raw.serviceName.trim().length === 0) {
+			errors.push("telemetry.serviceName must be a non-empty string");
+		} else if (/[\u0000-\u001f\u007f]/.test(raw.serviceName)) {
+			errors.push("telemetry.serviceName must not contain control characters");
+		} else {
+			serviceName = raw.serviceName;
+		}
+	}
+	let headers: Record<string, string> | undefined;
+	if (raw.headers !== undefined) {
+		if (!isPlainObject(raw.headers)) {
+			errors.push("telemetry.headers must be an object of string values");
+		} else {
+			const out: Record<string, string> = {};
+			for (const [key, value] of Object.entries(raw.headers)) {
+				if (!HEADER_NAME_RE.test(key)) {
+					errors.push(`telemetry.headers has invalid header name \"${key}\"`);
+					continue;
+				}
+				if (typeof value !== "string" || /[\r\n\u0000]/.test(value)) {
+					errors.push(`telemetry.headers.${key} must be a single-line string value`);
+					continue;
+				}
+				out[key] = value;
+			}
+			if (Object.keys(out).length > 0) headers = out;
+		}
+	}
+	if (errors.length > before) return undefined;
+	return {
+		...(endpoint ? { endpoint } : {}),
+		...(tracesEndpoint ? { tracesEndpoint } : {}),
+		...(metricsEndpoint ? { metricsEndpoint } : {}),
+		...(serviceName ? { serviceName } : {}),
+		...(headers ? { headers } : {}),
+	};
+}
+
 /**
  * Validate a parsed policy document against schema v1 or v2. Unknown top-level
  * keys, v2-only keys in a v1 document, a missing/wrong version, and any
  * type/range defect are errors (fail closed). Repo-tier `dlp.allowlistPatterns`
- * is rejected at load time so an untrusted repository cannot suppress redaction.
+ * and `telemetry` are rejected at load time so an untrusted repository cannot
+ * suppress redaction or redirect telemetry to an attacker-controlled collector.
  */
 export function validatePolicyDocument(
 	raw: unknown,
@@ -351,6 +457,9 @@ export function validatePolicyDocument(
 				errors.push(`unknown top-level key "${key}"`);
 			}
 		}
+	}
+	if (options.tier === "repo" && Object.prototype.hasOwnProperty.call(raw, "telemetry")) {
+		errors.push("telemetry is permitted at the host tier only");
 	}
 
 	const minSandbox = validateEnumField(raw, "minSandbox", ["none", "os", "docker"] as const, errors);
@@ -391,6 +500,7 @@ export function validatePolicyDocument(
 	let deniedReadPaths: string[] | undefined;
 	let deniedWritePaths: string[] | undefined;
 	let dlp: PolicyDocument["dlp"];
+	let telemetry: PolicyDocument["telemetry"];
 	if (isV2) {
 		maxRunCostUsd = validatePositiveNumberField(raw, "maxRunCostUsd", errors);
 		maxTokens = validatePositiveIntegerField(raw, "maxTokens", errors, false);
@@ -409,6 +519,9 @@ export function validatePolicyDocument(
 			} else {
 				dlp = validated.value;
 			}
+		}
+		if (raw.telemetry !== undefined) {
+			telemetry = validateTelemetryConfig(raw.telemetry, errors);
 		}
 	}
 
@@ -434,6 +547,7 @@ export function validatePolicyDocument(
 		...(deniedReadPaths !== undefined ? { deniedReadPaths } : {}),
 		...(deniedWritePaths !== undefined ? { deniedWritePaths } : {}),
 		...(dlp !== undefined ? { dlp } : {}),
+		...(telemetry !== undefined ? { telemetry } : {}),
 	};
 	return { ok: true, doc };
 }

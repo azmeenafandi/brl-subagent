@@ -958,7 +958,10 @@ describe("main — the two streams and the exit codes", () => {
 		// Re-pointed by #739: `policy-glob.ts`, `dlp.ts`, and `policy-runtime-extension.ts`,
 		// reached by their tests, so the src floor follows the tree 87 → 90; then
 		// `dlp-pattern.ts` (extracted DLP regex validator), reached via dlp.ts, 90 → 91.
-		expect(/\bsrc (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["91", "91"]);
+		// Re-pointed by #740: `otel-context.ts`, `otel-exporter.ts`, `otel-instrumentation.ts`,
+		// and `otel.ts`, reached by their tests, so the src floor follows the tree 91 → 95;
+		// then the hidden `otel-env-extension.ts`, reached by `otel-policy.test.ts`, 95 → 96.
+		expect(/\bsrc (\d+)\/(\d+)/.exec(floors)!.slice(1, 3)).toEqual(["96", "96"]);
 		// Re-pointed by #591: `scripts/require-executed.mjs` is a new source module, and the floor is
 		// "every module reachable" — its test imports it, so 14 becomes 15 rather than the floor relaxing.
 		// Re-pointed by #606 (Unit 1): `verify-dispatch-header.mjs` joins the scripts surface and its test

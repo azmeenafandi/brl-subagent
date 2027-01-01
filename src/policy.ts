@@ -47,6 +47,7 @@ import {
 	formatPolicyInspection,
 	formatPolicyMenuSummary,
 	formatPolicySummaryLine,
+	sanitizeTelemetryForOutput,
 } from "./policy-snapshot";
 
 export {
@@ -79,6 +80,7 @@ export {
 	formatPolicyInspection,
 	formatPolicyMenuSummary,
 	formatPolicySummaryLine,
+	sanitizeTelemetryForOutput,
 };
 
 export type {
@@ -93,6 +95,8 @@ export type {
 	PolicyRuleKey,
 	PolicyTier,
 	RunPolicySnapshot,
+	EffectiveTelemetryPolicy,
+	TelemetryPolicy,
 	ValidatePolicyResult,
 } from "./policy-schema";
 export type { EffectiveDlpPolicy } from "./dlp";

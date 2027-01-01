@@ -13,6 +13,7 @@ import {
 } from "./output-contract";
 import { SANDBOX_POLICY_ENV_KEY } from "./sandbox-policy";
 import { POLICY_RUNTIME_ENV_KEY } from "./scratch-spawn";
+import { stripSensitiveOtelEnv } from "./otel-exporter";
 
 /** Inline extension identifier for the output-contract extension. */
 export const OUTPUT_CONTRACT_EXTENSION_ID = "brl-subagent-output-contract";
@@ -115,6 +116,7 @@ export async function registerOutputContractTool(
 					delete env[OUTPUT_CONTRACT_ENV_KEY];
 					delete env[POLICY_RUNTIME_ENV_KEY];
 					delete env[SANDBOX_POLICY_ENV_KEY];
+					stripSensitiveOtelEnv(env);
 					return { ...context, env };
 				},
 			}),
