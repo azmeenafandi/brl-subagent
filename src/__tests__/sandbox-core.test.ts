@@ -432,6 +432,34 @@ describe("sandbox-os: preflight probes, bwrap argv, Seatbelt SBPL & env isolatio
 		).toThrow(/truncated/);
 	});
 
+	it("masks case-variant static-prefix denied paths in bwrap args when case-insensitive", () => {
+		const fx = makeFixtureEnv("os-ci-prefix");
+		mkdirSync(join(fx.work, "CONFIG", "secrets"), { recursive: true });
+		writeFileSync(join(fx.work, "CONFIG", "secrets", "key.txt"), "SECRET=1");
+		const res = resolveSandboxPolicy({
+			runId: "bwrap-ci-prefix",
+			tier: "os",
+			cwd: fx.work,
+			runScratchDir: fx.scratch,
+			homeDir: fx.home,
+		});
+		expect(res.ok).toBe(true);
+		if (!res.ok) return;
+		const policy = { ...res.policy, deniedReadPaths: ["config/secrets/**"] };
+		const args = buildBwrapArgs(
+			policy,
+			["/bin/true"],
+			fx.work,
+			{},
+			undefined,
+			{ caseInsensitive: true },
+		);
+		const maskedPath = join(fx.work, "CONFIG", "secrets");
+		const index = args.indexOf(maskedPath);
+		expect(index).toBeGreaterThan(-1);
+		expect(args[index - 1]).toBe("--tmpfs");
+	});
+
 	it("emits POSIX ERE Seatbelt regexes (no (?:), # literal, case-insensitive classes)", () => {
 		const fx = makeFixtureEnv("os-sbpl-regex");
 		const res = resolveSandboxPolicy({

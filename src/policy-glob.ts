@@ -423,12 +423,18 @@ function globStaticDirPrefix(pattern: string): string[] {
 }
 
 /** True when a directory (repo-relative) can contain paths under `requiredPrefix`. */
-function dirMayContainRequiredPrefix(dirRel: string, requiredPrefix: readonly string[]): boolean {
+function dirMayContainRequiredPrefix(
+	dirRel: string,
+	requiredPrefix: readonly string[],
+	caseInsensitive: boolean,
+): boolean {
 	if (requiredPrefix.length === 0) return true;
 	const dirSegments = dirRel === "" ? [] : dirRel.split("/");
 	const minLen = Math.min(dirSegments.length, requiredPrefix.length);
 	for (let i = 0; i < minLen; i++) {
-		if (dirSegments[i] !== requiredPrefix[i]) return false;
+		const dirSegment = caseInsensitive ? dirSegments[i].toLowerCase() : dirSegments[i];
+		const prefixSegment = caseInsensitive ? requiredPrefix[i].toLowerCase() : requiredPrefix[i];
+		if (dirSegment !== prefixSegment) return false;
 	}
 	return true;
 }
@@ -438,8 +444,12 @@ function parentDirRel(rel: string): string {
 	return idx === -1 ? "" : rel.slice(0, idx);
 }
 
-function isUnderAnyStaticPrefix(dirRel: string, prefixes: readonly string[][]): boolean {
-	return prefixes.some((prefix) => dirMayContainRequiredPrefix(dirRel, prefix));
+function isUnderAnyStaticPrefix(
+	dirRel: string,
+	prefixes: readonly string[][],
+	caseInsensitive: boolean,
+): boolean {
+	return prefixes.some((prefix) => dirMayContainRequiredPrefix(dirRel, prefix, caseInsensitive));
 }
 
 /**
@@ -454,6 +464,7 @@ export function expandExistingRepoMatches(
 ): ExpandRepoMatchesResult {
 	if (patterns.length === 0) return { matched: [], truncated: false };
 	const root = resolve(cwd);
+	const caseInsensitive = resolveGlobCaseInsensitive(options);
 	const prefixes = patterns.map(globStaticDirPrefix);
 	const matched = new Set<string>();
 
@@ -462,7 +473,7 @@ export function expandExistingRepoMatches(
 		maxDepth: options.maxDepth,
 		shouldConsider: (entry) => {
 			const dirRel = entry.dirent.isDirectory() ? entry.rel : parentDirRel(entry.rel);
-			return isUnderAnyStaticPrefix(dirRel, prefixes);
+			return isUnderAnyStaticPrefix(dirRel, prefixes, caseInsensitive);
 		},
 		onEntry: (entry) => {
 			const hit = matchesAnyGlob(patterns, entry.rel, options);
@@ -539,6 +550,7 @@ export function findDeniedPathUnderSearchRoot(
 		if (rootMatch !== undefined) return { denied: true, rule: rootMatch, relative: relRoot };
 	}
 
+	const caseInsensitive = resolveGlobCaseInsensitive(options);
 	const deniedPrefixes = patterns.map(globStaticDirPrefix);
 	const filterPrefixes = filterActive ? [globStaticDirPrefix(filterGlob!)] : [];
 	let found: DeniedPathMatch | undefined;
@@ -549,19 +561,19 @@ export function findDeniedPathUnderSearchRoot(
 		shouldConsider: (entry) => {
 			const isDirEntry = entry.dirent.isDirectory();
 			if (isDirEntry) {
-				if (!isUnderAnyStaticPrefix(entry.rel, deniedPrefixes)) return false;
-				if (filterActive && !isUnderAnyStaticPrefix(entry.rel, filterPrefixes)) return false;
+				if (!isUnderAnyStaticPrefix(entry.rel, deniedPrefixes, caseInsensitive)) return false;
+				if (filterActive && !isUnderAnyStaticPrefix(entry.rel, filterPrefixes, caseInsensitive)) return false;
 				return true;
 			}
 			if (entry.dirent.isSymbolicLink()) {
 				// A symlink's canonical target may match even when its lexical name
 				// does not, so only the denied-pattern subtree can prune it.
-				return isUnderAnyStaticPrefix(parentDirRel(entry.rel), deniedPrefixes);
+				return isUnderAnyStaticPrefix(parentDirRel(entry.rel), deniedPrefixes, caseInsensitive);
 			}
 			// Regular file: only entries the filter can surface and some denied
 			// pattern can match are counted against the walk budget.
 			if (filterActive && !filterMatches(entry.rel)) return false;
-			if (!isUnderAnyStaticPrefix(parentDirRel(entry.rel), deniedPrefixes)) return false;
+			if (!isUnderAnyStaticPrefix(parentDirRel(entry.rel), deniedPrefixes, caseInsensitive)) return false;
 			return true;
 		},
 		onEntry: (entry) => {

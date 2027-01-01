@@ -21,6 +21,7 @@ import {
 	checkDeniedRepoPath,
 	expandExistingRepoMatches,
 	expandExistingRepoMatchesStrict,
+	findDeniedPathUnderSearchRoot,
 	globMatches,
 	isCaseInsensitiveGlobPlatform,
 	resolveRepoPath,
@@ -601,6 +602,42 @@ describe("Policy v2 review-round fixes", () => {
 		const root = temp("brl-glob-case-");
 		writeFileSync(join(root, ".ENV"), "SECRET=1");
 		expect(checkDeniedRepoPath(root, ".ENV", [".env"], { caseInsensitive: true }).denied).toBe(true);
+	});
+
+	it("prunes case-insensitively so CONFIG/secrets/key.txt expands and denies under CI", () => {
+		const root = temp("brl-glob-ci-prefix-");
+		mkdirSync(join(root, "CONFIG", "secrets"), { recursive: true });
+		writeFileSync(join(root, "CONFIG", "secrets", "key.txt"), "SECRET=1");
+		const expanded = expandExistingRepoMatches(root, ["config/secrets/**"], {
+			caseInsensitive: true,
+		});
+		expect(expanded.truncated).toBe(false);
+		expect(expanded.matched).toContain(join(root, "CONFIG", "secrets"));
+		expect(
+			expandExistingRepoMatches(root, ["config/secrets/key.txt"], { caseInsensitive: true }).matched,
+		).toEqual([join(root, "CONFIG", "secrets", "key.txt")]);
+		expect(
+			findDeniedPathUnderSearchRoot(root, ".", ["config/secrets/**"], undefined, {
+				caseInsensitive: true,
+			}).denied,
+		).toBe(true);
+		expect(
+			searchRootTouchesDeniedReadPath(root, "CONFIG", ["config/secrets/**"], undefined, {
+				caseInsensitive: true,
+			}),
+		).toBe(true);
+		expect(
+			findDeniedPathUnderSearchRoot(root, "CONFIG/secrets/key.txt", ["config/secrets/**"], undefined, {
+				caseInsensitive: true,
+			}).denied,
+		).toBe(true);
+		// Case-sensitive hosts keep the exact-case contract.
+		expect(expandExistingRepoMatches(root, ["config/secrets/**"], { caseInsensitive: false }).matched).toEqual([]);
+		expect(
+			findDeniedPathUnderSearchRoot(root, ".", ["config/secrets/**"], undefined, {
+				caseInsensitive: false,
+			}).denied,
+		).toBe(false);
 	});
 
 	it("allows worktreeShare-style symlinks while still matching lexical paths/basenames, and does not deny unrelated escapes", () => {
