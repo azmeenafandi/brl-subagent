@@ -73,6 +73,7 @@ import {
 } from "./policy-runtime-extension";
 import { dlpRedactorFor, redactDlpValue, resolveDlpPolicy, wrapLoggerWithDlp, type ResolvedDlpPolicy } from "./dlp";
 import { createAuditSession } from "./audit-log";
+import { resolveCanonicalWithTail } from "./policy-glob";
 import { formatBudgetBreach, mergeUsageGroups, usageTotalsFrom, type BudgetBreach, type LiveBudgetUsage } from "./budget";
 import { extractMessages, formatPendingMessages, type Intercom } from "./messaging";
 
@@ -1425,6 +1426,16 @@ export async function runSubagent(
 		}
 	};
 
+	let policyEventsConsumed = 0;
+	const drainPolicyEvents = (): void => {
+		if (!policyEventsPath) return;
+		const events = readPolicyRuntimeEventsFile(policyEventsPath);
+		if (events.length <= policyEventsConsumed) return;
+		const fresh = events.slice(policyEventsConsumed);
+		policyEventsConsumed = events.length;
+		audit?.recordPolicyEvents(fresh);
+	};
+
 	const lineHooks: SubagentLineHooks = {
 		onMessageEnd: (msg) => {
 			// Issue #737: check after EVERY usage-bearing message_end — assistant
@@ -1445,9 +1456,13 @@ export async function runSubagent(
 		},
 		// Issue #738: audit hooks are unconditional (never gated on `budget`).
 		onToolExecutionStart: (event) => {
+			drainPolicyEvents();
 			audit?.onToolExecutionStart(event);
 		},
 		onToolExecutionEnd: (event) => {
+			// Drain sidecar policy events first so a DLP/deny annotation merges
+			// into this call's single audit record instead of following it.
+			drainPolicyEvents();
 			audit?.onToolExecutionEnd(event);
 		},
 	};
@@ -1506,7 +1521,9 @@ export async function runSubagent(
 			const written = writePolicyRuntimeManifest(
 				{
 					runId,
-					cwd: policyRuntime.cwd ?? cwd,
+					// Canonicalize the root so a symlinked cwd ancestor (macOS /tmp,
+					// /var/folders, symlinked workspaces) matches realpath outputs.
+					cwd: resolveCanonicalWithTail(policyRuntime.cwd ?? cwd).canonical,
 					deniedReadPaths: policyRuntime.deniedReadPaths ?? [],
 					deniedWritePaths: policyRuntime.deniedWritePaths ?? [],
 					...(policyRuntime.dlp ? { dlp: policyRuntime.dlp } : {}),
@@ -1831,9 +1848,7 @@ ${msgBlock}`;
 				}
 			}
 		} finally {
-			if (policyEventsPath) {
-				audit?.recordPolicyEvents(readPolicyRuntimeEventsFile(policyEventsPath));
-			}
+			drainPolicyEvents();
 			// Issue #738: belt for any early return/throw after a tool started; idempotent.
 			audit?.flushIncomplete();
 			if (resolvedDlp && (resolvedDlp.mode === "redact" || resolvedDlp.mode === "block")) {

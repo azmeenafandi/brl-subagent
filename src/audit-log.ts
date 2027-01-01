@@ -26,6 +26,7 @@ import type { RootOptions } from "./scratch-root";
 import { closeSync, constants as fsConstants, fchmodSync, openSync, readFileSync, writeSync } from "node:fs";
 import { createLogger, type Logger } from "./logging";
 import { stripAnsi } from "./sanitize";
+import { writeFileAtomicSync } from "./atomic-write";
 import { prepareAuditLogTarget, resolveAuditLogPath } from "./scratch-spawn";
 
 /** Schema version carried on every record; additive governance fields never bump it silently. */
@@ -314,6 +315,16 @@ interface PendingToolCall {
 	normalized: NormalizedToolArgs;
 }
 
+interface PendingPolicyAnnotation {
+	timestamp?: string;
+	toolName?: string;
+	normalized: NormalizedToolArgs;
+	deny: boolean;
+	dlpAction?: AuditDlpAction;
+	dlpMatches?: string[];
+	dlpIsError?: boolean;
+}
+
 function optionalString(value: unknown): string | undefined {
 	return typeof value === "string" && value.length > 0 ? value : undefined;
 }
@@ -344,10 +355,49 @@ function normalizePolicyEventArgs(
 	};
 }
 
+function mergeNormalizedArgs(
+	primary: NormalizedToolArgs | undefined,
+	secondary: NormalizedToolArgs | undefined,
+): NormalizedToolArgs | undefined {
+	if (!primary) return secondary;
+	if (!secondary) return primary;
+	return {
+		...primary,
+		...(primary.paths === undefined && secondary.paths !== undefined ? { paths: secondary.paths } : {}),
+		...(primary.command === undefined && secondary.command !== undefined
+			? { command: secondary.command }
+			: {}),
+		...(primary.argsSummary === undefined && secondary.argsSummary !== undefined
+			? { argsSummary: secondary.argsSummary }
+			: {}),
+	};
+}
+
+function applyPolicyAnnotation(
+	entry: AuditToolEntry,
+	annotation: PendingPolicyAnnotation,
+): AuditToolEntry {
+	const out: AuditToolEntry = { ...entry };
+	if (annotation.deny) {
+		out.policyDecision = "deny";
+		out.isError = true;
+	}
+	if (annotation.dlpAction !== undefined) {
+		out.dlpAction = annotation.dlpAction;
+		if (annotation.dlpMatches && annotation.dlpMatches.length > 0) {
+			out.dlpMatches = [...annotation.dlpMatches];
+		}
+		if (annotation.dlpAction === "block" || annotation.dlpIsError === true) out.isError = true;
+	}
+	return out;
+}
+
 /**
  * A per-run correlator + append-only JSONL writer. Start events are held by `toolCallId`;
  * end events emit a completed record; `flushIncomplete` emits interrupted records for any
- * tool still in flight on abort/timeout/budget kill.
+ * tool still in flight on abort/timeout/budget kill. Policy runtime annotations arriving
+ * before the tool end are merged into the single record for that call (never a duplicate
+ * row); a late annotation for an already-written call updates that record atomically.
  */
 export function createAuditSession(runId: string, options: AuditSessionOptions = {}): AuditSession {
 	const log = options.log ?? fallbackLog;
@@ -355,6 +405,7 @@ export function createAuditSession(runId: string, options: AuditSessionOptions =
 	const scrubText = options.scrubText ?? ((text: string) => text);
 	const scrubNormalized = (normalized: NormalizedToolArgs): NormalizedToolArgs => ({
 		...normalized,
+		...(normalized.paths !== undefined ? { paths: normalized.paths.map((path) => scrubText(path)) } : {}),
 		...(normalized.command !== undefined ? { command: scrubText(normalized.command) } : {}),
 		...(normalized.argsSummary !== undefined ? { argsSummary: scrubText(normalized.argsSummary) } : {}),
 	});
@@ -371,7 +422,8 @@ export function createAuditSession(runId: string, options: AuditSessionOptions =
 	}
 	const path = prepared.ok ? prepared.path : undefined;
 	const pending = new Map<string, PendingToolCall>();
-	const deniedToolCallIds = new Set<string>();
+	const pendingPolicy = new Map<string, PendingPolicyAnnotation>();
+	const emittedByToolCall = new Map<string, AuditToolEntry>();
 
 	const append = (entry: AuditToolEntry): void => {
 		if (path === undefined) return;
@@ -395,6 +447,47 @@ export function createAuditSession(runId: string, options: AuditSessionOptions =
 					// best-effort close
 				}
 			}
+		}
+	};
+
+	/** Rewrite the last matching record line in place (atomic same-dir rename). */
+	const rewriteEntry = (entry: AuditToolEntry): void => {
+		if (path === undefined) return;
+		let raw: string;
+		try {
+			raw = readFileSync(path, "utf8");
+		} catch {
+			append(entry);
+			return;
+		}
+		const lines = raw.split("\n");
+		let replaced = false;
+		for (let i = lines.length - 1; i >= 0; i--) {
+			const line = lines[i].trim();
+			if (line === "") continue;
+			try {
+				const parsed = JSON.parse(line) as Record<string, unknown>;
+				if (parsed.runId === runId && parsed.toolCallId === entry.toolCallId) {
+					lines[i] = JSON.stringify(entry);
+					replaced = true;
+					break;
+				}
+			} catch {
+				// Preserve malformed/partial lines untouched.
+			}
+		}
+		if (!replaced) {
+			append(entry);
+			return;
+		}
+		try {
+			writeFileAtomicSync(path, lines.join("\n"), { mode: AUDIT_FILE_MODE });
+		} catch (error) {
+			log.warn("audit log: record merge rewrite failed — the run continues", {
+				runId,
+				path,
+				error: error instanceof Error ? error.message : String(error),
+			});
 		}
 	};
 
@@ -424,15 +517,18 @@ export function createAuditSession(runId: string, options: AuditSessionOptions =
 			return;
 		}
 		if (pendingCall !== undefined) pending.delete(toolCallId);
-		if (deniedToolCallIds.has(toolCallId)) return;
-		const normalized = pendingCall?.normalized ?? scrubNormalized(normalizeToolArgs(toolName, undefined));
+		const annotation = pendingPolicy.get(toolCallId);
+		if (annotation !== undefined) pendingPolicy.delete(toolCallId);
+		const mergedNormalized = mergeNormalizedArgs(pendingCall?.normalized, annotation?.normalized);
+		const normalized =
+			mergedNormalized ?? scrubNormalized(normalizeToolArgs(toolName, undefined));
 		const parentToolCallId = optionalString(event.parentToolCallId) ?? pendingCall?.parentToolCallId;
 		const exitCode = extractExitCode(event.result);
 		const durationMs = optionalNumber(event.durationMs);
 		const resultBytes = measureResultBytes(event.result);
-		const entry: AuditToolEntry = {
+		const baseEntry: AuditToolEntry = {
 			version: AUDIT_LOG_VERSION,
-			timestamp: pendingCall?.timestamp ?? isoTimestamp(now),
+			timestamp: pendingCall?.timestamp ?? annotation?.timestamp ?? isoTimestamp(now),
 			runId,
 			toolCallId,
 			...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
@@ -443,25 +539,85 @@ export function createAuditSession(runId: string, options: AuditSessionOptions =
 			...(durationMs !== undefined ? { durationMs } : {}),
 			...(resultBytes !== undefined ? { resultBytes } : {}),
 		};
+		const entry = annotation ? applyPolicyAnnotation(baseEntry, annotation) : baseEntry;
 		append(entry);
+		emittedByToolCall.set(toolCallId, entry);
+	};
+
+	const mergeLatePolicyAnnotation = (
+		toolCallId: string,
+		toolName: string,
+		normalized: NormalizedToolArgs,
+		update: (annotation: PendingPolicyAnnotation) => void,
+	): void => {
+		const existing = emittedByToolCall.get(toolCallId);
+		if (existing !== undefined) {
+			const updated: AuditToolEntry = { ...existing };
+			if (normalized.paths && updated.paths === undefined) updated.paths = normalized.paths;
+			if (normalized.command && updated.command === undefined) updated.command = normalized.command;
+			if (normalized.argsSummary && updated.argsSummary === undefined) {
+				updated.argsSummary = normalized.argsSummary;
+			}
+			if (normalized.action !== "other") updated.action = normalized.action;
+			const late: PendingPolicyAnnotation = { normalized, deny: false };
+			update(late);
+			const merged = applyPolicyAnnotation(updated, late);
+			if (JSON.stringify(merged) === JSON.stringify(existing)) return;
+			emittedByToolCall.set(toolCallId, merged);
+			rewriteEntry(merged);
+			return;
+		}
+		const annotation = pendingPolicy.get(toolCallId) ?? {
+			normalized,
+			deny: false,
+			...(toolName ? { toolName } : {}),
+		};
+		update(annotation);
+		pendingPolicy.set(toolCallId, annotation);
 	};
 
 	const flushIncomplete = (): void => {
-		if (pending.size === 0) return;
-		const inFlight = [...pending.values()];
-		pending.clear();
-		for (const call of inFlight) {
-			append({
-				version: AUDIT_LOG_VERSION,
-				timestamp: call.timestamp,
-				runId,
-				toolCallId: call.toolCallId,
-				...(call.parentToolCallId !== undefined ? { parentToolCallId: call.parentToolCallId } : {}),
-				toolName: call.toolName,
-				...call.normalized,
-				isError: true,
-				interrupted: true,
-			});
+		if (pending.size > 0) {
+			const inFlight = [...pending.values()];
+			pending.clear();
+			for (const call of inFlight) {
+				const annotation = pendingPolicy.get(call.toolCallId);
+				if (annotation !== undefined) pendingPolicy.delete(call.toolCallId);
+				const base: AuditToolEntry = {
+					version: AUDIT_LOG_VERSION,
+					timestamp: call.timestamp,
+					runId,
+					toolCallId: call.toolCallId,
+					...(call.parentToolCallId !== undefined ? { parentToolCallId: call.parentToolCallId } : {}),
+					toolName: call.toolName,
+					...call.normalized,
+					isError: true,
+					interrupted: true,
+				};
+				const entry = annotation ? applyPolicyAnnotation(base, annotation) : base;
+				append(entry);
+				emittedByToolCall.set(call.toolCallId, entry);
+			}
+		}
+		if (pendingPolicy.size > 0) {
+			const standalone = [...pendingPolicy.entries()];
+			pendingPolicy.clear();
+			for (const [toolCallId, annotation] of standalone) {
+				if (emittedByToolCall.has(toolCallId)) continue;
+				const toolName = annotation.toolName ?? "unknown";
+				const base: AuditToolEntry = {
+					version: AUDIT_LOG_VERSION,
+					timestamp: annotation.timestamp ?? isoTimestamp(now),
+					runId,
+					toolCallId,
+					toolName,
+					...annotation.normalized,
+					isError: annotation.deny || annotation.dlpIsError === true || annotation.dlpAction === "block",
+				};
+				const entry = applyPolicyAnnotation(base, annotation);
+				append(entry);
+				emittedByToolCall.set(toolCallId, entry);
+			}
 		}
 	};
 
@@ -486,18 +642,13 @@ export function createAuditSession(runId: string, options: AuditSessionOptions =
 		const timestamp = optionalString(event.timestamp) ?? isoTimestamp(now);
 		const normalized = scrubNormalized(normalizePolicyEventArgs(event, toolName));
 		if (event.kind === "tool_call_deny") {
-			if (deniedToolCallIds.has(toolCallId)) return;
-			deniedToolCallIds.add(toolCallId);
-			pending.delete(toolCallId);
-			append({
-				version: AUDIT_LOG_VERSION,
-				timestamp,
-				runId,
-				toolCallId,
-				toolName,
-				...normalized,
-				isError: true,
-				policyDecision: "deny",
+			if (emittedByToolCall.get(toolCallId)?.policyDecision === "deny") return;
+			mergeLatePolicyAnnotation(toolCallId, toolName, normalized, (annotation) => {
+				if (annotation.deny) return;
+				annotation.deny = true;
+				annotation.timestamp ??= timestamp;
+				annotation.toolName ??= toolName;
+				if (Object.keys(normalized).length > 0) annotation.normalized = normalized;
 			});
 			return;
 		}
@@ -509,16 +660,12 @@ export function createAuditSession(runId: string, options: AuditSessionOptions =
 		const dlpMatches = Array.isArray(event.dlpMatches)
 			? event.dlpMatches.filter((item): item is string => typeof item === "string")
 			: [];
-		append({
-			version: AUDIT_LOG_VERSION,
-			timestamp,
-			runId,
-			toolCallId,
-			toolName,
-			...normalized,
-			isError: event.isError === true || dlpAction === "block",
-			dlpAction,
-			...(dlpMatches.length > 0 ? { dlpMatches } : {}),
+		mergeLatePolicyAnnotation(toolCallId, toolName, normalized, (annotation) => {
+			annotation.dlpAction = dlpAction;
+			if (dlpMatches.length > 0) annotation.dlpMatches = dlpMatches;
+			if (event.isError === true || dlpAction === "block") annotation.dlpIsError = true;
+			annotation.timestamp ??= timestamp;
+			annotation.toolName ??= toolName;
 		});
 	};
 

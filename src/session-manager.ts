@@ -78,7 +78,8 @@ import {
 	POLICY_RUNTIME_VERSION,
 	type PolicyRuntimeManifest,
 } from './policy-runtime-extension';
-import { dlpRedactorFor, resolveDlpPolicy, wrapLoggerWithDlp, type ResolvedDlpPolicy } from './dlp';
+import { dlpRedactorFor, redactDlpValue, resolveDlpPolicy, wrapLoggerWithDlp, type ResolvedDlpPolicy } from './dlp';
+import { resolveCanonicalWithTail } from './policy-glob';
 import { readRequiredGuard, resolveGuardPath, verifyGuardLoaded } from './background-guard';
 import { clearArmedRetry, isRetryCancelRequested } from './retry-armed';
 import { createBackgroundEnvExtensionFactory, createSandboxExtensionFactory, verifySandboxExtensionLoaded } from './sandbox-extension';
@@ -1878,6 +1879,7 @@ export async function spawnBackgroundSession(
     }
   }
   const dlpRedactor = dlpRedactorFor(resolvedDlp);
+  const scrubDlpText = (text: string): string => (dlpRedactor ? dlpRedactor(text) : text);
   const log = wrapLoggerWithDlp(baseLog, resolvedDlp);
   let auditSink: AuditSession | undefined;
   // Serialize access to pi API to prevent concurrent import races
@@ -2158,7 +2160,7 @@ export async function spawnBackgroundSession(
       ? {
           version: POLICY_RUNTIME_VERSION,
           runId: id,
-          cwd: sessionCwd,
+          cwd: resolveCanonicalWithTail(sessionCwd).canonical,
           deniedReadPaths: [...(params.policyRuntime?.deniedReadPaths ?? [])],
           deniedWritePaths: [...(params.policyRuntime?.deniedWritePaths ?? [])],
           ...(params.policyRuntime?.dlp ? { dlp: params.policyRuntime.dlp } : {}),
@@ -2552,6 +2554,35 @@ export async function spawnBackgroundSession(
           : undefined)
       : undefined;
 
+  /** Scrub every persisted background result surface in redact/block mode. */
+  const scrubBackgroundSurfaces = (): void => {
+    if (!dlpRedactor || !resolvedDlp) return;
+    if (agent.finalOutput !== undefined) {
+      agent.finalOutput = redactDlpValue(agent.finalOutput, resolvedDlp) as string;
+    }
+    if (typeof agent.error === "string") {
+      agent.error = redactDlpValue(agent.error, resolvedDlp) as string;
+    }
+    const result = agent.result;
+    if (result !== undefined) {
+      if (Array.isArray(result.messages)) {
+        result.messages = redactDlpValue(result.messages, resolvedDlp) as Array<Record<string, unknown>>;
+      }
+      if (typeof result.stderr === "string") {
+        result.stderr = redactDlpValue(result.stderr, resolvedDlp) as string;
+      }
+      if (typeof result.errorMessage === "string") {
+        result.errorMessage = redactDlpValue(result.errorMessage, resolvedDlp) as string;
+      }
+      if (result.structuredOutput !== undefined) {
+        result.structuredOutput = redactDlpValue(result.structuredOutput, resolvedDlp) as Record<string, unknown>;
+      }
+      if (typeof result.gitDiff === "string") {
+        result.gitDiff = redactDlpValue(result.gitDiff, resolvedDlp) as string;
+      }
+    }
+  };
+
   /** Returns the entry it appended (the terminal record or the amendment), if any. */
   const finalizeRunEntry = (
     status: "done" | "failed",
@@ -2586,6 +2617,8 @@ export async function spawnBackgroundSession(
     // record) is a no-op.
     markSettled(run, log);
     if (terminal?.prune !== false) disposeSandboxBackend();
+    scrubBackgroundSurfaces();
+    if (dlpRedactor && error !== undefined) error = dlpRedactor(error);
     const usage = agent.result?.usage ?? EMPTY_USAGE;
     const rawFinalOutput = agent.finalOutput ?? "";
     const finalOutput = dlpRedactor ? dlpRedactor(rawFinalOutput) : rawFinalOutput;
@@ -3141,11 +3174,10 @@ export async function spawnBackgroundSession(
   // NOT complete — the extracted prose may come from an earlier turn, so it
   // must not be presented as the run's output unqualified.
   const captureAndReleaseSession = (failureHeadline?: string): void => {
+    scrubBackgroundSurfaces();
     const output = extractFinalOutput(session);
-    setAgentFinalOutput(
-      id,
-      failureHeadline ? buildFailureHeadline(failureHeadline, output) : output,
-    );
+    const captured = failureHeadline ? buildFailureHeadline(failureHeadline, output) : output;
+    setAgentFinalOutput(id, scrubDlpText(captured));
     agent._sessionRef = undefined;
     // Issue #738: terminal settle — flush in-flight tool calls, then detach the
     // shared audit/budget subscription.
@@ -3556,6 +3588,7 @@ export async function spawnBackgroundSession(
     gitInfo: GitTeardownInfo,
     stopReason: string,
   ): void => {
+    scrubBackgroundSurfaces();
     // Issue #574: FILL ONLY — never re-classify. `updateAgentStatus` already
     // persisted the kind at the flip; this shared helper runs for BOTH a user
     // stop and a deadline, and a deadline's kind is `timeout`, so an
@@ -3585,6 +3618,7 @@ export async function spawnBackgroundSession(
         ...(gitInfo.worktreeOutcome ? { worktreeOutcome: gitInfo.worktreeOutcome } : {}),
         ...worktreeDryRunMeta(gitInfo),
       } as SubagentResult;
+      scrubBackgroundSurfaces();
       agents.set(id, agent);
       persistAgent(agent);
     }
@@ -3604,6 +3638,7 @@ export async function spawnBackgroundSession(
     // be in `agent.finalOutput` by the time the amendment reads it. It used to
     // finalize first, which persisted the pre-deadline (usually empty) output.
     captureAndReleaseSession();
+    scrubBackgroundSurfaces();
     // Issue #120 (Track 1): agent.error carries the reason when the stop was a
     // deadline timeout ('Timed out after Xms' → 'timeout'); a user cancel
     // (stop_subagent) sets no error, so fall back to the honest user-abort
@@ -3641,7 +3676,10 @@ export async function spawnBackgroundSession(
       // released ref, which would yield ''). Guard on finalOutput to cover both.
       if (agent.finalOutput === undefined) {
         try {
-          setAgentFinalOutput(id, extractFinalOutput(agent._sessionRef ?? { messages: [] }));
+          setAgentFinalOutput(
+            id,
+            scrubDlpText(extractFinalOutput(agent._sessionRef ?? { messages: [] })),
+          );
         } catch {
           // Output capture is best-effort — it must never block the terminal
           // flip or the ref release below.
@@ -3655,6 +3693,7 @@ export async function spawnBackgroundSession(
       // fires when a settle handler threw BEFORE the branch's own extraction,
       // so this is the last chance to record the tokens the run burned.
       recordSessionUsage();
+      scrubBackgroundSurfaces();
       agents.set(id, agent);
       persistAgent(agent);
       // Issue #98 (review F2): derive the run-entry status from the agent
@@ -4059,9 +4098,11 @@ export async function spawnBackgroundSession(
         // Issue #179 (D4): surface the failure as the HEADLINE — the extracted
         // prose may come from an earlier turn, so it must not be presented as an
         // unqualified success narrative.
+        scrubBackgroundSurfaces();
         captureAndReleaseSession(sanitizedError);
         // Issue #122: fold the real usage (turns/tokens) the run burned.
         recordSessionUsage();
+        scrubBackgroundSurfaces();
         agents.set(id, agent);
         persistAgent(agent);
         finalizeRunEntry('failed', sanitizedError, {
@@ -4069,7 +4110,7 @@ export async function spawnBackgroundSession(
           errorCategory: failureCategory,
         });
         transcript.completeTranscript(id, 'failed');
-        eventBus.emit(eventBus.createEvent('subagent:failed', id, { error: sanitizedError }));
+        eventBus.emit(eventBus.createEvent('subagent:failed', id, { error: scrubDlpText(sanitizedError) }));
         return;
       }
 
@@ -4115,6 +4156,7 @@ export async function spawnBackgroundSession(
           structuredOutput,
         } as SubagentResult;
       }
+      scrubBackgroundSurfaces();
       agents.set(id, agent);
       persistAgent(agent);
       // Issue #98: mirror the agent-record flip in the session run entry.
@@ -4203,16 +4245,18 @@ export async function spawnBackgroundSession(
       // record is consistent and the live session graph is freed.
       // Issue #179 (D4): lead with the failure reason (the prose may be from an
       // earlier turn).
+      scrubBackgroundSurfaces();
       captureAndReleaseSession(sanitizedError);
       // Issue #122: fold any assistant turns the preflight/run did produce —
       // usually none (auth/model rejection) → honest zeros, never a crash.
       recordSessionUsage();
+      scrubBackgroundSurfaces();
       agents.set(id, agent);
       persistAgent(agent);
       // Issue #98: mirror the agent-record flip in the session run entry.
       finalizeRunEntry('failed', sanitizedError, { stopReason: 'error' });
       transcript.completeTranscript(id, 'failed');
-      eventBus.emit(eventBus.createEvent('subagent:failed', id, { error: sanitizedError }));
+      eventBus.emit(eventBus.createEvent('subagent:failed', id, { error: scrubDlpText(sanitizedError) }));
     } catch (err) {
       // Issue #53: any throw in this handler would escape as an
       // uncaughtException and kill pi. Log and mark the record terminal —

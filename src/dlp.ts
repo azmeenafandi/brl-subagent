@@ -102,9 +102,85 @@ const BUILTIN_DLP_PATTERNS: readonly BuiltinPattern[] = [
 	},
 ];
 
+interface DlpRegexAlternative {
+	/** Exact literal branch spelling when the branch contains only literals; otherwise null. */
+	literal: string | null;
+	/** Leading literal prefix (may be non-empty for a complex branch such as `a+`). */
+	prefix: string;
+	/** Raw branch source, used to reject duplicate complex alternatives. */
+	source: string;
+}
+
+type DlpRegexAtom =
+	| { kind: "group"; bodyHasQuantifier: boolean; alternatives: DlpRegexAlternative[]; hasAlternation: boolean }
+	| { kind: "other" }
+	| { kind: "quantified" };
+
+interface DlpRegexFrame {
+	bodyHasQuantifier: boolean;
+	hasAlternation: boolean;
+	alternatives: DlpRegexAlternative[];
+	altStart: number;
+	literal: string | null;
+	prefix: string;
+	prefixOpen: boolean;
+	lastAtom: DlpRegexAtom | null;
+	lastWasQuantifier: boolean;
+}
+
+function newDlpRegexFrame(altStart: number): DlpRegexFrame {
+	return {
+		bodyHasQuantifier: false,
+		hasAlternation: false,
+		alternatives: [],
+		altStart,
+		literal: "",
+		prefix: "",
+		prefixOpen: true,
+		lastAtom: null,
+		lastWasQuantifier: false,
+	};
+}
+
+function finishDlpRegexAlternative(frame: DlpRegexFrame, end: number, pattern: string): void {
+	frame.alternatives.push({
+		literal: frame.literal,
+		prefix: frame.prefix,
+		source: pattern.slice(frame.altStart, end),
+	});
+}
+
+function branchesOverlap(a: DlpRegexAlternative, b: DlpRegexAlternative): boolean {
+	const prefixRelated = (x: string, y: string): boolean => x.startsWith(y) || y.startsWith(x);
+	if (a.literal !== null && b.literal !== null) return prefixRelated(a.literal, b.literal);
+	if (a.literal !== null && b.prefix.length > 0) return prefixRelated(a.literal, b.prefix);
+	if (b.literal !== null && a.prefix.length > 0) return prefixRelated(b.literal, a.prefix);
+	if (a.prefix.length > 0 && b.prefix.length > 0 && (a.prefix !== b.prefix || a.source === b.source)) {
+		return prefixRelated(a.prefix, b.prefix);
+	}
+	return false;
+}
+
+function duplicateDlpAlternatives(alternatives: DlpRegexAlternative[]): boolean {
+	for (let a = 0; a < alternatives.length; a++) {
+		for (let b = a + 1; b < alternatives.length; b++) {
+			const x = alternatives[a];
+			const y = alternatives[b];
+			if (
+				(x.literal !== null && y.literal !== null && x.literal === y.literal) ||
+				x.source === y.source
+			) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 /**
  * Validate a DLP regex pattern fail-closed: reject invalid syntax and obvious
- * ReDoS-unsafe constructs (nested/stacked quantifiers, backreferences).
+ * ReDoS-unsafe constructs (nested/stacked quantifiers, overlapping quantified
+ * alternations, duplicate alternatives, backreferences).
  */
 export function validateDlpPattern(pattern: unknown): string | undefined {
 	if (typeof pattern !== "string" || pattern.length === 0) {
@@ -113,17 +189,180 @@ export function validateDlpPattern(pattern: unknown): string | undefined {
 	if (pattern.length > 512) return "is too long (max 512 characters)";
 	if (/[\u0000-\u001f]/.test(pattern)) return "must not contain control characters";
 	if (/\\[1-9]/.test(pattern)) return "must not use backreferences";
-	const innerQuantifier = "(?:[*+?]|\\{\\d+(?:,\\d*)?\\})";
-	if (
-		new RegExp(`\\((?:\\\\.|[^()])*?${innerQuantifier}(?:\\\\.|[^()])*?\\)\\s*${innerQuantifier}`).test(
-			pattern,
-		)
-	) {
-		return "must not use nested quantifiers (ReDoS risk)";
+
+	const stack: DlpRegexFrame[] = [newDlpRegexFrame(0)];
+	let i = 0;
+	while (i < pattern.length) {
+		const frame = stack[stack.length - 1];
+		const ch = pattern[i];
+
+		if (ch === "\\") {
+			const next = pattern[i + 1];
+			if (next === undefined) {
+				i += 1;
+				frame.literal = null;
+				frame.prefixOpen = false;
+				frame.lastAtom = { kind: "other" };
+				frame.lastWasQuantifier = false;
+				continue;
+			}
+			const isLiteralEscape = !/[dDwWsSbBpPkKcux0-9]/.test(next);
+			if (isLiteralEscape) {
+				const literalChar = next;
+				if (frame.literal !== null) frame.literal += literalChar;
+				if (frame.prefixOpen) frame.prefix += literalChar;
+			} else {
+				frame.literal = null;
+				frame.prefixOpen = false;
+			}
+			i += 2;
+			frame.lastAtom = { kind: "other" };
+			frame.lastWasQuantifier = false;
+			continue;
+		}
+
+		if (ch === "[") {
+			// Character class: consume through the matching unescaped `]`.
+			i += 1;
+			if (pattern[i] === "^") i += 1;
+			if (pattern[i] === "]") i += 1;
+			while (i < pattern.length) {
+				if (pattern[i] === "\\") {
+					i += 2;
+					continue;
+				}
+				if (pattern[i] === "]") {
+					i += 1;
+					break;
+				}
+				i += 1;
+			}
+			frame.literal = null;
+			frame.prefixOpen = false;
+			frame.lastAtom = { kind: "other" };
+			frame.lastWasQuantifier = false;
+			continue;
+		}
+
+		if (ch === "(") {
+			let openLen = 1;
+			if (pattern[i + 1] === "?") {
+				if (pattern[i + 2] === ":") openLen = 3;
+				else if (pattern[i + 2] === "=" || pattern[i + 2] === "!") openLen = 3;
+				else if ((pattern[i + 2] === "<" && (pattern[i + 3] === "=" || pattern[i + 3] === "!"))) openLen = 4;
+				else if (pattern[i + 2] === "<") {
+					const closeAngle = pattern.indexOf(">", i + 3);
+					openLen = closeAngle === -1 ? 2 : closeAngle - i + 1;
+				} else {
+					openLen = 2;
+				}
+				// Consume a named-group `<name>` prefix only through its `>`.
+				if (pattern[i + 2] === "<" && openLen === 2) openLen = 3;
+			}
+			frame.lastAtom = null;
+			frame.lastWasQuantifier = false;
+			stack.push(newDlpRegexFrame(i + openLen));
+			i += openLen;
+			continue;
+		}
+
+		if (ch === ")") {
+			finishDlpRegexAlternative(frame, i, pattern);
+			if (frame.hasAlternation && duplicateDlpAlternatives(frame.alternatives)) {
+				return "must not use duplicate alternation (ReDoS risk)";
+			}
+			stack.pop();
+			const parent = stack[stack.length - 1];
+			if (!parent) {
+				return "is not a valid regular expression (unbalanced ')')";
+			}
+			const groupAtom: DlpRegexAtom = {
+				kind: "group",
+				bodyHasQuantifier: frame.bodyHasQuantifier,
+				alternatives: frame.alternatives,
+				hasAlternation: frame.hasAlternation,
+			};
+			parent.literal = null;
+			parent.prefixOpen = false;
+			parent.bodyHasQuantifier = parent.bodyHasQuantifier || frame.bodyHasQuantifier;
+			parent.lastAtom = groupAtom;
+			parent.lastWasQuantifier = false;
+			i += 1;
+			continue;
+		}
+
+		if (ch === "|") {
+			finishDlpRegexAlternative(frame, i, pattern);
+			frame.hasAlternation = true;
+			frame.altStart = i + 1;
+			frame.literal = "";
+			frame.prefix = "";
+			frame.prefixOpen = true;
+			frame.lastAtom = null;
+			frame.lastWasQuantifier = false;
+			i += 1;
+			continue;
+		}
+
+		const isStarPlusQuestion = ch === "*" || ch === "+" || ch === "?";
+		let quantifierLen = 0;
+		if (isStarPlusQuestion) {
+			quantifierLen = 1;
+		} else if (ch === "{") {
+			const match = /^\{\d+(?:,\d*)?\}/.exec(pattern.slice(i));
+			if (match) quantifierLen = match[0].length;
+		}
+
+		if (quantifierLen > 0) {
+			if (frame.lastWasQuantifier) return "must not use consecutive quantifiers";
+			const atom = frame.lastAtom;
+			if (atom?.kind === "group") {
+				if (atom.bodyHasQuantifier) return "must not use nested quantifiers (ReDoS risk)";
+				if (atom.hasAlternation && atom.alternatives.length > 1) {
+					for (let a = 0; a < atom.alternatives.length; a++) {
+						for (let b = a + 1; b < atom.alternatives.length; b++) {
+							if (branchesOverlap(atom.alternatives[a], atom.alternatives[b])) {
+								return "must not use quantified overlapping alternation (ReDoS risk)";
+							}
+						}
+					}
+				}
+			}
+			frame.bodyHasQuantifier = true;
+			frame.literal = null;
+			frame.prefixOpen = false;
+			frame.lastAtom = { kind: "quantified" };
+			frame.lastWasQuantifier = true;
+			i += quantifierLen;
+			continue;
+		}
+
+		if (ch === "." || ch === "^" || ch === "$") {
+			frame.literal = null;
+			frame.prefixOpen = false;
+			frame.lastAtom = { kind: "other" };
+			frame.lastWasQuantifier = false;
+			i += 1;
+			continue;
+		}
+
+		// Ordinary literal character.
+		if (frame.literal !== null) frame.literal += ch;
+		if (frame.prefixOpen) frame.prefix += ch;
+		frame.lastAtom = { kind: "other" };
+		frame.lastWasQuantifier = false;
+		i += 1;
 	}
-	if (new RegExp(`${innerQuantifier}\\s*${innerQuantifier}`).test(pattern)) {
-		return "must not use consecutive quantifiers";
+
+	if (stack.length !== 1) {
+		return "is not a valid regular expression (unbalanced '(')";
 	}
+	const root = stack[0];
+	finishDlpRegexAlternative(root, pattern.length, pattern);
+	if (root.hasAlternation && duplicateDlpAlternatives(root.alternatives)) {
+		return "must not use duplicate alternation (ReDoS risk)";
+	}
+
 	try {
 		new RegExp(pattern, "g");
 	} catch (err) {
@@ -360,17 +599,18 @@ export function dlpRedactorFor(
 	return (text: string) => redactDlpText(text, policy).text;
 }
 
-function redactValueInternal(value: unknown, dlp: ResolvedDlpPolicy, seen: WeakSet<object>, depth: number): unknown {
+function redactValueInternal(value: unknown, dlp: ResolvedDlpPolicy, seen: WeakSet<object>): unknown {
 	if (typeof value === "string") return redactDlpText(value, dlp).text;
 	if (value === null || typeof value !== "object") return value;
-	if (depth > 8) return value;
+	// Cycle-only guard: no depth cap, so arbitrarily deep persisted JSON is
+	// scrubbed instead of silently returned raw.
 	if (seen.has(value)) return "[Circular]";
 	seen.add(value);
 	try {
-		if (Array.isArray(value)) return value.map((item) => redactValueInternal(item, dlp, seen, depth + 1));
+		if (Array.isArray(value)) return value.map((item) => redactValueInternal(item, dlp, seen));
 		const out: Record<string, unknown> = {};
 		for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-			out[key] = redactValueInternal(entry, dlp, seen, depth + 1);
+			out[key] = redactValueInternal(entry, dlp, seen);
 		}
 		return out;
 	} finally {
@@ -385,7 +625,7 @@ export function redactDlpValue(
 ): unknown {
 	const policy = isResolvedDlpPolicy(dlp) ? dlp : resolveDlpPolicy(dlp);
 	if (!policy || !dlpScrubsDlpMode(policy.mode)) return value;
-	return redactValueInternal(value, policy, new WeakSet<object>(), 0);
+	return redactValueInternal(value, policy, new WeakSet<object>());
 }
 
 /**
@@ -403,7 +643,7 @@ export function wrapLoggerWithDlp(
 	const scrubMessage = (message: string): string => redactDlpText(message, policy).text;
 	const scrubData = (data?: Record<string, unknown>): Record<string, unknown> | undefined => {
 		if (data === undefined) return undefined;
-		return redactValueInternal(data, policy, new WeakSet<object>(), 0) as Record<string, unknown>;
+		return redactValueInternal(data, policy, new WeakSet<object>()) as Record<string, unknown>;
 	};
 	return {
 		debug: (message, data) => log.debug(scrubMessage(message), scrubData(data)),
@@ -455,22 +695,21 @@ export function scanDlpValue(
 	value: unknown,
 	dlp: ResolvedDlpPolicy,
 	seen: WeakSet<object> = new WeakSet<object>(),
-	depth: number = 0,
 ): string[] {
 	if (typeof value === "string") return scanDlpText(value, dlp).ruleIds;
-	if (value === null || typeof value !== "object" || depth > 8) return [];
+	if (value === null || typeof value !== "object") return [];
 	if (seen.has(value)) return [];
 	seen.add(value);
 	const out: string[] = [];
 	try {
 		if (Array.isArray(value)) {
 			for (const item of value) {
-				for (const id of scanDlpValue(item, dlp, seen, depth + 1)) if (!out.includes(id)) out.push(id);
+				for (const id of scanDlpValue(item, dlp, seen)) if (!out.includes(id)) out.push(id);
 			}
 			return out;
 		}
 		for (const entry of Object.values(value as Record<string, unknown>)) {
-			for (const id of scanDlpValue(entry, dlp, seen, depth + 1)) if (!out.includes(id)) out.push(id);
+			for (const id of scanDlpValue(entry, dlp, seen)) if (!out.includes(id)) out.push(id);
 		}
 		return out;
 	} finally {

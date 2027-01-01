@@ -17,7 +17,7 @@ import {
 	type ResolvedDlpPolicy,
 } from "./dlp";
 import { pkgPath } from "./paths";
-import { checkDeniedRepoPath, searchRootTouchesDeniedReadPath } from "./policy-glob";
+import { checkDeniedRepoPath, findDeniedPathUnderSearchRoot, resolveCanonicalWithTail, type DeniedPathMatch } from "./policy-glob";
 import { SANDBOX_POLICY_ENV_KEY } from "./sandbox-policy";
 import { FILE_MODE } from "./scratch-root";
 import { POLICY_RUNTIME_ENV_KEY, preparePolicyRuntimeParent, type PrepareScratchOptions } from "./scratch-spawn";
@@ -99,7 +99,7 @@ export function writePolicyRuntimeManifest(
 	const manifest: PolicyRuntimeManifest = {
 		version: POLICY_RUNTIME_VERSION,
 		runId: input.runId,
-		cwd: input.cwd,
+		cwd: resolveCanonicalWithTail(input.cwd).canonical,
 		deniedReadPaths: [...(input.deniedReadPaths ?? [])],
 		deniedWritePaths: [...(input.deniedWritePaths ?? [])],
 		...(input.dlp ? { dlp: input.dlp } : {}),
@@ -280,6 +280,7 @@ function scrubSidecarEvent(event: PolicyRuntimeEvent, dlp: ResolvedDlpPolicy | u
 		...event,
 		...(event.command !== undefined ? { command: scrub(event.command) } : {}),
 		...(event.argsSummary !== undefined ? { argsSummary: scrub(event.argsSummary) } : {}),
+		...(event.paths !== undefined ? { paths: event.paths.map(scrub) } : {}),
 	};
 }
 
@@ -346,16 +347,16 @@ export async function registerPolicyRuntimeHooks(
 		if (isReadTool && deniedReadPaths.length > 0) {
 			const rawPath = readPathArg(input) ?? ".";
 			const checked = checkDeniedRepoPath(cwd, rawPath, deniedReadPaths);
-			let ruleHit = checked.denied ? checked.rule : undefined;
-			let reason: string | undefined = checked.reason;
-			if (!checked.denied && (toolName === "grep" || toolName === "find")) {
+			let denial: DeniedPathMatch | undefined = checked.denied ? checked : undefined;
+			if (!denial && (toolName === "grep" || toolName === "find")) {
 				const filter = toolName === "grep" ? readStringField(input, "glob") : readStringField(input, "pattern");
-				if (searchRootTouchesDeniedReadPath(cwd, rawPath, deniedReadPaths, filter)) {
-					ruleHit = deniedReadPaths[0];
-				}
+				const searchHit = findDeniedPathUnderSearchRoot(cwd, rawPath, deniedReadPaths, filter);
+				if (searchHit.denied) denial = searchHit;
 			}
-			if (ruleHit !== undefined || checked.denied) {
-				const detail = ruleHit ? `path "${rawPath}" matches denied glob "${ruleHit}"` : reason ?? "denied path";
+			if (denial !== undefined) {
+				const detail = denial.rule
+					? `path "${rawPath}" matches denied glob "${denial.rule}"`
+					: (denial.reason ?? "denied path");
 				const blockReason = `Blocked by policy rule 'deniedReadPaths': ${detail}`;
 				emit({
 					kind: "tool_call_deny",
