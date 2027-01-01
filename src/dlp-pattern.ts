@@ -618,6 +618,18 @@ function analyzeAdjacentNode(node: DlpRegexNode, active: readonly DlpCharSet[]):
 				if (result.violation) return result;
 				merged.push(...result.active);
 			}
+			if (node.alternatives.length > 1) {
+				const range = nodeLengthRange(node);
+				if (range.min < range.max) {
+					// An unquantified variable-length alternation behaves like a
+					// variable-length atom: its first char is reachable after it.
+					const currentFirst = firstCharsOfNode(node) ?? unknownDlpCharSet();
+					if (active.some((previous) => charSetsOverlap(previous, currentFirst))) {
+						return { violation: true, active: [...active] };
+					}
+					return { violation: false, active: [...merged, currentFirst] };
+				}
+			}
 			return { violation: false, active: merged };
 		}
 		case "quant": {

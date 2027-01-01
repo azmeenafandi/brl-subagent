@@ -580,6 +580,18 @@ describe("Policy v2 review-round fixes", () => {
 		}
 	});
 
+	it("rejects unquantified variable-length alternation chains and terminates quickly", () => {
+		const pattern = `${`(a|aa)`.repeat(25)}$`;
+		const started = performance.now();
+		const defect = validateDlpPattern(pattern);
+		expect(defect, pattern).toBeDefined();
+		expect(defect, pattern).toMatch(/adjacent|overlapping|duplicate/);
+		expect(performance.now() - started).toBeLessThan(1000);
+		// Fixed-length alternations remain benign when adjacent.
+		expect(validateDlpPattern("(?:a|b)(?:a|b)")).toBeUndefined();
+		expect(validateDlpPattern("(?:ab|cd)(?:ab|cd)")).toBeUndefined();
+	});
+
 	it("scrubs and scans arbitrarily deep and cyclic JSON values (no depth fail-open)", () => {
 		const dlp = resolveDlpPolicy({
 			mode: "redact",
