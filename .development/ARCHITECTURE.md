@@ -246,9 +246,9 @@ Each rule below is enforced in code and pinned by tests; the pointer is where it
 ## Tests
 
 - `src/__tests__/` — unit and integration suites, one per module; `e2e.test.ts` is Tier-1 jiti
-  import verification (it spawns nothing), `e2e-subprocess.test.ts` spawns a controlled stub `pi`
-  (real `pi` is opt-in via `BRL_E2E_REAL_PI=1`), and `*-real.test.ts` suites exercise real git /
-  session paths.
+  import verification (it spawns nothing), the nine `e2e-subprocess-*.test.ts` suites share
+  `fixtures/e2e-subprocess-harness.ts` and spawn a controlled stub `pi` (real `pi` is opt-in via
+  `BRL_E2E_REAL_PI=1`), and `*-real.test.ts` suites exercise real git / session paths.
 - CI runs `npm run typecheck` and `npx vitest run`; `.pi/skills/worktree/check-repo.sh` mirrors the gate
   locally before a worktree is created.
 - The suite's growth budget is `scripts/check-test-budget.mjs` (issues #368, #490, policy v2). Three
@@ -276,12 +276,13 @@ Each rule below is enforced in code and pinned by tests; the pointer is where it
 - The module map's own guard is `src/__tests__/architecture-doc.test.ts`: regeneration must equal the
   checked-in block, so a new module without a purpose header — or an edit that skips `npm run docs:arch` —
   fails the suite.
-- Structural rules are executable: `src/__tests__/architecture-rules.test.ts` enforces nine rules — no
+- Structural rules are executable: `src/__tests__/architecture-rules.test.ts` enforces twelve rules — no
   runtime import cycles, entry-point confinement (nothing imports `index.ts`), `types.ts`→`schema.ts`
   type-only references (#239), the pure-helper boundary, process-execution confinement, the
-  runtime-dependency allowlist, the session-manager reader API, raw-console confinement (#265), and the
-  transcript-path single-source format (#287). A violation fails CI with the rule's name and remedy in the
-  message.
+  runtime-dependency allowlist, the host-provided Pi import subpath map, the session-manager reader
+  API, raw-console confinement (#265), typed dispatch values (#379), the single per-unit pre-pass
+  helper (#379), and the transcript-path single-source format (#287). A violation fails CI with the
+  rule's name and remedy in the message.
 
 ## Where to go next
 

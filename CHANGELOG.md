@@ -28,6 +28,7 @@ Release history for brl-subagent. Newest first. The full narrative for each rele
 
 <!-- changelog-skip: #747 docs-only 3.2.0 Unreleased changelog coverage; no runtime change -->
 <!-- changelog-skip: #748 docs-only 3.2.0 release-prep changelog-skip marker; no runtime change -->
+<!-- changelog-skip: #749 dev-tooling-only sprint-metrics brief-usage-guard refusal dialect; no runtime change -->
 
 ## [3.1.1] - 2026-12-26
 
