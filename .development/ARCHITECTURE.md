@@ -111,6 +111,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `model-availability.ts` | Model identity + auth-aware availability: parse a provider/model-id string and check catalog presence plus configured provider auth. |
 | `notify-completion.ts` | Builds and sends the completion-push wake message for terminal background runs. |
 | `otel-context.ts` | Pure W3C trace context parsing, validation, ID generation, and child context construction for OTel GenAI propagation. |
+| `otel-env-extension.ts` | Hidden internal Pi extension stripping sensitive OTel env keys from child bash environments in plain foreground runs. |
 | `otel-exporter.ts` | Zero-dependency OTLP/HTTP JSON exporter — config resolution, pure span/metric serializers, bounded batch queue, fetch sender, and hardened 0o600 JSONL file sink. |
 | `otel-instrumentation.ts` | Per-run OTel GenAI instrumentation tracker — subagent.run, gen_ai.turn, gen_ai.tool.call spans and metrics over existing runner/session hooks. |
 | `otel.ts` | Dormant-safe OpenTelemetry facade — runtime config cache, span/meter helpers, DLP-aware content capture, trace-context propagation, and bounded flush. |
@@ -176,7 +177,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `worktree-report.ts` | Formats the read-only worktree state a failed or stopped run may have left behind (issue #474). |
 | `worktree-state.ts` | Durable per-run worktree state store (ADR 0026 pattern): write-ahead WorktreeRecord persistence, guarded boot reconciliation, shared terminal/abandon cleanup, and 30-day age sweep. |
 
-**95 modules** — every one is listed because a new module without a purpose fails CI.
+**96 modules** — every one is listed because a new module without a purpose fails CI.
 
 <!-- END GENERATED: module-map -->
 

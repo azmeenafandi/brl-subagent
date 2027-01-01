@@ -20,6 +20,7 @@ import { resolveSandboxPolicy as resolvePolicy } from "../sandbox-policy";
 import { buildSandboxedEnv } from "../sandbox-os";
 import { createBackgroundEnvSpawnHook } from "../sandbox-extension";
 import { createPolicyRuntimeBashSpawnHook } from "../policy-runtime-extension";
+import otelEnvExtension, { createOtelEnvBashSpawnHook } from "../otel-env-extension";
 import {
 	BRL_OTEL_FILE_ENV_KEY,
 	OTEL_HEADERS_ENV_KEY,
@@ -194,6 +195,66 @@ describe("child bash env strips OTel secrets", () => {
 		});
 		expect(policyResult.env[OTEL_HEADERS_ENV_KEY]).toBeUndefined();
 		expect(policyResult.env[BRL_OTEL_FILE_ENV_KEY]).toBeUndefined();
+
+		const plainHook = createOtelEnvBashSpawnHook();
+		const plainResult = plainHook({
+			command: "env",
+			cwd: "/tmp",
+			env: {
+				[OTEL_HEADERS_ENV_KEY]: "authorization=secret",
+				[BRL_OTEL_FILE_ENV_KEY]: "/tmp/otel.jsonl",
+				PATH: "/usr/bin",
+			},
+		});
+		expect(plainResult.env[OTEL_HEADERS_ENV_KEY]).toBeUndefined();
+		expect(plainResult.env[BRL_OTEL_FILE_ENV_KEY]).toBeUndefined();
+		expect(plainResult.env.PATH).toBe("/usr/bin");
+	});
+
+	it("the plain foreground OTel extension registers a bash override with defaultActive false", async () => {
+		const tools: Array<{ name: string; defaultActive?: boolean }> = [];
+		await otelEnvExtension({
+			registerTool: (tool: { name: string; defaultActive?: boolean }) => tools.push(tool),
+		} as never);
+		expect(tools).toHaveLength(1);
+		expect(tools[0].name).toBe("bash");
+		expect(tools[0].defaultActive).toBe(false);
+	});
+
+	it("sanitizes telemetry applied entries in run policy snapshots", () => {
+		const hostDoc = validatePolicyDocument({ version: 2, telemetry: HOST_TELEMETRY }).doc!;
+		const policy = mergePolicies(hostDoc, undefined);
+		const input: EvaluateDispatchPolicyInput = {
+			policy,
+			shape: "single",
+			isBackground: false,
+			sandbox: "none",
+			sandboxNetwork: false,
+			gitMode: "none",
+			timeout: undefined,
+			toolOptions: { tools: ["read"] },
+			model: "anthropic/claude-sonnet-4",
+			explicit: { ...ALL_FALSE, tools: true },
+		};
+		const evaluated = evaluateDispatchPolicy(input);
+		expect(evaluated.ok).toBe(true);
+		if (!evaluated.ok) return;
+		const snapshot = buildRunPolicySnapshot({
+			model: "anthropic/claude-sonnet-4",
+			effective: {
+				...evaluated.effective,
+				applied: [
+					...evaluated.effective.applied,
+					{ rule: "telemetry", tier: "host", value: HOST_TELEMETRY },
+				],
+			},
+		});
+		expect(JSON.stringify(snapshot)).not.toContain("TOP_SECRET_OTLP_HEADER");
+		const appliedTelemetry = snapshot.applied.find((entry) => entry.rule === "telemetry");
+		expect(appliedTelemetry).toBeDefined();
+		expect(
+			(appliedTelemetry!.value as { headers?: Record<string, string> }).headers?.authorization,
+		).toBe("[REDACTED]");
 	});
 
 	it("strips OTel secrets from sandbox policy env, sandboxed env, and docker run args", () => {
@@ -253,6 +314,7 @@ describe("child bash env strips OTel secrets", () => {
 			"sandbox-docker.ts",
 			"sandbox-extension.ts",
 			"output-contract-extension.ts",
+			"otel-env-extension.ts",
 			"policy-runtime-extension.ts",
 		]) {
 			const source = readFileSync(join("src", file), "utf8");

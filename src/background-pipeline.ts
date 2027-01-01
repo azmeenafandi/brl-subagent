@@ -45,7 +45,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { resolve as resolvePath } from "node:path";
 import { drainPendingQueue, repaintStatus } from "./concurrency";
 import { resolveRetryParams } from "./history";
-import { currentTraceContext } from "./otel";
+import { currentTraceContext, traceContextFromHeaders, traceFieldsFromContext } from "./otel";
 import { buildMonitoringDegradedParagraph, claimTerminalNotice, sendMonitoringDegradedAdvisory } from "./notify-completion";
 import { resolveDispatchPreset, resolveSubagentParams, snapshotOriginalParams } from "./params";
 import {
@@ -668,6 +668,8 @@ export function createBackgroundPipeline(
 				);
 			const subagentPrompt = buildUnitPrompt(outputFile);
 			const unitPriority = merged.priority ?? (params.priority as string | undefined);
+			const unitTraceContext = currentTraceContext();
+			const unitTraceFields = traceFieldsFromContext(unitTraceContext);
 
 			let spawned: BackgroundAgentSpawnResult;
 			try {
@@ -728,6 +730,7 @@ export function createBackgroundPipeline(
 						...(globalParams.resolvedSandboxNetwork !== undefined ? { sandboxNetwork: globalParams.resolvedSandboxNetwork } : {}),
 						...(globalParams.resolvedSandboxReadOnlyPaths !== undefined ? { sandboxReadOnlyPaths: globalParams.resolvedSandboxReadOnlyPaths } : {}),
 						...(globalParams.resolvedDryRun ? { dryRun: true } : {}),
+						...unitTraceFields,
 					}),
 					sanitizeCwd: merged.effectiveCwd,
 					recoveryPosture: state.config.recovery,
@@ -741,7 +744,7 @@ export function createBackgroundPipeline(
 					...(runtimePolicyFromEffective(taskPolicyEffective)
 						? { policyRuntime: runtimePolicyFromEffective(taskPolicyEffective) }
 						: {}),
-					...(currentTraceContext() ? { traceContext: currentTraceContext() } : {}),
+					...(unitTraceContext ? { traceContext: unitTraceContext } : {}),
 				});
 			} catch (err) {
 				const message = sanitizeErrorMessage(
@@ -1406,6 +1409,18 @@ export function createBackgroundPipeline(
 
 			// Option B U1: durability identity (retry inherits the original dispatch).
 			const bgIdentity = newDispatchIdentity(retrySourceRun, retryCause);
+			// Issue #740: a transport auto-retry runs outside the original delegate
+			// ALS, so fall back to the trace linkage persisted on the source run's
+			// originalParams; the retry then keeps the original traceId.
+			const bgParentTrace =
+				currentTraceContext() ??
+				(retrySourceRun?.originalParams
+					? traceContextFromHeaders(
+							retrySourceRun.originalParams.traceparent,
+							retrySourceRun.originalParams.tracestate,
+						)
+					: undefined);
+			const bgTraceFields = traceFieldsFromContext(bgParentTrace);
 			const spawned = await startBackgroundAgent(pi, ctx, {
 				// Issue #411: the preamble rides the system-prompt side
 				// (`resumeContext`), never the task. The task stays the recorded
@@ -1448,6 +1463,7 @@ export function createBackgroundPipeline(
 								...(bgResolved.outputSchema ? { outputSchema: bgResolved.outputSchema } : {}),
 								...(bgResolved.maxRunCostUsd !== undefined ? { maxRunCostUsd: bgResolved.maxRunCostUsd } : {}),
 								...(bgResolved.maxTokens !== undefined ? { maxTokens: bgResolved.maxTokens } : {}),
+								...bgTraceFields,
 							}),
 							task: singleTask,
 						}
@@ -1456,6 +1472,7 @@ export function createBackgroundPipeline(
 							...(bgResolved.outputSchema ? { outputSchema: bgResolved.outputSchema } : {}),
 							...(bgResolved.maxRunCostUsd !== undefined ? { maxRunCostUsd: bgResolved.maxRunCostUsd } : {}),
 							...(bgResolved.maxTokens !== undefined ? { maxTokens: bgResolved.maxTokens } : {}),
+							...bgTraceFields,
 						}),
 				sanitizeCwd: bgResolved.effectiveCwd,
 				dispatchId: bgIdentity.dispatchId,
@@ -1473,7 +1490,7 @@ export function createBackgroundPipeline(
 				...(runtimePolicyFromEffective(policyEffective)
 					? { policyRuntime: runtimePolicyFromEffective(policyEffective) }
 					: {}),
-				...(currentTraceContext() ? { traceContext: currentTraceContext() } : {}),
+				...(bgParentTrace ? { traceContext: bgParentTrace } : {}),
 			});
 
 			// Retire-on-retry (O3 fold, decision 2026-10-11): the source interrupted

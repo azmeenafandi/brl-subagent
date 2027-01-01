@@ -215,6 +215,17 @@ export function traceContextFromHeaders(
 	return parseIncomingTraceContext({ TRACEPARENT: traceparent, TRACESTATE: tracestate });
 }
 
+/** Persistable trace linkage fields (traceparent + validated tracestate) for durable records. */
+export function traceFieldsFromContext(
+	context: TraceContext | undefined,
+): { traceparent?: string; tracestate?: string } {
+	if (!context) return {};
+	return {
+		traceparent: formatTraceparent(context),
+		...(context.tracestate !== undefined ? { tracestate: context.tracestate } : {}),
+	};
+}
+
 /** Build the explicit child-process env overrides for trace + non-secret export targets. */
 export function otelChildEnvOverrides(
 	spanContext: TraceContext | undefined,

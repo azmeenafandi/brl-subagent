@@ -65,7 +65,12 @@ export function buildRunPolicySnapshot(input: {
 }): RunPolicySnapshot {
 	const { effective } = input;
 	return {
-		applied: effective.applied.map((entry) => ({ ...entry })),
+		applied: effective.applied.map((entry) => ({
+			...entry,
+			...(entry.rule === "telemetry"
+				? { value: sanitizeTelemetryForOutput(entry.value as EffectiveTelemetryPolicy) }
+				: {}),
+		})),
 		effective: {
 			sandbox: effective.sandbox,
 			sandboxNetwork: effective.sandboxNetwork,

@@ -97,6 +97,8 @@ import {
 import { SessionState } from "../state";
 import { backgroundSessionDir } from "../session-manager";
 import { isTransportRetryable, TRANSPORT_RETRY_TOAST } from "../transport-retry";
+import { BRL_OTEL_FILE_ENV_KEY } from "../otel-exporter";
+import { resetOtelForTests } from "../otel";
 import { CUSTOM_ENTRY_TYPES } from "../types";
 import { readWorktreeState, WORKTREE_STATE_VERSION, writeWorktreeState } from "../worktree-state";
 import { prepareWorktreeRun } from "../worktree-lifecycle";
@@ -458,6 +460,70 @@ describe("deliverCompletionAlert — transport auto-retry (issue #365)", () => {
 			expect(scheduled).toHaveLength(1);
 			expect(scheduled[0].data).toEqual({ sourceId: SOURCE_ID, attempt: 2 });
 		} finally {
+			vi.clearAllTimers();
+			vi.useRealTimers();
+		}
+	});
+
+	it("carries the original trace linkage across the transport retry edge", async () => {
+		vi.useFakeTimers();
+		const logFile = path.join(env.testCwd, "otel-retry.jsonl");
+		const traceId = "a".repeat(32);
+		const parentSpanId = "b".repeat(16);
+		try {
+			resetOtelForTests();
+			process.env[BRL_OTEL_FILE_ENV_KEY] = logFile;
+			process.env.TRACEPARENT = `00-${traceId}-${parentSpanId}-01`;
+			process.env.TRACESTATE = "vendor=retry";
+
+			// Attempt 1 captures the dispatch trace linkage in originalParams.
+			const first = await delegateTool.execute(
+				"call-740-trace",
+				{ task: "review the docs", background: true, cwd: env.testCwd },
+				undefined,
+				undefined,
+				makeCtx(),
+			);
+			expect(first.isError).toBeFalsy();
+			expect(h.spawnBackgroundSession).toHaveBeenCalledTimes(1);
+			const firstSpawn = h.spawnBackgroundSession.mock.calls[0][2] as Record<string, unknown>;
+			const initialOriginal = firstSpawn.originalParams as Record<string, unknown>;
+			const initialTraceparent = initialOriginal.traceparent as string;
+			expect(initialTraceparent).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
+			expect(initialOriginal.tracestate).toBe("vendor=retry");
+
+			// The retry edge runs outside the delegate ALS (no current trace context).
+			h.spawnBackgroundSession.mockClear();
+			delete process.env.TRACEPARENT;
+			delete process.env.TRACESTATE;
+			registerSettledAgent(SOURCE_ID, "Connection error.");
+			persistRunEntry(
+				settledRun({
+					id: SOURCE_ID,
+					dispatchId: "disp-740",
+					originalParams: { ...initialOriginal, background: true },
+				}),
+			);
+			await settle(SOURCE_ID);
+
+			expect(h.spawnBackgroundSession).toHaveBeenCalledTimes(1);
+			const retrySpawn = h.spawnBackgroundSession.mock.calls[0][2] as Record<string, unknown>;
+			const retryTrace = retrySpawn.traceContext as
+				| { traceId?: string; spanId?: string; tracestate?: string }
+				| undefined;
+			expect(retryTrace).toBeDefined();
+			expect(retryTrace!.traceId).toBe(traceId);
+			expect(retryTrace!.spanId).toBe(initialTraceparent.split("-")[2]);
+			expect(retryTrace!.tracestate).toBe("vendor=retry");
+			const retryOriginal = retrySpawn.originalParams as Record<string, unknown>;
+			expect(retryOriginal.traceparent).toBe(initialTraceparent);
+			expect(retryOriginal.tracestate).toBe("vendor=retry");
+		} finally {
+			delete process.env[BRL_OTEL_FILE_ENV_KEY];
+			delete process.env.TRACEPARENT;
+			delete process.env.TRACESTATE;
+			resetOtelForTests();
+			fs.rmSync(logFile, { force: true });
 			vi.clearAllTimers();
 			vi.useRealTimers();
 		}

@@ -484,6 +484,13 @@ export interface SnapshotParams {
 	maxRunCostUsd?: number;
 	maxTokens?: number;
 	/**
+	 * Issue #740: the dispatch trace linkage captured at spawn so a transport
+	 * auto-retry (which runs outside the original ALS context) resumes under the
+	 * same trace instead of falling back to env/root.
+	 */
+	traceparent?: string;
+	tracestate?: string;
+	/**
 	 * Issue #401: the original, un-prefixed task — recorded ONLY by the transport
 	 * auto-retry spawn site, whose child record's `task` also carries the resume
 	 * preamble. `snapshotOriginalParams` never writes it (the run record's `task`

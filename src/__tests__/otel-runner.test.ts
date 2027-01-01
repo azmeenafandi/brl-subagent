@@ -200,9 +200,90 @@ describe("foreground runner OTel wiring", () => {
 		expect(childEnv[OTEL_SERVICE_NAME_ENV_KEY]).toBe("svc-fg");
 		expect(childEnv[OTEL_HEADERS_ENV_KEY]).toBeUndefined();
 
+		// Plain foreground has no sandbox/policy/contract extension, so the tiny
+		// OTel bash-env hook extension must be loaded to keep BRL_OTEL_FILE out
+		// of untrusted child bash while recursive grandchildren still inherit it.
+		const spawnArgs = mocks.spawn.mock.calls[0][1] as string[];
+		expect(
+			spawnArgs.some(
+				(arg, idx) => arg === "-e" && String(spawnArgs[idx + 1]).endsWith("otel-env-extension.ts"),
+			),
+		).toBe(true);
+
 		// A recursive grandchild parsing the child env links to the SAME trace.
 		const grandchildParent = parseIncomingTraceContext(childEnv as NodeJS.ProcessEnv);
 		expect(grandchildParent?.traceId).toBe(run.traceId);
 		expect(grandchildParent?.spanId).toBe(run.spanId);
+	});
+
+	it("records pre-spawn schema refusal on the subagent.run span and metrics", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "brl-otel-fg-refusal-"));
+		files.push(dir);
+		const file = join(dir, "otel.jsonl");
+		process.env[BRL_OTEL_FILE_ENV_KEY] = file;
+
+		const result = await runSubagent(
+			"/tmp",
+			"",
+			{ provider: "test", id: "model" },
+			"medium",
+			"task",
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			() => "final",
+			log,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{ schema: { type: "string" } as never },
+		);
+		expect(result.errorCategory).toBe("schema_violation");
+		expect(mocks.spawn).not.toHaveBeenCalled();
+		await flushOtel(1000);
+
+		const lines = readFileSync(file, "utf8")
+			.trim()
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line) as Record<string, unknown>);
+		const spans = lines.flatMap(
+			(line) =>
+				((line as { resourceSpans?: Array<{ scopeSpans?: Array<{ spans?: Array<Record<string, unknown>> }> }> })
+					.resourceSpans?.[0]?.scopeSpans?.[0]?.spans ?? []),
+		) as Array<{
+			name: string;
+			status?: { code?: number };
+			attributes: Array<{ key: string; value: Record<string, unknown> }>;
+		}>;
+		const runSpan = spans.find((span) => span.name === "subagent.run")!;
+		expect(runSpan).toBeDefined();
+		expect(runSpan.status?.code).toBe(2);
+		const attrs = Object.fromEntries(
+			runSpan.attributes.map((a) => [a.key, a.value.stringValue ?? a.value.intValue ?? a.value.doubleValue]),
+		);
+		expect(attrs["brl.subagent.error_category"]).toBe("schema_violation");
+		expect(attrs["brl.subagent.status"]).toBe("schema_violation");
+
+		const metricStatuses = lines.flatMap((line) => {
+			const metrics =
+				(line as { resourceMetrics?: Array<{ scopeMetrics?: Array<{ metrics?: Array<Record<string, unknown>> }> }> })
+					.resourceMetrics?.[0]?.scopeMetrics?.[0]?.metrics ?? [];
+			return metrics.flatMap((metric) => {
+				const sum = (metric.sum ?? metric.histogram) as
+					| { dataPoints?: Array<{ attributes?: Array<{ key: string; value: Record<string, unknown> }> }> }
+					| undefined;
+				return (sum?.dataPoints ?? []).map(
+					(dp) =>
+						dp.attributes?.find((a) => a.key === "brl.subagent.status")?.value.stringValue,
+				);
+			});
+		});
+		expect(metricStatuses.length).toBeGreaterThan(0);
+		expect(metricStatuses.every((status) => status === "schema_violation")).toBe(true);
 	});
 });

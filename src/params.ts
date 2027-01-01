@@ -123,6 +123,8 @@ export function snapshotOriginalParams(params: SnapshotParams): Record<string, u
 		approvalMode: params.approvalMode,
 		force: params.force,
 		dryRun: params.dryRun,
+		...(params.traceparent !== undefined ? { traceparent: params.traceparent } : {}),
+		...(params.tracestate !== undefined ? { tracestate: params.tracestate } : {}),
 	};
 }
 
