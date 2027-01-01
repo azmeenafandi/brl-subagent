@@ -5,7 +5,7 @@
 
 ## STATE
 Verified: 2d35cec (2027-01-01)
-In flight: nothing — v3.2.0 merged to main (merge 14671d8, tag v3.2.0); draft release awaiting maintainer publish + npm 2FA
+In flight: nothing — v3.2.0 published and live on npm; release complete
 Next action: none
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
