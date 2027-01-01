@@ -18,12 +18,14 @@
  *     truncated.
  *   - Audit failures log a warning and never crash a running subagent.
  *   - The reader skips malformed/partial lines gracefully and reports `undefined` when no
- *     audit file exists so compliance reports can fall back to historical heuristics.
+ *     audit file exists — or no parseable record remains — so compliance reports can fall
+ *     back to historical heuristics.
  */
 
 import type { RootOptions } from "./scratch-root";
 import { closeSync, constants as fsConstants, fchmodSync, openSync, readFileSync, writeSync } from "node:fs";
 import { createLogger, type Logger } from "./logging";
+import { stripAnsi } from "./sanitize";
 import { prepareAuditLogTarget, resolveAuditLogPath } from "./scratch-spawn";
 
 /** Schema version carried on every record; additive governance fields never bump it silently. */
@@ -120,8 +122,7 @@ function sanitizeString(value: string, max = MAX_ARG_STRING_CHARS): string {
 }
 
 function boundCommand(command: string): string {
-	if (command.length <= MAX_COMMAND_CHARS) return command;
-	return `${command.slice(0, MAX_COMMAND_CHARS)}… [${command.length} chars]`;
+	return sanitizeString(stripAnsi(command), MAX_COMMAND_CHARS);
 }
 
 function asPlainObject(value: unknown): Record<string, unknown> | undefined {
@@ -486,7 +487,7 @@ export function parseAuditLogText(text: string): AuditToolEntry[] {
 	return entries;
 }
 
-/** Read one audit file defensively; `undefined` when the file does not exist. */
+/** Read one audit file defensively; `undefined` when the file is missing, empty, or entirely unparseable. */
 export function readAuditLogFile(path: string): AuditToolEntry[] | undefined {
 	let text: string;
 	try {
@@ -494,7 +495,8 @@ export function readAuditLogFile(path: string): AuditToolEntry[] | undefined {
 	} catch {
 		return undefined;
 	}
-	return parseAuditLogText(text);
+	const entries = parseAuditLogText(text);
+	return entries.length > 0 ? entries : undefined;
 }
 
 const QUIET_LOG: Logger = {
@@ -506,7 +508,7 @@ const QUIET_LOG: Logger = {
 
 /**
  * Resolve and read the audit log for one run (honoring `__setScratchRoot`). Returns
- * `undefined` when no audit file exists so reports can fall back to heuristics.
+ * `undefined` when no audit log yields a parseable entry so reports fall back to heuristics.
  */
 export function readAuditLogForRun(
 	runId: string,

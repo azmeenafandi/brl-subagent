@@ -218,20 +218,38 @@ function primaryAuditAction(actions: Set<string>): "read" | "write" | "search" |
 	return "other";
 }
 
-/** Expand a regex match inside a bash command to the shell token around it. */
-function commandTarget(command: string, pattern: RegExp): string | undefined {
-	const match = pattern.exec(command);
-	if (!match || match.index === undefined) return undefined;
-	let start = match.index;
-	let end = match.index + match[0].length;
-	while (start > 0 && !/\s|[|&;<>()"'`]/.test(command[start - 1])) start -= 1;
-	while (end < command.length && !/\s|[|&;<>()"'`]/.test(command[end])) end += 1;
-	let token = command.slice(start, end).replace(/^["'`]+|["'`]+$/g, "");
-	if (token.startsWith("-")) {
-		const eq = token.indexOf("=");
-		if (eq > 0) token = token.slice(eq + 1);
+/** Resolve an audit lookup to non-empty entries, or `undefined` so reports fall back to heuristics. */
+function resolveAuditEntries(
+	getAudit: (runId: string) => readonly AuditToolEntry[] | undefined,
+	runId: string,
+): readonly AuditToolEntry[] | undefined {
+	const entries = getAudit(runId);
+	return entries !== undefined && entries.length > 0 ? entries : undefined;
+}
+
+/** Expand every match of a case-insensitive global regex clone to the shell token around it. */
+function commandTargets(command: string, pattern: RegExp): string[] {
+	const targets: string[] = [];
+	const global = new RegExp(pattern.source, "gi");
+	let match: RegExpExecArray | null;
+	while ((match = global.exec(command)) !== null) {
+		if (match[0].length === 0) {
+			global.lastIndex += 1;
+			continue;
+		}
+		let start = match.index;
+		let end = match.index + match[0].length;
+		while (start > 0 && !/\s|[|&;<>()"'`]/.test(command[start - 1])) start -= 1;
+		while (end < command.length && !/\s|[|&;<>()"'`]/.test(command[end])) end += 1;
+		let token = command.slice(start, end).replace(/^["'`]+|["'`]+$/g, "");
+		if (token.startsWith("-")) {
+			const eq = token.indexOf("=");
+			if (eq > 0) token = token.slice(eq + 1);
+		}
+		const target = token.length > 0 && token.length <= 512 ? token : match[0];
+		if (!targets.includes(target)) targets.push(target);
 	}
-	return token.length > 0 && token.length <= 512 ? token : match[0];
+	return targets;
 }
 
 // ---------------------------------------------------------------------------
@@ -256,9 +274,10 @@ export function buildFileAccessReport(
 	const write: Record<string, string[]> = {};
 	const getAudit = options.getAuditEntries ?? ((runId: string) => readAuditLogForRun(runId));
 	let sawAudit = false;
+	let hasHeuristic = false;
 
 	for (const run of runs) {
-		const entries = getAudit(run.id);
+		const entries = resolveAuditEntries(getAudit, run.id);
 		if (entries !== undefined) {
 			sawAudit = true;
 			const facts = collectAuditFacts(entries);
@@ -273,6 +292,7 @@ export function buildFileAccessReport(
 		}
 
 		// Historical fallback: no audit file for this run.
+		hasHeuristic = true;
 		const runFiles: string[] = [];
 		if (run.fullOutput) {
 			if (run.fullOutput.includes("diff --git")) {
@@ -286,7 +306,7 @@ export function buildFileAccessReport(
 	}
 
 	const source: ComplianceSource = sawAudit ? "audit" : "heuristic";
-	return { files, source, read, write };
+	return { files, source, hasHeuristic, read, write };
 }
 
 /**
@@ -307,6 +327,7 @@ export function buildSecretsExposureReport(
 	const seen = new Set<string>();
 	const getAudit = options.getAuditEntries ?? ((runId: string) => readAuditLogForRun(runId));
 	let sawAudit = false;
+	let hasHeuristic = false;
 
 	const pushExposure = (
 		file: string,
@@ -332,10 +353,11 @@ export function buildSecretsExposureReport(
 		// Check task description for sensitive keywords (always heuristic: task text is not tool ground truth).
 		const taskCheck = hasSensitiveTaskKeywords(run.task);
 		if (taskCheck.match && taskCheck.keyword) {
+			hasHeuristic = true;
 			pushExposure(`task:${taskCheck.keyword}`, run, "medium", "heuristic");
 		}
 
-		const entries = getAudit(run.id);
+		const entries = resolveAuditEntries(getAudit, run.id);
 		if (entries !== undefined) {
 			sawAudit = true;
 			const facts = collectAuditFacts(entries);
@@ -348,21 +370,21 @@ export function buildSecretsExposureReport(
 				pushExposure(file, run, check.severity ?? "high", "audit", primaryAuditAction(actions));
 			}
 
-			// Ground-truth sensitive BASH command references.
+			// Ground-truth sensitive BASH command references (case-insensitive, all matches).
 			for (const command of facts.commands) {
 				for (const pattern of SENSITIVE_FILE_PATTERNS) {
-					if (!pattern.test(command)) continue;
-					const target = commandTarget(command, pattern);
-					if (!target) continue;
-					if (touched.some((p) => p.toLowerCase().includes(target.toLowerCase()))) continue;
-					const check = isSensitiveFile(target);
-					pushExposure(target, run, check.severity ?? "high", "audit", "exec");
+					for (const target of commandTargets(command, pattern)) {
+						if (touched.some((p) => p.toLowerCase() === target.toLowerCase())) continue;
+						const check = isSensitiveFile(target);
+						pushExposure(target, run, check.severity ?? "high", "audit", "exec");
+					}
 				}
 			}
 			continue;
 		}
 
 		// Historical fallback: no audit file for this run.
+		hasHeuristic = true;
 		const touched: string[] = [];
 		if (run.fullOutput && run.fullOutput.includes("diff --git")) {
 			touched.push(...extractFilesFromGitDiff(run.fullOutput));
@@ -398,7 +420,7 @@ export function buildSecretsExposureReport(
 	}
 
 	const source: ComplianceSource = sawAudit ? "audit" : "heuristic";
-	return { exposures, source };
+	return { exposures, source, hasHeuristic };
 }
 
 /**
@@ -423,6 +445,7 @@ export function generateComplianceSummary(
 			sensitiveFilesTouched: 0,
 			highSeverityFindings: 0,
 			source: "heuristic",
+			hasHeuristic: false,
 		};
 	}
 
@@ -459,5 +482,6 @@ export function generateComplianceSummary(
 		sensitiveFilesTouched,
 		highSeverityFindings,
 		source: fileReport.source === "audit" || secretsReport.source === "audit" ? "audit" : "heuristic",
+		hasHeuristic: Boolean(fileReport.hasHeuristic || secretsReport.hasHeuristic),
 	};
 }

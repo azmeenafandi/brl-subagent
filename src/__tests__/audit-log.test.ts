@@ -103,6 +103,14 @@ describe("normalizeToolArgs — built-in and custom tools", () => {
 		expect(normalized.command?.startsWith("x".repeat(MAX_COMMAND_CHARS))).toBe(true);
 	});
 
+	it("strips control characters and ANSI escapes from bash commands while keeping heredocs readable", () => {
+		const command = "\u001b[31mcat\u001b[0m .env\u0000\ncat <<'EOF'\nTOKEN=x\nEOF";
+		const normalized = normalizeToolArgs("bash", { command });
+		expect(normalized.command).toBe("cat .env \\ncat <<'EOF'\\nTOKEN=x\\nEOF");
+		expect(normalized.command).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/);
+		expect(normalized.command).not.toContain("\n");
+	});
+
 	it("extracts exitCode ONLY from result.details.exitCode", () => {
 		expect(extractExitCode({ content: [{ text: "exit 2" }], details: { exitCode: 2 } })).toBe(2);
 		expect(extractExitCode({ content: [{ text: "exit 2" }], details: { exit_code: 2 } })).toBeUndefined();
@@ -208,6 +216,18 @@ describe("createAuditSession — append-only 0o600 JSONL outside the run scratch
 		expect(parsed[0].toolCallId).toBe("c");
 		expect(readAuditLogFile(join(rootOf(), AUDIT_DIR, "missing.jsonl"))).toBeUndefined();
 		expect(readAuditLogForRun("missing-run")).toBeUndefined();
+	});
+
+	it("treats present-but-empty and all-corrupt audit files as absent", () => {
+		expect(ensureAuditDir(rootOf()).ok).toBe(true);
+		const empty = join(rootOf(), AUDIT_DIR, "run-empty.jsonl");
+		const corrupt = join(rootOf(), AUDIT_DIR, "run-corrupt.jsonl");
+		writeFileSync(empty, "");
+		writeFileSync(corrupt, "not json\n{\"partial\":\n");
+		expect(readAuditLogFile(empty)).toBeUndefined();
+		expect(readAuditLogFile(corrupt)).toBeUndefined();
+		expect(readAuditLogForRun("run-empty")).toBeUndefined();
+		expect(readAuditLogForRun("run-corrupt")).toBeUndefined();
 	});
 });
 

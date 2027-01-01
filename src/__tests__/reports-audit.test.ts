@@ -2,6 +2,9 @@
  * Issue #738 — audit-first compliance reports with historical heuristic fallback.
  */
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { createTempEnv } from "./fixtures/temp-lifecycle";
 import {
 	buildFileAccessReport,
@@ -10,7 +13,10 @@ import {
 	type ComplianceReportOptions,
 } from "../reports";
 import { createAuditSession, type AuditToolEntry } from "../audit-log";
-import type { SubagentRun } from "../types";
+import { AUDIT_DIR, ensureAuditDir } from "../scratch-root";
+import { SessionState } from "../state";
+import { showFileAccessReport, showFullComplianceSummary, showSecretsExposureReport } from "../tui";
+import { CUSTOM_ENTRY_TYPES, type SubagentRun } from "../types";
 
 const env = createTempEnv("brl-reports-audit", { withCwd: false });
 
@@ -48,6 +54,42 @@ function seam(entriesByRun: Record<string, readonly AuditToolEntry[]>): Complian
 	};
 }
 
+const GIT_DIFF_ENV = [
+	"diff --git a/config/prod/.env b/config/prod/.env",
+	"--- a/config/prod/.env",
+	"+++ b/config/prod/.env",
+	"@@ -1 +1,2 @@",
+	"+NEW_KEY=def",
+].join("\n");
+
+async function captureReportLines(
+	runs: SubagentRun[],
+	open: (ctx: ExtensionContext, state: SessionState) => Promise<void>,
+): Promise<string> {
+	let rendered: string[] = [];
+	const theme = {
+		fg: (_color: string, text: string) => text,
+		bold: (text: string) => text,
+	} as unknown as Theme;
+	const ctx = {
+		ui: {
+			theme,
+			notify: () => {},
+			custom: (factory: (...args: unknown[]) => { render: (width: number) => string[] }) => {
+				const component = factory({ requestRender: () => {} }, theme, {}, () => {});
+				rendered = component.render(120);
+				return Promise.resolve(undefined);
+			},
+		},
+		sessionManager: {
+			getEntries: () => runs.map((run) => ({ type: "custom", customType: CUSTOM_ENTRY_TYPES.run, data: run })),
+		},
+		cwd: "/tmp/project",
+	} as unknown as ExtensionContext;
+	await open(ctx, new SessionState());
+	return rendered.join("\n");
+}
+
 beforeEach(() => {
 	env.setUp();
 });
@@ -63,6 +105,7 @@ describe("audit-first file access & secrets reports", () => {
 
 		const files = buildFileAccessReport([run], options);
 		expect(files.source).toBe("audit");
+		expect(files.hasHeuristic).toBe(false);
 		expect(files.files[".env"]).toEqual(["run-audit"]);
 		expect(files.read[".env"]).toEqual(["run-audit"]);
 		expect(files.write[".env"]).toBeUndefined();
@@ -198,5 +241,149 @@ describe("audit-first file access & secrets reports", () => {
 		const historical = buildFileAccessReport([makeRun({ id: "run-no-audit", outputSummary: "Modified: src/a.ts" })]);
 		expect(historical.source).toBe("heuristic");
 		expect(historical.files["src/a.ts"]).toEqual(["run-no-audit"]);
+	});
+
+	it("does not let a substring touched path suppress a ground-truth bash target", () => {
+		const run = makeRun({ id: "run-substring" });
+		const options = seam({
+			"run-substring": [
+				entry({ toolCallId: "read-1", paths: ["test/fixtures/.env.example"] }),
+				entry({ toolCallId: "bash-1", toolName: "bash", action: "exec", paths: undefined, command: "cat .env" }),
+			],
+		});
+
+		const secrets = buildSecretsExposureReport([run], options);
+		expect(secrets.exposures).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ file: "test/fixtures/.env.example", action: "read", source: "audit" }),
+				expect.objectContaining({ file: ".env", action: "exec", source: "audit" }),
+			]),
+		);
+		expect(secrets.exposures.filter((e) => e.file === ".env")).toHaveLength(1);
+	});
+
+	it("dedupes a bash target against an exactly matching touched path case-insensitively", () => {
+		const run = makeRun({ id: "run-exact-dedupe" });
+		const options = seam({
+			"run-exact-dedupe": [
+				entry({ toolCallId: "read-1", paths: [".ENV"] }),
+				entry({ toolCallId: "bash-1", toolName: "bash", action: "exec", paths: undefined, command: "cat .env" }),
+			],
+		});
+
+		const secrets = buildSecretsExposureReport([run], options);
+		const envExposures = secrets.exposures.filter((e) => e.file.toLowerCase() === ".env");
+		expect(envExposures).toHaveLength(1);
+		expect(envExposures[0]).toMatchObject({ file: ".ENV", action: "read", source: "audit" });
+	});
+
+	it("scans bash commands case-insensitively and reports every sensitive target in one command", () => {
+		const run = makeRun({ id: "run-bash-multi" });
+		const options = seam({
+			"run-bash-multi": [
+				entry({
+					toolCallId: "bash-1",
+					toolName: "bash",
+					action: "exec",
+					paths: undefined,
+					command: "cat CREDENTIALS.JSON .ENV",
+				}),
+				entry({
+					toolCallId: "bash-2",
+					toolName: "bash",
+					action: "exec",
+					paths: undefined,
+					command: "cp app.key backup.key",
+				}),
+				entry({
+					toolCallId: "bash-3",
+					toolName: "bash",
+					action: "exec",
+					paths: undefined,
+					command: "cat .env .env.prod",
+				}),
+			],
+		});
+
+		const secrets = buildSecretsExposureReport([run], options);
+		expect(secrets.exposures.map((e) => e.file).sort()).toEqual(
+			["CREDENTIALS.JSON", ".ENV", ".env", ".env.prod", "app.key", "backup.key"].sort(),
+		);
+		expect(secrets.exposures.every((e) => e.source === "audit" && e.action === "exec")).toBe(true);
+	});
+
+	it("falls back to heuristics when the audit file exists but is empty or all-corrupt", () => {
+		expect(ensureAuditDir(env.scratchRoot).ok).toBe(true);
+		const dir = join(env.scratchRoot, AUDIT_DIR);
+		writeFileSync(join(dir, "run-empty-file.jsonl"), "");
+		writeFileSync(join(dir, "run-corrupt-file.jsonl"), "not json\n{\"partial\":\n");
+		const emptyRun = makeRun({ id: "run-empty-file", task: "Apply config tweak", fullOutput: GIT_DIFF_ENV });
+		const corruptRun = makeRun({ id: "run-corrupt-file", task: "Apply config tweak", fullOutput: GIT_DIFF_ENV });
+
+		const files = buildFileAccessReport([emptyRun, corruptRun]);
+		expect(files.source).toBe("heuristic");
+		expect(files.files["config/prod/.env"]).toEqual(expect.arrayContaining(["run-empty-file", "run-corrupt-file"]));
+
+		const secrets = buildSecretsExposureReport([emptyRun, corruptRun]);
+		expect(secrets.source).toBe("heuristic");
+		expect(
+			secrets.exposures
+				.filter((e) => e.file === "config/prod/.env")
+				.map((e) => e.runId)
+				.sort(),
+		).toEqual(["run-corrupt-file", "run-empty-file"]);
+		expect(secrets.exposures.every((e) => e.source === "heuristic")).toBe(true);
+
+		const injectedEmpty = buildFileAccessReport([emptyRun], { getAuditEntries: () => [] });
+		expect(injectedEmpty.source).toBe("heuristic");
+		expect(injectedEmpty.files["config/prod/.env"]).toEqual(["run-empty-file"]);
+	});
+
+	it("keeps source 'audit' for mixed sessions while surfacing hasHeuristic", () => {
+		const audited = makeRun({ id: "run-mixed-audit", task: "Check config", fullOutput: "", outputSummary: "Done" });
+		const historical = makeRun({ id: "run-mixed-historical", task: "Tweak config", outputSummary: "Applied", fullOutput: GIT_DIFF_ENV });
+		const options = seam({ "run-mixed-audit": [entry({ runId: "run-mixed-audit" })] });
+
+		const files = buildFileAccessReport([audited, historical], options);
+		expect(files.source).toBe("audit");
+		expect(files.hasHeuristic).toBe(true);
+		expect(files.files[".env"]).toEqual(["run-mixed-audit"]);
+		expect(files.files["config/prod/.env"]).toEqual(["run-mixed-historical"]);
+
+		const secrets = buildSecretsExposureReport([audited, historical], options);
+		expect(secrets.source).toBe("audit");
+		expect(secrets.hasHeuristic).toBe(true);
+		expect(secrets.exposures).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ file: ".env", source: "audit" }),
+				expect.objectContaining({ file: "config/prod/.env", source: "heuristic" }),
+			]),
+		);
+
+		const summary = generateComplianceSummary([audited, historical], options);
+		expect(summary.source).toBe("audit");
+		expect(summary.hasHeuristic).toBe(true);
+	});
+
+	it("labels mixed audit + heuristic reports in the TUI header without changing source contract", async () => {
+		const auditRunId = "run-tui-mixed-audit";
+		const session = createAuditSession(auditRunId);
+		session.onToolExecutionStart({ toolCallId: "read-1", toolName: "read", args: { path: ".env" } });
+		session.onToolExecutionEnd({ toolCallId: "read-1", toolName: "read", result: { details: {} }, isError: false });
+		const runs = [
+			makeRun({ id: auditRunId, task: "Check config", fullOutput: "", outputSummary: "Done" }),
+			makeRun({
+				id: "run-tui-mixed-historical",
+				task: "Tweak config",
+				outputSummary: "Modified: credentials.json",
+				fullOutput: "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n",
+			}),
+		];
+
+		for (const open of [showFileAccessReport, showSecretsExposureReport, showFullComplianceSummary]) {
+			const rendered = await captureReportLines(runs, open);
+			expect(rendered).toContain("audit log (ground truth) + heuristic (mixed)");
+		}
+		expect(buildFileAccessReport(runs).source).toBe("audit");
 	});
 });

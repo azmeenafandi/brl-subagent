@@ -52,6 +52,7 @@ import {
 	type UsageStats,
 	type FileDiff,
 	type CompletionNotifyMode,
+	type ComplianceSource,
 	type RecoveryMode,
 	type SandboxMode,
 	type LiveSubagent,
@@ -595,6 +596,16 @@ export async function showSLAStats(
 // E5: Compliance Reports
 // ---------------------------------------------------------------------------
 
+/** Human label for report provenance; mixed reports keep `source: "audit"` and name heuristics. */
+function formatComplianceSource(source: ComplianceSource | undefined, hasHeuristic: boolean | undefined): string {
+	if (source === "audit") {
+		return hasHeuristic
+			? "audit log (ground truth) + heuristic (mixed)"
+			: "audit log (ground truth)";
+	}
+	return "heuristic (git diff / summary)";
+}
+
 export async function showFileAccessReport(
 	ctx: ExtensionContext,
 	state: SessionState,
@@ -615,7 +626,7 @@ export async function showFileAccessReport(
 
 	const lines: string[] = [
 		`File Access Report (${fileCount} files)`,
-		`Source: ${report.source === "audit" ? "audit log (ground truth)" : "heuristic (git diff / summary)"}`,
+		`Source: ${formatComplianceSource(report.source, report.hasHeuristic)}`,
 		"",
 	];
 
@@ -664,7 +675,7 @@ export async function showSecretsExposureReport(
 
 	const lines: string[] = [
 		`Secrets Exposure Report (${exposureCount} findings)`,
-		`Source: ${report.source === "audit" ? "audit log (ground truth)" : "heuristic (git diff / summary)"}`,
+		`Source: ${formatComplianceSource(report.source, report.hasHeuristic)}`,
 		"",
 	];
 
@@ -733,7 +744,7 @@ export async function showFullComplianceSummary(
 		`  File Access:       ${summary.filesAccessed} files`,
 		`  Sensitive Files:   ${summary.sensitiveFilesTouched}`,
 		`  High Severity:     ${summary.highSeverityFindings}`,
-		`  Data Source:       ${summary.source === "audit" ? "audit log (ground truth)" : "heuristic (git diff / summary)"}`,
+		`  Data Source:       ${formatComplianceSource(summary.source, summary.hasHeuristic)}`,
 	];
 
 	return showLinesModal(ctx, "Compliance Summary", lines);

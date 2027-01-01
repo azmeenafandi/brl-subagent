@@ -339,6 +339,8 @@ export interface FileAccessReport {
 	files: Record<string, string[]>;
 	/** Issue #738: "audit" when any run resolved a ground-truth audit log, else "heuristic". */
 	source: ComplianceSource;
+	/** Additive mixed-provenance marker: true when heuristic fallback also contributed. */
+	hasHeuristic?: boolean;
 	/** Issue #738: file → run IDs whose ground-truth audit entry read/searched that path. */
 	read: Record<string, string[]>;
 	/** Issue #738: file → run IDs whose ground-truth audit entry wrote/edited that path. */
@@ -360,6 +362,8 @@ export interface SecretsExposureReport {
 	exposures: SecretsExposureEntry[];
 	/** Issue #738: "audit" when any run resolved a ground-truth audit log, else "heuristic". */
 	source: ComplianceSource;
+	/** Additive mixed-provenance marker: true when heuristic fallback or task text also contributed. */
+	hasHeuristic?: boolean;
 }
 
 export interface ComplianceSummary {
@@ -374,6 +378,8 @@ export interface ComplianceSummary {
 	highSeverityFindings: number;
 	/** Issue #738: provenance of the underlying file/secrets reports. */
 	source?: ComplianceSource;
+	/** Additive mixed-provenance marker: true when heuristic fallback also contributed. */
+	hasHeuristic?: boolean;
 }
 
 export interface SubagentState {
