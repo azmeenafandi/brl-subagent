@@ -76,10 +76,10 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
 	};
 });
 
-import { getAgent, spawnBackgroundSession } from "../session-manager";
+import { getAgent, readAgentRecordFromDisk, spawnBackgroundSession } from "../session-manager";
 import { readAuditLogFile } from "../audit-log";
 import { resolveAuditLogPath } from "../scratch-spawn";
-import { CUSTOM_ENTRY_TYPES, type SubagentRun } from "../types";
+import { CUSTOM_ENTRY_TYPES, EMPTY_USAGE, type SubagentRun } from "../types";
 
 const env = createTempEnv("brl-policy-bg", { withCwd: false });
 
@@ -319,6 +319,75 @@ describe("Policy v2 background session wiring", () => {
       expect(agent.result?.errorMessage).not.toContain("TOK-123456");
       expect(agent.finalOutput ?? "").not.toContain("TOK-123456");
       expect(JSON.stringify(getAgent(agent.id))).not.toContain("TOK-123456");
+      const run = sessionEntries
+        .filter((entry) => entry.type === "custom" && entry.customType === CUSTOM_ENTRY_TYPES.run)
+        .map((entry) => entry.data as SubagentRun)
+        .at(-1)!;
+      expect(JSON.stringify(run)).not.toContain("TOK-123456");
+    }
+  });
+
+  it("scrubs result.messages and gitDiff in redact and block modes on persisted background results", async () => {
+    for (const mode of ["redact", "block"] as const) {
+      const { pi, sessionEntries } = makePi();
+      const ctx = makeCtx(sessionEntries);
+      const prompt = deferred();
+      mocks.session.prompt.mockReturnValue(prompt.promise);
+      const agent = await spawnBackgroundSession(pi as never, ctx, {
+        task: `git diff scrub ${mode}`,
+        policyRuntime: {
+          dlp: {
+            mode,
+            builtin: false,
+            customPatterns: [{ id: "tok", pattern: "TOK-[0-9]{6}" }],
+            allowlistPatterns: [],
+          },
+        },
+      });
+      const assistant = {
+        role: "assistant",
+        provider: "test",
+        model: "model",
+        content: [{ type: "text", text: "done" }],
+        stopReason: "stop",
+        usage: {
+          input: 1,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      };
+      mocks.entries.push({ type: "message", message: assistant });
+      mocks.session.messages = [assistant];
+      emit({ type: "message_end", message: assistant });
+      agent.result = {
+        exitCode: 0,
+        stderr: "stderr leaked TOK-123456",
+        usage: { ...EMPTY_USAGE },
+        messages: [{ role: "assistant", content: [{ type: "text", text: "message TOK-123456" }] }],
+        gitDiff: "diff --git a/x b/x\n+TOK-123456\n",
+      };
+      prompt.resolve();
+      await waitFor(() => mocks.listeners.length === 0);
+
+      expect(agent.status).toBe("completed");
+      expect(agent.result?.gitDiff).not.toContain("TOK-123456");
+      expect(agent.result?.gitDiff).toContain("[REDACTED:tok]");
+      expect(JSON.stringify(agent.result?.messages)).not.toContain("TOK-123456");
+      expect(JSON.stringify(agent.result?.messages)).toContain("[REDACTED:tok]");
+      expect(agent.result?.stderr).not.toContain("TOK-123456");
+      expect(JSON.stringify(getAgent(agent.id))).not.toContain("TOK-123456");
+
+      const persisted = readAgentRecordFromDisk(agent.id);
+      expect(persisted.exists).toBe(true);
+      expect(persisted.record?.result?.gitDiff).not.toContain("TOK-123456");
+      expect(persisted.record?.result?.gitDiff).toContain("[REDACTED:tok]");
+      expect(JSON.stringify(persisted.record?.result?.messages)).not.toContain("TOK-123456");
+      expect(JSON.stringify(persisted.record?.result?.messages)).toContain("[REDACTED:tok]");
+      expect(JSON.stringify(persisted.record)).not.toContain("TOK-123456");
+
       const run = sessionEntries
         .filter((entry) => entry.type === "custom" && entry.customType === CUSTOM_ENTRY_TYPES.run)
         .map((entry) => entry.data as SubagentRun)
