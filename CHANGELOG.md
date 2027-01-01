@@ -2,6 +2,8 @@
 
 Release history for brl-subagent. Newest first. The full narrative for each release lives in the GitHub release notes.
 
+## Unreleased
+
 ## [3.2.0] - 2027-01-01
 
 - **OTel GenAI foreground status and host-policy cold-start fixes (issue #745, PR #746):** successful foreground runs now export `subagent.run` (and its metrics) as OK/completed instead of ERROR with `errorCategory: "unknown"`, while genuine failure/refusal categories still export ERROR with their real attribute; host-tier Policy v2 `telemetry` is resolved before `conductor.dispatch` is started so the first dispatch under host-policy-only telemetry emits the root span with `subagent.run` parented to it. No change to exporter, span/metric names, privacy/DLP behavior, or the zero-runtime-dependency invariant.
