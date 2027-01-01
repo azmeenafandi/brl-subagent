@@ -36,6 +36,8 @@ import {
 	parseFdGlobOutput,
 } from "./sandbox-fs";
 import { OUTPUT_CONTRACT_ENV_KEY } from "./output-contract";
+import { expandExistingRepoMatches, globBodyToRegExpSource, normalizeGlobPattern } from "./policy-glob";
+import { POLICY_RUNTIME_ENV_KEY } from "./scratch-spawn";
 import {
 	SANDBOX_POLICY_ENV_KEY,
 	type SandboxBackend,
@@ -220,6 +222,7 @@ export function buildSandboxedEnv(
 	}
 	delete env[SANDBOX_POLICY_ENV_KEY];
 	delete env[OUTPUT_CONTRACT_ENV_KEY];
+	delete env[POLICY_RUNTIME_ENV_KEY];
 	return env;
 }
 
@@ -278,6 +281,13 @@ export function buildBwrapArgs(
 		}
 	}
 
+	for (const path of expandExistingRepoMatches(policy.cwd, policy.deniedWritePaths ?? []).matched) {
+		const kind = inspector.statKind(path);
+		if (kind === "dir" || kind === "file") {
+			args.push("--ro-bind", path, path);
+		}
+	}
+
 	for (const denied of policy.deniedPaths) {
 		const kind = inspector.statKind(denied);
 		if (kind === "dir") {
@@ -287,9 +297,22 @@ export function buildBwrapArgs(
 		}
 	}
 
+	for (const path of expandExistingRepoMatches(policy.cwd, policy.deniedReadPaths ?? []).matched) {
+		const kind = inspector.statKind(path);
+		if (kind === "dir") {
+			args.push("--tmpfs", path);
+		} else if (kind === "file") {
+			args.push("--ro-bind", "/dev/null", path);
+		}
+	}
+
 	args.push("--chdir", cwd, "--clearenv");
 	for (const key of Object.keys(env).sort()) {
-		if (key === SANDBOX_POLICY_ENV_KEY || key === OUTPUT_CONTRACT_ENV_KEY) continue;
+		if (
+			key === SANDBOX_POLICY_ENV_KEY ||
+			key === OUTPUT_CONTRACT_ENV_KEY ||
+			key === POLICY_RUNTIME_ENV_KEY
+		) continue;
 		const val = env[key];
 		if (typeof val === "string") {
 			args.push("--setenv", key, val);
@@ -310,6 +333,20 @@ export function escapeSbplString(value: string): string {
 		throw new Error("SBPL path must not contain NUL, CR, or LF control characters");
 	}
 	return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function regexEscape(value: string): string {
+	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Compile one repo-relative glob into an absolute-path SBPL regex for `policy.cwd`. */
+export function repoGlobToAbsoluteRegex(cwd: string, pattern: string): string {
+	const normalized = normalizeGlobPattern(pattern);
+	const noSlash = !normalized.includes("/") && normalized !== "**";
+	const body = globBodyToRegExpSource(normalized);
+	const root = regexEscape(cwd.replace(/\\/g, "/").replace(/\/$/, ""));
+	const prefix = noSlash ? `${root}/(?:.*/)?` : `${root}/`;
+	return `^${prefix}${body}(?:/.*)?$`;
 }
 
 /**
@@ -346,6 +383,14 @@ export function buildSeatbeltProfile(policy: SandboxPolicy, privateTmpDir?: stri
 	for (const denied of policy.deniedPaths) {
 		const esc = escapeSbplString(denied);
 		lines.push(`(deny file-read* file-write* (literal "${esc}") (subpath "${esc}"))`);
+	}
+	for (const pattern of policy.deniedReadPaths ?? []) {
+		const esc = escapeSbplString(repoGlobToAbsoluteRegex(policy.cwd, pattern));
+		lines.push(`(deny file-read* file-write* (regex "${esc}"))`);
+	}
+	for (const pattern of policy.deniedWritePaths ?? []) {
+		const esc = escapeSbplString(repoGlobToAbsoluteRegex(policy.cwd, pattern));
+		lines.push(`(deny file-write* (regex "${esc}"))`);
 	}
 
 	lines.push(policy.network ? "(allow network*)" : "(deny network*)");

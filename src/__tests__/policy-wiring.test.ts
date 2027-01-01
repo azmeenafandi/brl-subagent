@@ -366,7 +366,7 @@ describe("policy wiring falsifiers (#704 Unit 2)", () => {
 		expect(textOf(unknownKey)).toContain("repo policy");
 
 		rmSync(repoPolicyPath(), { force: true });
-		writePolicy("host", { version: 2 });
+		writePolicy("host", { version: 3 });
 		const badVersion = await execute({ task: "do work", background: false });
 		expect(badVersion.isError).toBe(true);
 		expect(textOf(badVersion)).toContain("host policy");
@@ -967,5 +967,105 @@ describe("policy wiring falsifiers (#704 Unit 2)", () => {
 
 		const plainRun = { ...policyRun, policy: undefined } as SubagentRun;
 		expect(resolveRetryParams({}, plainRun).sandbox).toBe("os");
+	});
+
+	it("Policy v2 ceilings, path denies, and DLP propagate through single/chain/parallel/graph/fan-out with snapshot fidelity", async () => {
+		await startSession({ approvalMode: "writes", maxParallel: 4, sessionCostLimit: 5 });
+		writePolicy("repo", {
+			version: 2,
+			maxRunCostUsd: 2,
+			maxTokens: 500,
+			deniedReadPaths: [".env"],
+			dlp: { mode: "redact" },
+		});
+
+		// Single foreground: effective caps + runtime rules, snapshot keeps only declared.
+		const single = await execute({ task: "read env", background: false });
+		expect(single.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+		const singleCall = h.runSubagent.mock.calls[0];
+		expect(singleCall[16]).toMatchObject({ sandbox: "os" });
+		expect(singleCall[18]).toMatchObject({ maxRunCostUsd: 2, maxTokens: 500 });
+		expect(singleCall[19]).toMatchObject({
+			deniedReadPaths: [".env"],
+			dlp: { mode: "redact" },
+		});
+		const singleRun = runs().at(-1)!;
+		expect(singleRun.originalParams?.maxRunCostUsd).toBeUndefined();
+		expect(singleRun.originalParams?.maxTokens).toBeUndefined();
+		expect(singleRun.policy?.effective.maxRunCostUsd).toBe(2);
+
+		// Tightening policy later does not cause a false explicit conflict on retryRunId.
+		writePolicy("repo", { version: 2, maxRunCostUsd: 1, maxTokens: 250 });
+		h.runSubagent.mockClear();
+		const retried = await execute({ retryRunId: singleRun.id, background: false });
+		expect(retried.isError).toBeFalsy();
+		expect(h.runSubagent).toHaveBeenCalledTimes(1);
+		expect(h.runSubagent.mock.calls[0][18]).toMatchObject({ maxRunCostUsd: 1, maxTokens: 250 });
+
+		// Per-unit v2 rules across chain, parallel, and graph.
+		const tightDir = join(env.testCwd, "v2-tight");
+		const looseDir = join(env.testCwd, "v2-loose");
+		mkdirSync(tightDir, { recursive: true });
+		mkdirSync(looseDir, { recursive: true });
+		writeJson(join(tightDir, ".pi", "brl-subagent", "policy.json"), {
+			version: 2,
+			maxRunCostUsd: 1,
+			maxTokens: 100,
+			deniedReadPaths: [".env"],
+			dlp: { mode: "block" },
+		});
+		writeJson(join(looseDir, ".pi", "brl-subagent", "policy.json"), {
+			version: 2,
+			maxRunCostUsd: 3,
+			maxTokens: 300,
+		});
+		const perCall = () =>
+			h.runSubagent.mock.calls.map((call) => ({
+				budget: call[18] as { maxRunCostUsd?: number; maxTokens?: number },
+				runtime: call[19] as { deniedReadPaths?: string[]; dlp?: { mode?: string } } | undefined,
+				sandbox: (call[16] as { sandbox?: string } | undefined)?.sandbox,
+			}));
+		for (const dispatch of [
+			{ background: false, chain: [{ task: "tight", cwd: tightDir }, { task: "loose", cwd: looseDir }] },
+			{ background: false, tasks: [{ task: "tight", cwd: tightDir }, { task: "loose", cwd: looseDir }] },
+			{ background: false, graph: [{ id: "a", task: "tight", cwd: tightDir }, { id: "b", task: "loose", cwd: looseDir }] },
+		] as const) {
+			h.runSubagent.mockClear();
+			const res = await execute(dispatch as Record<string, unknown>);
+			expect(res.isError).toBeFalsy();
+			const calls = perCall();
+			expect(calls).toHaveLength(2);
+			const tight = calls.find((call) => call.budget.maxRunCostUsd === 1);
+			const loose = calls.find((call) => call.budget.maxRunCostUsd === 3);
+			expect(tight).toBeDefined();
+			expect(loose).toBeDefined();
+			expect(tight?.budget.maxTokens).toBe(100);
+			expect(loose?.budget.maxTokens).toBe(300);
+			expect(tight?.runtime?.deniedReadPaths).toEqual([".env"]);
+			expect(tight?.runtime?.dlp?.mode).toBe("block");
+			expect(tight?.sandbox).toBe("os");
+			expect(loose?.runtime).toBeUndefined();
+		}
+
+		// Background fan-out propagates per-unit caps/runtime and keeps originalParams clean.
+		h.spawnBackgroundSession.mockClear();
+		const fanOut = await executeBg({
+			background: true,
+			tasks: [{ task: "tight bg", cwd: tightDir }, { task: "loose bg", cwd: looseDir }],
+		});
+		expect(fanOut.isError).toBeFalsy();
+		const spawns = h.spawnBackgroundSession.mock.calls.map((call) => call[2] as Record<string, unknown>);
+		expect(spawns).toHaveLength(2);
+		const tightSpawn = spawns.find((spawn) => spawn.maxRunCostUsd === 1)!;
+		const looseSpawn = spawns.find((spawn) => spawn.maxRunCostUsd === 3)!;
+		expect(tightSpawn).toBeDefined();
+		expect(looseSpawn).toBeDefined();
+		expect(tightSpawn.maxTokens).toBe(100);
+		expect(looseSpawn.maxTokens).toBe(300);
+		expect((tightSpawn.policyRuntime as { deniedReadPaths?: string[] }).deniedReadPaths).toEqual([".env"]);
+		expect(looseSpawn.policyRuntime).toBeUndefined();
+		expect((tightSpawn.originalParams as Record<string, unknown>).maxRunCostUsd).toBeUndefined();
+		expect((looseSpawn.originalParams as Record<string, unknown>).maxRunCostUsd).toBeUndefined();
 	});
 });

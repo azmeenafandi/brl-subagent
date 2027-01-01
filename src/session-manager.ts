@@ -1,4 +1,5 @@
 // Purpose: Background execution: SDK sessions (`createAgentSession`), agent records, timeouts, steering, and settle paths.
+import type { RunPolicyRuntimeOptions } from './policy-eval';
 import type { SessionState } from './state';
 import type { WorktreeRecord } from './worktree-state';
 import { randomUUID } from 'crypto';
@@ -70,7 +71,14 @@ import { ensureOwnerOnlyDir, repairOwnerOnlyFiles } from './store-permissions';
 import { writeFileAtomicSync } from './atomic-write';
 import { buildEngineeringBarSection } from './engineering-bar';
 import { prepareRunScratch, markSettled } from './scratch-spawn';
-import { createAuditSession } from './audit-log';
+import { createAuditSession, type AuditSession } from './audit-log';
+import {
+	createPolicyRuntimeExtensionFactory,
+	verifyPolicyRuntimeExtensionLoaded,
+	POLICY_RUNTIME_VERSION,
+	type PolicyRuntimeManifest,
+} from './policy-runtime-extension';
+import { dlpRedactorFor, resolveDlpPolicy, wrapLoggerWithDlp, type ResolvedDlpPolicy } from './dlp';
 import { readRequiredGuard, resolveGuardPath, verifyGuardLoaded } from './background-guard';
 import { clearArmedRetry, isRetryCancelRequested } from './retry-armed';
 import { createBackgroundEnvExtensionFactory, createSandboxExtensionFactory, verifySandboxExtensionLoaded } from './sandbox-extension';
@@ -95,7 +103,8 @@ import {
 	type WorktreeParentRef,
 } from './worktree-lifecycle';
 
-const log = createLogger('brl-subagent');
+const baseLog = createLogger('brl-subagent');
+const log = baseLog;
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 
 // Serialize concurrent spawn attempts — pi's API modules aren't safe for
@@ -1856,8 +1865,21 @@ export async function spawnBackgroundSession(
     /** Issue #737: per-run budget caps. */
     maxRunCostUsd?: number;
     maxTokens?: number;
+    /** Policy v2 runtime rules (path denies + DLP). */
+    policyRuntime?: RunPolicyRuntimeOptions;
   }
 ): Promise<BackgroundAgent> {
+  let resolvedDlp: ResolvedDlpPolicy | undefined;
+  if (params.policyRuntime?.dlp) {
+    try {
+      resolvedDlp = resolveDlpPolicy(params.policyRuntime.dlp);
+    } catch (err) {
+      throw new Error(`Policy runtime DLP refused: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  const dlpRedactor = dlpRedactorFor(resolvedDlp);
+  const log = wrapLoggerWithDlp(baseLog, resolvedDlp);
+  let auditSink: AuditSession | undefined;
   // Serialize access to pi API to prevent concurrent import races
   const prev = spawnQueue;
   let resolveNext!: () => void;
@@ -2126,6 +2148,27 @@ export async function spawnBackgroundSession(
     // turned that name into one absolute, contained, realpathed file, and no key
     // at all is added otherwise. F5: a relative entry would resolve against the
     // loader's cwd — the CHILD's — so the entry is absolute by construction.
+    const policyRuntimeActive = Boolean(
+      params.policyRuntime &&
+        ((params.policyRuntime.deniedReadPaths?.length ?? 0) > 0 ||
+          (params.policyRuntime.deniedWritePaths?.length ?? 0) > 0 ||
+          params.policyRuntime.dlp !== undefined),
+    );
+    const policyRuntimeManifest: PolicyRuntimeManifest | undefined = policyRuntimeActive
+      ? {
+          version: POLICY_RUNTIME_VERSION,
+          runId: id,
+          cwd: sessionCwd,
+          deniedReadPaths: [...(params.policyRuntime?.deniedReadPaths ?? [])],
+          deniedWritePaths: [...(params.policyRuntime?.deniedWritePaths ?? [])],
+          ...(params.policyRuntime?.dlp ? { dlp: params.policyRuntime.dlp } : {}),
+        }
+      : undefined;
+    const policyRuntimeFactory = policyRuntimeManifest
+      ? createPolicyRuntimeExtensionFactory(policyRuntimeManifest, {
+          onPolicyEvent: (event) => auditSink?.recordPolicyEvent(event),
+        })
+      : undefined;
     const loader = new DefaultResourceLoader({
       cwd: sessionCwd,
       agentDir,
@@ -2137,6 +2180,7 @@ export async function spawnBackgroundSession(
       ...(guardPath === null ? {} : { additionalExtensionPaths: [guardPath] }),
       extensionFactories: [
         ...(outputContractFactory ? [outputContractFactory] : []),
+        ...(policyRuntimeFactory ? [policyRuntimeFactory] : []),
         useSandbox
           ? createSandboxExtensionFactory(
               () => {
@@ -2174,6 +2218,9 @@ export async function spawnBackgroundSession(
     if (outputContractFactory) {
       verifyOutputContractExtensionLoaded(loader);
     }
+    if (policyRuntimeFactory) {
+      verifyPolicyRuntimeExtensionLoaded(loader);
+    }
     // Issue #511 (U2): the scratch seam for the BACKGROUND surface, reached only
     // once the guard is verified (F3 of the PR #627 review: a refused spawn must not
     // leave an orphan run directory). This function is the single place a background
@@ -2206,6 +2253,12 @@ export async function spawnBackgroundSession(
         projectRoot: effectiveCwd,
         sharedLinks: worktreeHandle?.sharedLinks,
         explicitReadOnlyPaths: params.sandboxReadOnlyPaths,
+        ...(params.policyRuntime?.deniedReadPaths && params.policyRuntime.deniedReadPaths.length > 0
+          ? { deniedReadPaths: params.policyRuntime.deniedReadPaths }
+          : {}),
+        ...(params.policyRuntime?.deniedWritePaths && params.policyRuntime.deniedWritePaths.length > 0
+          ? { deniedWritePaths: params.policyRuntime.deniedWritePaths }
+          : {}),
         network: params.sandboxNetwork,
         noBuiltinTools: params.toolOptions?.noBuiltinTools,
         ...(dockerImage ? { dockerImage } : {}),
@@ -2413,7 +2466,11 @@ export async function spawnBackgroundSession(
    * `budgetState` and never torn down by `releaseLiveBudget()`. The log lives
    * under `<scratch-root>/audit/<id>.jsonl`, outside the child's BRL_SCRATCH.
    */
-  const audit = createAuditSession(id, { log });
+  const audit = createAuditSession(id, {
+    log,
+    ...(dlpRedactor ? { scrubText: dlpRedactor } : {}),
+  });
+  auditSink = audit;
 
   /** Flush in-flight tool calls, then detach the subscription. Idempotent. */
   const detachAudit = (): void => {
@@ -2530,7 +2587,9 @@ export async function spawnBackgroundSession(
     markSettled(run, log);
     if (terminal?.prune !== false) disposeSandboxBackend();
     const usage = agent.result?.usage ?? EMPTY_USAGE;
-    const finalOutput = agent.finalOutput ?? "";
+    const rawFinalOutput = agent.finalOutput ?? "";
+    const finalOutput = dlpRedactor ? dlpRedactor(rawFinalOutput) : rawFinalOutput;
+    if (dlpRedactor && agent.finalOutput !== undefined) agent.finalOutput = finalOutput;
     // The TRUE category of THIS call — see the note on `classifyFailure`.
     const errorCategory = classifyFailure(status, error, terminal);
     // U2 (D2) prune + #404 retention. THE INVARIANT: the prune/mark decision

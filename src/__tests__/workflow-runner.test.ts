@@ -949,4 +949,216 @@ describe("workflow-runner (#705 M2 D1/D2/D5-D8)", () => {
 			await env.tearDown();
 		}
 	});
+
+	it("Policy v2 per-unit caps/runtime propagate and policy-adopted caps stay out of WorkflowDispatchSnapshot", async () => {
+		const pi = fakePi();
+		const ctx = fakeCtx(cwd);
+		const rt = createRuntime(pi as never);
+		rt.state.config.defaultModel = "openai/gpt-4o";
+		rt.state.config.maxParallel = 2;
+
+		const writePolicy = (dir: string, policy: unknown) => {
+			mkdirSync(join(dir, ".pi", "brl-subagent"), { recursive: true });
+			writeFileSync(join(dir, ".pi", "brl-subagent", "policy.json"), JSON.stringify(policy));
+		};
+		writePolicy(cwd, {
+			version: 2,
+			maxRunCostUsd: 2,
+			maxTokens: 500,
+			deniedReadPaths: [".env"],
+			dlp: { mode: "redact" },
+		});
+		const tightDir = join(cwd, "tight-unit");
+		const looseDir = join(cwd, "loose-unit");
+		mkdirSync(tightDir, { recursive: true });
+		mkdirSync(looseDir, { recursive: true });
+		writePolicy(tightDir, {
+			version: 2,
+			maxRunCostUsd: 1,
+			deniedWritePaths: ["secret/**"],
+			dlp: { mode: "redact" },
+		});
+		writePolicy(looseDir, { version: 2, maxRunCostUsd: 3 });
+
+		const agents = new Map<string, BackgroundAgent>();
+		const spawns: Array<Record<string, unknown>> = [];
+		let seq = 0;
+		const runner = createWorkflowRunner(rt, {
+			loadSessionManager: async () => ({
+				spawnBackgroundSession: vi.fn(),
+				setAgentFinalOutput: vi.fn(),
+				extractFinalOutput: () => "",
+				getAgent: (id: string) => agents.get(id) ?? null,
+				stopAgent: vi.fn(async () => null),
+			}),
+			startBackgroundAgent: async (_pi, _ctx, spawn): Promise<BackgroundAgentSpawnResult> => {
+				spawns.push({
+					maxRunCostUsd: spawn.maxRunCostUsd,
+					maxTokens: spawn.maxTokens,
+					policyRuntime: spawn.policyRuntime,
+					sandbox: spawn.sandbox,
+				});
+				const id = `agent-v2-${++seq}`;
+				const agent: BackgroundAgent = {
+					id,
+					sessionId: id,
+					type: "workflow-node",
+					description: spawn.description ?? id,
+					status: "completed",
+					startedAt: Date.now(),
+					completedAt: Date.now(),
+					task: spawn.task,
+					model: "openai/gpt-4o",
+					thinkingLevel: "medium",
+					workflowId: spawn.workflowId,
+					finalOutput: "done",
+				};
+				agents.set(id, agent);
+				setTimeout(() => {
+					eventBus.emit({ type: "subagent:completed", agentId: id, timestamp: Date.now() } as SubagentEvent);
+				}, 5);
+				return {
+					identity: { id, description: agent.description, model: agent.model },
+					monitoringDegraded: false,
+				} as BackgroundAgentSpawnResult;
+			},
+			resolveStepModel: (_ctx, _step, global) => global,
+			applyUnitShapeGuard: () => {},
+			getSession: () => ctx as never,
+		});
+
+		try {
+			const res = await runner.startBackgroundWorkflow(
+				pi as never,
+				ctx as never,
+				{
+					background: true,
+					cwd,
+					chain: [
+						{ task: "tight work", cwd: tightDir, tools: ["read", "grep", "find", "ls"] },
+						{ task: "loose work", cwd: looseDir, tools: ["read", "grep", "find", "ls"] },
+					],
+				},
+				defaultGuard,
+			);
+			expect(res.isError).toBeUndefined();
+			const wfId = (res.content[0] as { text: string }).text.match(/wf-[a-f0-9]+/)![0];
+			const record = await waitFor(() => {
+				const rec = readWorkflowRecord(wfId);
+				return rec?.status === "completed" ? rec : undefined;
+			});
+			expect(record.dispatch.maxRunCostUsd).toBeUndefined();
+			expect(record.dispatch.maxTokens).toBeUndefined();
+			expect(record.nodes.every((node) => (node.unitParams as Record<string, unknown>).maxRunCostUsd === undefined)).toBe(true);
+			expect(spawns).toHaveLength(2);
+			expect(spawns.find((spawn) => spawn.maxRunCostUsd === 1)).toBeDefined();
+			expect(spawns.find((spawn) => spawn.maxRunCostUsd === 3)).toBeDefined();
+			const tightSpawn = spawns.find((spawn) => spawn.maxRunCostUsd === 1)!;
+			expect((tightSpawn.policyRuntime as { deniedWritePaths?: string[] }).deniedWritePaths).toEqual(["secret/**"]);
+			expect((tightSpawn.policyRuntime as { dlp?: { mode?: string } }).dlp?.mode).toBe("redact");
+			expect(tightSpawn.sandbox).toBe("none");
+		} finally {
+			runner.release();
+		}
+	});
+
+	it("resumes an interrupted workflow after policy budget tightening without an explicit-cap conflict", async () => {
+		const pi = fakePi();
+		const ctx = fakeCtx(cwd);
+		const rt = createRuntime(pi as never);
+		rt.state.config.defaultModel = "openai/gpt-4o";
+		rt.state.config.maxParallel = 2;
+		mkdirSync(join(cwd, ".pi", "brl-subagent"), { recursive: true });
+		writeFileSync(
+			join(cwd, ".pi", "brl-subagent", "policy.json"),
+			JSON.stringify({ version: 2, maxRunCostUsd: 1, maxTokens: 100 }),
+		);
+		const now = new Date().toISOString();
+		writeWorkflowRecord({
+			version: 1,
+			id: "wf-policyresume01",
+			kind: "chain",
+			status: "interrupted",
+			owner: { pid: 999999, startToken: "dead" },
+			createdAt: now,
+			updatedAt: now,
+			interruptedAt: now,
+			dispatch: {
+				cwd,
+				gitMode: "none",
+				gitModeExplicit: false,
+				sandbox: "none",
+				sandboxNetwork: false,
+				completionNotify: "all",
+				recoveryPosture: "offer",
+			},
+			nodes: [
+				{
+					id: "step-1",
+					index: 0,
+					dependsOn: [],
+					taskTemplate: "do work",
+					unitParams: { tools: ["read", "grep", "find", "ls"] },
+					status: "interrupted",
+					attempts: 1,
+				},
+			],
+		});
+
+		const agents = new Map<string, BackgroundAgent>();
+		const seenSpawns: Array<{ maxRunCostUsd?: number; maxTokens?: number; policyRuntime?: unknown }> = [];
+		const runner = createWorkflowRunner(rt, {
+			loadSessionManager: async () => ({
+				spawnBackgroundSession: vi.fn(),
+				setAgentFinalOutput: vi.fn(),
+				extractFinalOutput: () => "",
+				getAgent: (id: string) => agents.get(id) ?? null,
+				stopAgent: vi.fn(async () => null),
+			}),
+			startBackgroundAgent: async (_pi, _ctx, spawn): Promise<BackgroundAgentSpawnResult> => {
+				seenSpawns.push({
+					maxRunCostUsd: spawn.maxRunCostUsd,
+					maxTokens: spawn.maxTokens,
+					policyRuntime: spawn.policyRuntime,
+				});
+				const id = `agent-resume-v2-${seenSpawns.length}`;
+				const agent: BackgroundAgent = {
+					id,
+					sessionId: id,
+					type: "workflow-node",
+					description: spawn.description ?? id,
+					status: "completed",
+					startedAt: Date.now(),
+					completedAt: Date.now(),
+					task: spawn.task,
+					model: "openai/gpt-4o",
+					thinkingLevel: "medium",
+					workflowId: spawn.workflowId,
+					finalOutput: "resumed ok",
+				};
+				agents.set(id, agent);
+				setTimeout(() => {
+					eventBus.emit({ type: "subagent:completed", agentId: id, timestamp: Date.now() } as SubagentEvent);
+				}, 5);
+				return {
+					identity: { id, description: agent.description, model: agent.model },
+					monitoringDegraded: false,
+				} as BackgroundAgentSpawnResult;
+			},
+			resolveStepModel: (_ctx, _step, global) => global,
+			applyUnitShapeGuard: () => {},
+			getSession: () => ctx as never,
+		});
+
+		try {
+			const res = await runner.resumeWorkflow(pi as never, ctx as never, "wf-policyresume01", {}, defaultGuard);
+			expect(res.isError).toBeUndefined();
+			await waitFor(() => readWorkflowRecord("wf-policyresume01")?.status === "completed");
+			expect(seenSpawns).toEqual([
+				expect.objectContaining({ maxRunCostUsd: 1, maxTokens: 100 }),
+			]);
+		} finally {
+			runner.release();
+		}
+	});
 });

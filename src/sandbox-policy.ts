@@ -27,7 +27,7 @@ import { writeFileAtomicSync } from "./atomic-write";
 import { readSandboxReadOnlyPaths } from "./project-flags";
 import { getSafeEnv } from "./sanitize";
 import { FILE_MODE } from "./scratch-root";
-import { SCRATCH_ENV_KEY, prepareSandboxManifestParent, type PrepareScratchOptions } from "./scratch-spawn";
+import { POLICY_RUNTIME_ENV_KEY, SCRATCH_ENV_KEY, prepareSandboxManifestParent, type PrepareScratchOptions } from "./scratch-spawn";
 import { OUTPUT_CONTRACT_ENV_KEY } from "./output-contract";
 
 /** Supported execution sandbox backend tiers (Tier 1 OS + Tier 2 Docker). */
@@ -100,6 +100,10 @@ export interface SandboxPolicy {
 	readOnlyGitPaths: string[];
 	/** Host credential paths denied for both read and write — always takes precedence over all allowlists. */
 	deniedPaths: string[];
+	/** Policy v2 repo-relative globs denied for reads inside `cwd` (optional; absent = none). */
+	deniedReadPaths?: string[];
+	/** Policy v2 repo-relative globs denied for writes inside `cwd` (optional; absent = none). */
+	deniedWritePaths?: string[];
 	/** Whether outbound network access is permitted (`false` = isolated/blocked). */
 	network: boolean;
 	/** True when caller passed `noBuiltinTools: true` (sandbox extension must not re-enable built-in tools). */
@@ -305,6 +309,10 @@ export interface ResolveSandboxPolicyInput {
 	explicitReadOnlyPaths?: readonly string[];
 	/** Extra read-only paths from project config (if omitted, read from `projectRoot` package.json). */
 	projectReadOnlyPaths?: readonly string[];
+	/** Policy v2 repo-relative globs denied for reads inside `cwd`. */
+	deniedReadPaths?: readonly string[];
+	/** Policy v2 repo-relative globs denied for writes inside `cwd`. */
+	deniedWritePaths?: readonly string[];
 	network?: boolean;
 	noBuiltinTools?: boolean;
 	/** Explicit Docker image for `tier: "docker"` (resolved preflight; fail-closed if absent). */
@@ -421,6 +429,7 @@ export function resolveSandboxPolicy(input: ResolveSandboxPolicyInput): ResolveS
 	// Never expose the foreground manifest paths inside sandboxed commands.
 	delete env[SANDBOX_POLICY_ENV_KEY];
 	delete env[OUTPUT_CONTRACT_ENV_KEY];
+	delete env[POLICY_RUNTIME_ENV_KEY];
 
 	let dockerImage: string | undefined;
 	if (input.tier === "docker") {
@@ -447,6 +456,12 @@ export function resolveSandboxPolicy(input: ResolveSandboxPolicyInput): ResolveS
 		readOnlyRoots: dedupePaths(readOnlyRoots),
 		readOnlyGitPaths,
 		deniedPaths,
+		...(input.deniedReadPaths && input.deniedReadPaths.length > 0
+			? { deniedReadPaths: [...input.deniedReadPaths] }
+			: {}),
+		...(input.deniedWritePaths && input.deniedWritePaths.length > 0
+			? { deniedWritePaths: [...input.deniedWritePaths] }
+			: {}),
 		network: input.network === true,
 		noBuiltinTools: input.noBuiltinTools === true,
 		...(dockerImage ? { dockerImage } : {}),
@@ -488,6 +503,8 @@ export function isSandboxPolicy(value: unknown): value is SandboxPolicy {
 		isStringArray(v.readOnlyRoots) &&
 		isStringArray(v.readOnlyGitPaths) &&
 		isStringArray(v.deniedPaths) &&
+		(v.deniedReadPaths === undefined || isStringArray(v.deniedReadPaths)) &&
+		(v.deniedWritePaths === undefined || isStringArray(v.deniedWritePaths)) &&
 		typeof v.network === "boolean" &&
 		typeof v.noBuiltinTools === "boolean" &&
 		isStringRecord(v.env)

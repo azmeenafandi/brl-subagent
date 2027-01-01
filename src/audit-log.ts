@@ -75,6 +75,33 @@ export interface AuditToolEntry {
 	dlpMatches?: string[];
 }
 
+/** Policy runtime event propagated from the hidden extension (foreground sidecar or background callback). */
+export interface PolicyRuntimeEventBase {
+	timestamp?: string;
+	toolCallId?: string;
+	toolName?: string;
+	action?: AuditAction;
+	paths?: string[];
+	command?: string;
+	argsSummary?: string;
+}
+
+export interface PolicyRuntimeDenyEvent extends PolicyRuntimeEventBase {
+	kind: "tool_call_deny";
+	policyDecision: "deny";
+	rule?: string;
+	reason?: string;
+}
+
+export interface PolicyRuntimeDlpEvent extends PolicyRuntimeEventBase {
+	kind: "dlp";
+	dlpAction: "audit" | "redact" | "block";
+	dlpMatches?: string[];
+	isError?: boolean;
+}
+
+export type PolicyRuntimeEvent = PolicyRuntimeDenyEvent | PolicyRuntimeDlpEvent;
+
 /** A raw `tool_execution_start`-shaped event (untrusted JSON parsed from either surface). */
 export interface ToolExecutionStartInput {
 	toolCallId?: unknown;
@@ -102,12 +129,18 @@ export interface AuditSession {
 	readonly onEvent: (event: Record<string, unknown>) => void;
 	/** Emit any still-open `tool_execution_start` as interrupted/isError, then clear. */
 	readonly flushIncomplete: () => void;
+	/** Merge one policy-runtime event (deny or DLP annotation) into the audit stream. */
+	readonly recordPolicyEvent: (event: PolicyRuntimeEvent) => void;
+	/** Merge a batch of policy-runtime events (foreground sidecar replay). */
+	readonly recordPolicyEvents: (events: readonly PolicyRuntimeEvent[]) => void;
 }
 
 export interface AuditSessionOptions {
 	log?: Logger;
 	root?: RootOptions;
 	now?: () => Date;
+	/** Optional DLP redactor applied to persisted command/argsSummary fields. */
+	scrubText?: (text: string) => string;
 }
 
 const fallbackLog = createLogger("audit");
@@ -289,6 +322,28 @@ function optionalNumber(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+function isAuditAction(value: unknown): value is AuditAction {
+	return value === "read" || value === "write" || value === "search" || value === "exec" || value === "other";
+}
+
+function normalizePolicyEventArgs(
+	event: PolicyRuntimeEvent,
+	toolName: string,
+): NormalizedToolArgs {
+	const action: AuditAction = isAuditAction(event.action)
+		? event.action
+		: (ACTION_BY_TOOL[toolName] ?? "other");
+	const paths = Array.isArray(event.paths)
+		? event.paths.filter((path): path is string => typeof path === "string")
+		: undefined;
+	return {
+		action,
+		...(paths && paths.length > 0 ? { paths } : {}),
+		...(typeof event.command === "string" ? { command: event.command } : {}),
+		...(typeof event.argsSummary === "string" ? { argsSummary: event.argsSummary } : {}),
+	};
+}
+
 /**
  * A per-run correlator + append-only JSONL writer. Start events are held by `toolCallId`;
  * end events emit a completed record; `flushIncomplete` emits interrupted records for any
@@ -297,6 +352,12 @@ function optionalNumber(value: unknown): number | undefined {
 export function createAuditSession(runId: string, options: AuditSessionOptions = {}): AuditSession {
 	const log = options.log ?? fallbackLog;
 	const now = options.now ?? (() => new Date());
+	const scrubText = options.scrubText ?? ((text: string) => text);
+	const scrubNormalized = (normalized: NormalizedToolArgs): NormalizedToolArgs => ({
+		...normalized,
+		...(normalized.command !== undefined ? { command: scrubText(normalized.command) } : {}),
+		...(normalized.argsSummary !== undefined ? { argsSummary: scrubText(normalized.argsSummary) } : {}),
+	});
 	const targetOptions = { ...(options.root ? { root: options.root } : {}), log };
 	let prepared: ReturnType<typeof prepareAuditLogTarget>;
 	try {
@@ -310,6 +371,7 @@ export function createAuditSession(runId: string, options: AuditSessionOptions =
 	}
 	const path = prepared.ok ? prepared.path : undefined;
 	const pending = new Map<string, PendingToolCall>();
+	const deniedToolCallIds = new Set<string>();
 
 	const append = (entry: AuditToolEntry): void => {
 		if (path === undefined) return;
@@ -349,7 +411,7 @@ export function createAuditSession(runId: string, options: AuditSessionOptions =
 			toolCallId,
 			toolName,
 			...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
-			normalized: normalizeToolArgs(toolName, event.args),
+			normalized: scrubNormalized(normalizeToolArgs(toolName, event.args)),
 		});
 	};
 
@@ -362,7 +424,8 @@ export function createAuditSession(runId: string, options: AuditSessionOptions =
 			return;
 		}
 		if (pendingCall !== undefined) pending.delete(toolCallId);
-		const normalized = pendingCall?.normalized ?? normalizeToolArgs(toolName, undefined);
+		if (deniedToolCallIds.has(toolCallId)) return;
+		const normalized = pendingCall?.normalized ?? scrubNormalized(normalizeToolArgs(toolName, undefined));
 		const parentToolCallId = optionalString(event.parentToolCallId) ?? pendingCall?.parentToolCallId;
 		const exitCode = extractExitCode(event.result);
 		const durationMs = optionalNumber(event.durationMs);
@@ -413,12 +476,64 @@ export function createAuditSession(runId: string, options: AuditSessionOptions =
 		}
 	};
 
+	const recordPolicyEvent = (event: PolicyRuntimeEvent): void => {
+		const toolCallId = optionalString(event.toolCallId);
+		const toolName = optionalString(event.toolName);
+		if (toolCallId === undefined || toolName === undefined) {
+			log.warn("audit log: policy event missing toolCallId/toolName — skipped", { runId });
+			return;
+		}
+		const timestamp = optionalString(event.timestamp) ?? isoTimestamp(now);
+		const normalized = scrubNormalized(normalizePolicyEventArgs(event, toolName));
+		if (event.kind === "tool_call_deny") {
+			if (deniedToolCallIds.has(toolCallId)) return;
+			deniedToolCallIds.add(toolCallId);
+			pending.delete(toolCallId);
+			append({
+				version: AUDIT_LOG_VERSION,
+				timestamp,
+				runId,
+				toolCallId,
+				toolName,
+				...normalized,
+				isError: true,
+				policyDecision: "deny",
+			});
+			return;
+		}
+		const dlpAction =
+			event.dlpAction === "audit" || event.dlpAction === "redact" || event.dlpAction === "block"
+				? event.dlpAction
+				: undefined;
+		if (dlpAction === undefined) return;
+		const dlpMatches = Array.isArray(event.dlpMatches)
+			? event.dlpMatches.filter((item): item is string => typeof item === "string")
+			: [];
+		append({
+			version: AUDIT_LOG_VERSION,
+			timestamp,
+			runId,
+			toolCallId,
+			toolName,
+			...normalized,
+			isError: event.isError === true || dlpAction === "block",
+			dlpAction,
+			...(dlpMatches.length > 0 ? { dlpMatches } : {}),
+		});
+	};
+
+	const recordPolicyEvents = (events: readonly PolicyRuntimeEvent[]): void => {
+		for (const event of events) recordPolicyEvent(event);
+	};
+
 	return {
 		path,
 		onToolExecutionStart,
 		onToolExecutionEnd,
 		onEvent,
 		flushIncomplete,
+		recordPolicyEvent,
+		recordPolicyEvents,
 	};
 }
 

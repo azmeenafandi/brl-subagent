@@ -1,5 +1,6 @@
 // Purpose: Monotonic two-tier policy merge (host ceilings; repo may only tighten) with provenance.
 
+import type { DlpCustomPattern, DlpMode, EffectiveDlpPolicy } from "./dlp";
 import type { GitMode } from "./types";
 import {
 	GIT_MODE_RANK,
@@ -161,6 +162,63 @@ function asRule<T>(value: T | undefined, tier: PolicyTier): PolicyRule<T> | unde
 	return value === undefined ? undefined : { value, tier };
 }
 
+const DLP_MODE_RANK: Record<DlpMode, number> = { audit: 0, redact: 1, block: 2 };
+
+type RawDlp = NonNullable<PolicyDocument["dlp"]>;
+
+function normalizeDlp(dlp: RawDlp): EffectiveDlpPolicy {
+	return {
+		mode: dlp.mode,
+		builtin: dlp.builtin !== false,
+		customPatterns: dlp.customPatterns ?? [],
+		allowlistPatterns: dlp.allowlistPatterns ?? [],
+	};
+}
+
+/**
+ * Monotonic DLP merge: mode takes the stricter tier (audit < redact < block);
+ * builtin can only be turned ON by the repo (host default/true wins); custom
+ * patterns union by id (host definition wins a duplicate); allowlistPatterns
+ * are host-only (repo presence is rejected at load time).
+ */
+function mergeDlpPolicy(
+	hostDoc: PolicyDocument | undefined,
+	repoDoc: PolicyDocument | undefined,
+): PolicyRule<EffectiveDlpPolicy> | undefined {
+	const hostDlp = hostDoc?.dlp;
+	const repoDlp = repoDoc?.dlp;
+	if (!hostDlp && !repoDlp) return undefined;
+	if (!hostDlp && repoDlp) return { value: normalizeDlp(repoDlp), tier: "repo" };
+	if (hostDlp && !repoDlp) return { value: normalizeDlp(hostDlp), tier: "host" };
+	if (!hostDlp || !repoDlp) return undefined;
+
+	const hostNorm = normalizeDlp(hostDlp);
+	const mode: DlpMode =
+		DLP_MODE_RANK[repoDlp.mode] > DLP_MODE_RANK[hostNorm.mode] ? repoDlp.mode : hostNorm.mode;
+
+	let builtin: boolean;
+	if (hostDlp.builtin === undefined) builtin = true;
+	else if (hostDlp.builtin === true) builtin = true;
+	else builtin = repoDlp.builtin === true;
+
+	const customPatterns: DlpCustomPattern[] = [...hostNorm.customPatterns];
+	const hostIds = new Set(customPatterns.map((entry) => entry.id));
+	for (const entry of repoDlp.customPatterns ?? []) {
+		if (hostIds.has(entry.id)) continue;
+		hostIds.add(entry.id);
+		customPatterns.push(entry);
+	}
+	const merged: EffectiveDlpPolicy = {
+		mode,
+		builtin,
+		customPatterns,
+		allowlistPatterns: hostNorm.allowlistPatterns,
+	};
+	const changed = JSON.stringify(merged) !== JSON.stringify(hostNorm);
+	return { value: merged, tier: changed ? "repo" : "host" };
+}
+
+
 /** Model patterns match case-insensitively, so their allow/deny set keys do too. */
 const modelKey = (item: string): string => item.trim().toLowerCase();
 
@@ -237,6 +295,23 @@ export function mergePolicies(
 		host && asRule(host.maxDepth, "host"),
 		repo && asRule(repo.maxDepth, "repo"),
 	);
+	const maxRunCostUsd = mergeRuleMin(
+		host && asRule(host.maxRunCostUsd, "host"),
+		repo && asRule(repo.maxRunCostUsd, "repo"),
+	);
+	const maxTokens = mergeRuleMin(
+		host && asRule(host.maxTokens, "host"),
+		repo && asRule(repo.maxTokens, "repo"),
+	);
+	const deniedReadPaths = mergeDenylist(
+		host && asRule(host.deniedReadPaths, "host"),
+		repo && asRule(repo.deniedReadPaths, "repo"),
+	);
+	const deniedWritePaths = mergeDenylist(
+		host && asRule(host.deniedWritePaths, "host"),
+		repo && asRule(repo.deniedWritePaths, "repo"),
+	);
+	const dlp = mergeDlpPolicy(host, repo);
 
 	const provenance: Partial<Record<PolicyRuleKey, PolicyTier>> = {};
 	const rules: Array<[PolicyRuleKey, PolicyRule<unknown> | undefined]> = [
@@ -254,6 +329,11 @@ export function mergePolicies(
 		["maxCostUsd", maxCostUsd],
 		["maxConcurrency", maxConcurrency],
 		["maxDepth", maxDepth],
+		["maxRunCostUsd", maxRunCostUsd],
+		["maxTokens", maxTokens],
+		["deniedReadPaths", deniedReadPaths],
+		["deniedWritePaths", deniedWritePaths],
+		["dlp", dlp],
 	];
 	for (const [key, rule] of rules) {
 		if (rule) provenance[key] = rule.tier;
@@ -280,5 +360,10 @@ export function mergePolicies(
 		...(maxCostUsd ? { maxCostUsd } : {}),
 		...(maxConcurrency ? { maxConcurrency } : {}),
 		...(maxDepth ? { maxDepth } : {}),
+		...(maxRunCostUsd ? { maxRunCostUsd } : {}),
+		...(maxTokens ? { maxTokens } : {}),
+		...(deniedReadPaths ? { deniedReadPaths } : {}),
+		...(deniedWritePaths ? { deniedWritePaths } : {}),
+		...(dlp ? { dlp } : {}),
 	};
 }

@@ -20,6 +20,8 @@ import {
 	DEFAULT_BUILTIN_TOOLS,
 	OPAQUE_EXTENSION_TOOLS,
 	POLICY_VERSION,
+	POLICY_VERSION_V1,
+	POLICY_VERSION_V2,
 	WRITE_CAPABILITY_TOOLS,
 	validatePolicyDocument,
 } from "./policy-schema";
@@ -37,6 +39,7 @@ import {
 	hasWriteCapability,
 	resolveEffectiveToolset,
 	tightestConcurrencyPolicy,
+	runtimePolicyFromEffective,
 } from "./policy-eval";
 import {
 	buildRunPolicySnapshot,
@@ -50,6 +53,8 @@ export {
 	DEFAULT_BUILTIN_TOOLS,
 	OPAQUE_EXTENSION_TOOLS,
 	POLICY_VERSION,
+	POLICY_VERSION_V1,
+	POLICY_VERSION_V2,
 	WRITE_CAPABILITY_TOOLS,
 	validatePolicyDocument,
 	mergePolicies,
@@ -68,6 +73,7 @@ export {
 	hasWriteCapability,
 	resolveEffectiveToolset,
 	tightestConcurrencyPolicy,
+	runtimePolicyFromEffective,
 	buildRunPolicySnapshot,
 	formatPolicyApplicationNote,
 	formatPolicyInspection,
@@ -80,6 +86,7 @@ export type {
 	EvaluatedDispatch,
 	PolicyApplication,
 	PolicyDocument,
+	PolicyVersion,
 	PolicyEvaluationResult,
 	PolicyExplicitFlags,
 	PolicyRule,
@@ -88,6 +95,7 @@ export type {
 	RunPolicySnapshot,
 	ValidatePolicyResult,
 } from "./policy-schema";
+export type { EffectiveDlpPolicy } from "./dlp";
 export type { LoadPolicyOptions, LoadPolicyResult } from "./policy-loader";
 export type { PolicyInspectionPaths } from "./policy-snapshot";
-export type { EvaluateDispatchPolicyInput, ToolsetModel } from "./policy-eval";
+export type { EvaluateDispatchPolicyInput, RunPolicyRuntimeOptions, ToolsetModel } from "./policy-eval";

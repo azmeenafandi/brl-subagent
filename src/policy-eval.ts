@@ -1,5 +1,6 @@
 // Purpose: Pure pre-spawn policy evaluator: toolset semantics, model checks, floors/ceilings, and resource caps.
 
+import type { EffectiveDlpPolicy } from "./dlp";
 import {
 	BUILTIN_TOOL_SET,
 	DEFAULT_BUILTIN_TOOLS,
@@ -138,6 +139,9 @@ export interface EvaluateDispatchPolicyInput {
 	 * against maxTimeoutMs instead of a silent ceiling adoption.
 	 */
 	declaredTimeout?: number;
+	/** Resolved per-run budget caps (caller/preset value before policy ceilings). */
+	maxRunCostUsd?: number;
+	maxTokens?: number;
 	toolOptions?: SubagentToolOptions;
 	model?: string;
 	/** Resolved output contract schema; only when present is the internal `submit_output` sink registered. */
@@ -174,8 +178,13 @@ export function derivePolicyExplicitFlags(
 		timeout?: unknown;
 		tools?: unknown;
 		dryRun?: unknown;
+		maxRunCostUsd?: unknown;
+		maxTokens?: unknown;
 	},
-	preset?: Pick<SubagentPreset, "name" | "sandbox" | "sandboxNetwork" | "timeout" | "tools"> | null,
+	preset?: Pick<
+		SubagentPreset,
+		"name" | "sandbox" | "sandboxNetwork" | "timeout" | "tools" | "maxRunCostUsd" | "maxTokens"
+	> | null,
 	resolvedDryRun = false,
 ): PolicyExplicitFlags {
 	return {
@@ -189,6 +198,8 @@ export function derivePolicyExplicitFlags(
 			resolvedDryRun,
 		timeout: params.timeout !== undefined || preset?.timeout !== undefined,
 		tools: params.tools !== undefined || preset?.tools !== undefined,
+		maxRunCostUsd: params.maxRunCostUsd !== undefined || preset?.maxRunCostUsd !== undefined,
+		maxTokens: params.maxTokens !== undefined || preset?.maxTokens !== undefined,
 	};
 }
 
@@ -516,6 +527,69 @@ function evaluateGitModeRules(
 	};
 }
 
+/** Rule 5b: per-run budget ceilings from Policy v2 (explicit overflow refuses, omitted adopts). */
+function evaluateBudgetCeiling(
+	ruleKey: "maxRunCostUsd" | "maxTokens",
+	rule: PolicyRule<number> | undefined,
+	value: number | undefined,
+	explicit: boolean,
+	applied: PolicyApplication[],
+): RuleOutcome<number | undefined> {
+	if (!rule) return { ok: true, value };
+	if (explicit && value !== undefined && value > rule.value) {
+		const unit = ruleKey === "maxRunCostUsd" ? "USD" : "tokens";
+		return policyViolation(
+			rule.tier,
+			ruleKey,
+			`caps ${ruleKey} at ${rule.value} ${unit}; caller explicitly requested ${value}`,
+		);
+	}
+	if (value === undefined) {
+		recordApplication(applied, ruleKey, rule.tier, rule.value);
+		return { ok: true, value: rule.value };
+	}
+	if (value > rule.value) {
+		recordApplication(applied, ruleKey, rule.tier, rule.value);
+		return { ok: true, value: rule.value };
+	}
+	return { ok: true, value };
+}
+
+/**
+ * Rule 5c: Policy v2 repo-local path denies need an execution sandbox when bash
+ * (or opaque extension tools) survive the effective toolset, so bash cannot
+ * bypass file-tool glob denials. Omitted sandbox auto-promotes to "os"; an
+ * explicit `sandbox: "none"` refuses pre-spawn naming the tier and rule.
+ */
+function evaluatePathDenySandbox(
+	policy: EffectivePolicy,
+	toolOptions: SubagentToolOptions | undefined,
+	sandbox: SandboxMode,
+	explicitSandbox: boolean,
+	applied: PolicyApplication[],
+): RuleOutcome<SandboxMode> {
+	const ruleKey: PolicyRuleKey | undefined = policy.deniedReadPaths
+		? "deniedReadPaths"
+		: policy.deniedWritePaths
+			? "deniedWritePaths"
+			: undefined;
+	const rule = ruleKey === "deniedReadPaths" ? policy.deniedReadPaths : policy.deniedWritePaths;
+	if (!ruleKey || !rule) return { ok: true, value: sandbox };
+	if (sandbox !== "none") return { ok: true, value: sandbox };
+	const toolset = effectiveToolset(toolOptions);
+	const execCapable = toolset.includes("bash") || toolset.includes(OPAQUE_EXTENSION_TOOLS);
+	if (!execCapable) return { ok: true, value: sandbox };
+	if (explicitSandbox) {
+		return policyViolation(
+			rule.tier,
+			ruleKey,
+			`requires an execution sandbox when '${ruleKey}' is active and bash-capable tools are enabled; caller explicitly requested 'none'`,
+		);
+	}
+	recordApplication(applied, ruleKey, rule.tier, "os");
+	return { ok: true, value: "os" };
+}
+
 /** Rule 5: timeout ceiling (explicit overflow refuses, omitted adopts). */
 function evaluateTimeoutCeiling(
 	policy: EffectivePolicy,
@@ -576,11 +650,19 @@ export function evaluateDispatchPolicy(input: EvaluateDispatchPolicyInput): Poli
 	const writeCapability = hasWriteCapability(toolOptions);
 	const writeQualified = writeCapability && input.skipWriteQualifiers !== true;
 
-	const sandboxOutcome = evaluateSandboxFloors(
+	const sandboxFloorOutcome = evaluateSandboxFloors(
 		policy,
 		input.sandbox,
 		input.explicit.sandbox,
 		writeQualified,
+		applied,
+	);
+	if (!sandboxFloorOutcome.ok) return sandboxFloorOutcome;
+	const sandboxOutcome = evaluatePathDenySandbox(
+		policy,
+		toolOptions,
+		sandboxFloorOutcome.value,
+		input.explicit.sandbox,
 		applied,
 	);
 	if (!sandboxOutcome.ok) return sandboxOutcome;
@@ -614,6 +696,23 @@ export function evaluateDispatchPolicy(input: EvaluateDispatchPolicyInput): Poli
 	);
 	if (!timeoutOutcome.ok) return timeoutOutcome;
 
+	const maxRunCostUsdOutcome = evaluateBudgetCeiling(
+		"maxRunCostUsd",
+		policy.maxRunCostUsd,
+		input.maxRunCostUsd,
+		input.explicit.maxRunCostUsd === true,
+		applied,
+	);
+	if (!maxRunCostUsdOutcome.ok) return maxRunCostUsdOutcome;
+	const maxTokensOutcome = evaluateBudgetCeiling(
+		"maxTokens",
+		policy.maxTokens,
+		input.maxTokens,
+		input.explicit.maxTokens === true,
+		applied,
+	);
+	if (!maxTokensOutcome.ok) return maxTokensOutcome;
+
 	const modelCheck = checkPolicyModel(policy, input.model);
 	if (!modelCheck.ok) return modelCheck;
 
@@ -632,7 +731,16 @@ export function evaluateDispatchPolicy(input: EvaluateDispatchPolicyInput): Poli
 			...(policy.maxConcurrency ? { maxConcurrency: policy.maxConcurrency } : {}),
 			...(policy.maxDepth ? { maxDepth: policy.maxDepth } : {}),
 			...(policy.maxTimeoutMs ? { maxTimeoutMs: policy.maxTimeoutMs } : {}),
+			...(policy.maxRunCostUsd ? { maxRunCostUsd: policy.maxRunCostUsd } : {}),
+			...(policy.maxTokens ? { maxTokens: policy.maxTokens } : {}),
 		},
+		...(maxRunCostUsdOutcome.value !== undefined
+			? { maxRunCostUsd: maxRunCostUsdOutcome.value }
+			: {}),
+		...(maxTokensOutcome.value !== undefined ? { maxTokens: maxTokensOutcome.value } : {}),
+		...(policy.deniedReadPaths ? { deniedReadPaths: policy.deniedReadPaths.value } : {}),
+		...(policy.deniedWritePaths ? { deniedWritePaths: policy.deniedWritePaths.value } : {}),
+		...(policy.dlp ? { dlp: policy.dlp.value } : {}),
 		...(gitOutcome.value.gitModeRule ? { gitModeRule: gitOutcome.value.gitModeRule } : {}),
 		policy,
 	};
@@ -699,4 +807,30 @@ export function effectiveSessionCostLimit(
 		return { value: policy.maxCostUsd.value, rule: policy.maxCostUsd };
 	}
 	return { value: configLimit };
+}
+
+
+/** Policy v2 runtime options threaded from dispatch evaluation into a spawn surface. */
+export interface RunPolicyRuntimeOptions {
+	/** Base cwd for repo-relative glob matching; defaults to the run cwd when absent. */
+	cwd?: string;
+	deniedReadPaths?: readonly string[];
+	deniedWritePaths?: readonly string[];
+	dlp?: EffectiveDlpPolicy;
+}
+
+/** Derive the runtime-policy propagation value from an evaluated dispatch (undefined when inactive). */
+export function runtimePolicyFromEffective(
+	effective: EvaluatedDispatch | undefined,
+): RunPolicyRuntimeOptions | undefined {
+	if (!effective) return undefined;
+	const deniedReadPaths = effective.deniedReadPaths ?? [];
+	const deniedWritePaths = effective.deniedWritePaths ?? [];
+	const dlp = effective.dlp;
+	if (deniedReadPaths.length === 0 && deniedWritePaths.length === 0 && !dlp) return undefined;
+	return {
+		...(deniedReadPaths.length > 0 ? { deniedReadPaths: [...deniedReadPaths] } : {}),
+		...(deniedWritePaths.length > 0 ? { deniedWritePaths: [...deniedWritePaths] } : {}),
+		...(dlp ? { dlp } : {}),
+	};
 }

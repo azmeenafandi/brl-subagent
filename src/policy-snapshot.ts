@@ -5,6 +5,7 @@ import type { EffectivePolicy, EvaluatedDispatch, PolicyApplication, PolicyRule,
 
 function formatRuleValue(value: unknown): string {
 	if (Array.isArray(value)) return value.join(", ");
+	if (typeof value === "object" && value !== null) return JSON.stringify(value);
 	return String(value);
 }
 
@@ -24,6 +25,11 @@ function activeRuleLines(policy: EffectivePolicy): string[] {
 		["maxCostUsd", policy.maxCostUsd],
 		["maxConcurrency", policy.maxConcurrency],
 		["maxDepth", policy.maxDepth],
+		["maxRunCostUsd", policy.maxRunCostUsd],
+		["maxTokens", policy.maxTokens],
+		["deniedReadPaths", policy.deniedReadPaths],
+		["deniedWritePaths", policy.deniedWritePaths],
+		["dlp", policy.dlp],
 	];
 	const lines: string[] = [];
 	for (const [key, rule] of entries) {
@@ -56,6 +62,19 @@ export function buildRunPolicySnapshot(input: {
 				: {}),
 			...(effective.limits.maxDepth ? { maxDepth: effective.limits.maxDepth.value } : {}),
 			...(effective.limits.maxTimeoutMs ? { maxTimeoutMs: effective.limits.maxTimeoutMs.value } : {}),
+			...(effective.limits.maxRunCostUsd
+				? { maxRunCostUsd: effective.maxRunCostUsd ?? effective.limits.maxRunCostUsd.value }
+				: effective.maxRunCostUsd !== undefined
+					? { maxRunCostUsd: effective.maxRunCostUsd }
+					: {}),
+			...(effective.limits.maxTokens
+				? { maxTokens: effective.maxTokens ?? effective.limits.maxTokens.value }
+				: effective.maxTokens !== undefined
+					? { maxTokens: effective.maxTokens }
+					: {}),
+			...(effective.deniedReadPaths ? { deniedReadPaths: [...effective.deniedReadPaths] } : {}),
+			...(effective.deniedWritePaths ? { deniedWritePaths: [...effective.deniedWritePaths] } : {}),
+			...(effective.dlp ? { dlp: effective.dlp } : {}),
 		},
 	};
 }

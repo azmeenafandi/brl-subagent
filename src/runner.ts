@@ -10,6 +10,7 @@
  * - Temp file management
  */
 
+import type { RunPolicyRuntimeOptions } from "./policy-eval";
 import type { SessionState } from "./state";
 import type { TranscriptMessage, TranscriptContentBlock, TranscriptToolCallBlock } from "./transcript-tail";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
@@ -63,7 +64,14 @@ import {
 } from "./output-contract";
 import { probeSandboxTier } from "./prelude";
 import { SANDBOX_POLICY_ENV_KEY, removeSandboxManifest, resolveSandboxPolicy, writeSandboxManifest } from "./sandbox-policy";
-import { SCRATCH_ENV_KEY, prepareRunScratch } from "./scratch-spawn";
+import { POLICY_RUNTIME_ENV_KEY, SCRATCH_ENV_KEY, prepareRunScratch } from "./scratch-spawn";
+import {
+	policyRuntimeExtensionEntryPath,
+	readPolicyRuntimeEventsFile,
+	removePolicyRuntimeArtifacts,
+	writePolicyRuntimeManifest,
+} from "./policy-runtime-extension";
+import { dlpRedactorFor, redactDlpValue, resolveDlpPolicy, wrapLoggerWithDlp, type ResolvedDlpPolicy } from "./dlp";
 import { createAuditSession } from "./audit-log";
 import { formatBudgetBreach, mergeUsageGroups, usageTotalsFrom, type BudgetBreach, type LiveBudgetUsage } from "./budget";
 import { extractMessages, formatPendingMessages, type Intercom } from "./messaging";
@@ -1259,7 +1267,33 @@ export async function runSubagent(
 	sandboxOptions?: RunSubagentSandboxOptions,
 	outputContract?: RunSubagentOutputContractOptions,
 	budget?: RunBudgetOptions,
+	policyRuntime?: RunPolicyRuntimeOptions,
 ): Promise<SubagentResult> {
+	let resolvedDlp: ResolvedDlpPolicy | undefined;
+	if (policyRuntime?.dlp) {
+		try {
+			resolvedDlp = resolveDlpPolicy(policyRuntime.dlp);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			return {
+				messages: [],
+				usage: { ...EMPTY_USAGE },
+				exitCode: 1,
+				stderr: message,
+				errorMessage: `Policy runtime DLP refused: ${message}`,
+				errorCategory: "crash",
+			};
+		}
+	}
+	if (log) log = wrapLoggerWithDlp(log, resolvedDlp);
+	const dlpRedactor = dlpRedactorFor(resolvedDlp);
+	const policyRuntimeActive = Boolean(
+		policyRuntime &&
+			((policyRuntime.deniedReadPaths?.length ?? 0) > 0 ||
+				(policyRuntime.deniedWritePaths?.length ?? 0) > 0 ||
+				policyRuntime.dlp !== undefined),
+	);
+
 	// Issue #511 (U2): resolve the scratch root, create this run's directory and
 	// admit `BRL_SCRATCH` into the child's environment — HERE, at the one
 	// foreground spawn seam every caller shares, BEFORE any side effect of the
@@ -1287,6 +1321,8 @@ export async function runSubagent(
 	let contractManifestPath: string | undefined;
 	let contractResultPath: string | undefined;
 	let contractSchema: OutputSchema | undefined;
+	let policyManifestPath: string | undefined;
+	let policyEventsPath: string | undefined;
 	const sandboxOpts = sandboxOptions;
 	const sandboxTier = sandboxOpts?.sandbox === "os" || sandboxOpts?.sandbox === "docker" ? sandboxOpts.sandbox : undefined;
 	let tmpDir: string | null = null;
@@ -1300,7 +1336,13 @@ export async function runSubagent(
 	};
 	// Issue #738: ground-truth audit capture is unconditional — independent of
 	// sandbox mode and independent of live budget configuration.
-	const audit = runId === undefined ? undefined : createAuditSession(runId, { log });
+	const audit =
+		runId === undefined
+			? undefined
+			: createAuditSession(runId, {
+					log,
+					...(dlpRedactor ? { scrubText: dlpRedactor } : {}),
+				});
 
 	// Issue #737: internal per-run abort controller composed with the caller's
 	// signal, live budget tracking (raw entries included) and breach handler.
@@ -1449,6 +1491,33 @@ export async function runSubagent(
 			contractSchema = written.schema;
 		}
 
+		if (policyRuntimeActive && policyRuntime) {
+			const failPolicy = (error: string): SubagentResult => ({
+				messages: [],
+				usage: { ...EMPTY_USAGE },
+				exitCode: 1,
+				stderr: error,
+				errorMessage: error,
+				errorCategory: "crash",
+			});
+			if (!runId || !scratch?.ok) {
+				return failPolicy("runtime policy requires a runId and writable per-run scratch directory.");
+			}
+			const written = writePolicyRuntimeManifest(
+				{
+					runId,
+					cwd: policyRuntime.cwd ?? cwd,
+					deniedReadPaths: policyRuntime.deniedReadPaths ?? [],
+					deniedWritePaths: policyRuntime.deniedWritePaths ?? [],
+					...(policyRuntime.dlp ? { dlp: policyRuntime.dlp } : {}),
+				},
+				{ log },
+			);
+			if (!written.ok) return failPolicy(`Policy runtime manifest refused: ${written.error}`);
+			policyManifestPath = written.manifestPath;
+			policyEventsPath = written.eventsPath;
+		}
+
 		if (sandboxTier && sandboxOpts) {
 			const tierLabel = sandboxTier === "docker" ? "Docker" : "OS";
 			const sandboxFail = (error: string): SubagentResult => ({
@@ -1490,6 +1559,12 @@ export async function runSubagent(
 				projectRoot: sandboxOpts.projectRoot,
 				sharedLinks: sandboxOpts.sharedLinks,
 				explicitReadOnlyPaths: sandboxOpts.readOnlyPaths,
+				...(policyRuntime?.deniedReadPaths && policyRuntime.deniedReadPaths.length > 0
+					? { deniedReadPaths: policyRuntime.deniedReadPaths }
+					: {}),
+				...(policyRuntime?.deniedWritePaths && policyRuntime.deniedWritePaths.length > 0
+					? { deniedWritePaths: policyRuntime.deniedWritePaths }
+					: {}),
 				network: sandboxOpts.network,
 				noBuiltinTools: toolOptions?.noBuiltinTools,
 				...(probe.image ? { dockerImage: probe.image } : {}),
@@ -1536,6 +1611,9 @@ ${msgBlock}`;
 			args.push(...sandboxExtraArgs);
 		} else if (contractManifestPath) {
 			args.push("-e", outputContractExtensionEntryPath());
+		}
+		if (policyManifestPath) {
+			args.push("-e", policyRuntimeExtensionEntryPath());
 		}
 
 		// Issue #421: the project's engineering bar rides the same
@@ -1591,6 +1669,7 @@ ${msgBlock}`;
 				if (scratch) envOverrides[SCRATCH_ENV_KEY] = scratch.runDir;
 				if (sandboxManifestPath) envOverrides[SANDBOX_POLICY_ENV_KEY] = sandboxManifestPath;
 				if (contractManifestPath) envOverrides[OUTPUT_CONTRACT_ENV_KEY] = contractManifestPath;
+				if (policyManifestPath) envOverrides[POLICY_RUNTIME_ENV_KEY] = policyManifestPath;
 				const hasEnvOverrides = Object.keys(envOverrides).length > 0;
 				const proc = spawn(invocation.command, invocation.args, {
 					cwd,
@@ -1752,8 +1831,22 @@ ${msgBlock}`;
 				}
 			}
 		} finally {
+			if (policyEventsPath) {
+				audit?.recordPolicyEvents(readPolicyRuntimeEventsFile(policyEventsPath));
+			}
 			// Issue #738: belt for any early return/throw after a tool started; idempotent.
 			audit?.flushIncomplete();
+			if (resolvedDlp && (resolvedDlp.mode === "redact" || resolvedDlp.mode === "block")) {
+				result.messages = redactDlpValue(result.messages, resolvedDlp) as Array<Record<string, unknown>>;
+				result.stderr = redactDlpValue(result.stderr, resolvedDlp) as string;
+				if (result.errorMessage) {
+					result.errorMessage = redactDlpValue(result.errorMessage, resolvedDlp) as string;
+				}
+				if (result.structuredOutput !== undefined) {
+					result.structuredOutput = redactDlpValue(result.structuredOutput, resolvedDlp) as Record<string, unknown>;
+				}
+				if (result.gitDiff) result.gitDiff = redactDlpValue(result.gitDiff, resolvedDlp) as string;
+			}
 			if (budget && budgetKey && budgetRegistered) {
 				budget.state.unregisterBudgetAbort(budgetKey, triggerBudgetBreach);
 			}
@@ -1762,6 +1855,7 @@ ${msgBlock}`;
 			}
 			removeSandboxManifest(sandboxManifestPath);
 			removeOutputContractArtifacts(contractManifestPath, contractResultPath);
+			removePolicyRuntimeArtifacts(policyManifestPath, policyEventsPath);
 		}
 
 		// E10: Extract outgoing intercom messages from output
