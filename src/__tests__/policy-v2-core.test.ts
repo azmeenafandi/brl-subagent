@@ -505,6 +505,35 @@ describe("Policy v2 review-round fixes", () => {
 		expect(validateDlpPattern("(")).toContain("not a valid");
 	});
 
+	it("rejects DLP overlap across classes, escapes, wrappers, and adjacent ambiguous quantifiers", () => {
+		const unsafe = [
+			"([a]|a)+$",
+			"(a|[a])+$",
+			"(a|\\u0061)+$",
+			"([a-z]|[a-z0-9])+$",
+			"(\\w|a)+$",
+			"((a|aa))+$",
+			"(?:(a|aa))+$",
+			"a+a+",
+			"\\w+\\w+",
+		];
+		for (const pattern of unsafe) {
+			const defect = validateDlpPattern(pattern);
+			expect(defect, pattern).toBeDefined();
+			expect(defect, pattern).toMatch(/overlapping|duplicate|adjacent/);
+		}
+		for (const pattern of [
+			"(?:abc)+",
+			"(?:foo|bar)+",
+			"(?:a|b)+",
+			"(?:[a-z]|[0-9])+",
+			"[A-Za-z0-9_-]{20,}",
+			"\\d{4}-\\d{2}-\\d{2}",
+		]) {
+			expect(validateDlpPattern(pattern), pattern).toBeUndefined();
+		}
+	});
+
 	it("scrubs and scans arbitrarily deep and cyclic JSON values (no depth fail-open)", () => {
 		const dlp = resolveDlpPolicy({
 			mode: "redact",
