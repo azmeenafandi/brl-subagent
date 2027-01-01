@@ -5,8 +5,8 @@
 
 ## STATE
 Verified: aef2e23 (2027-01-01)
-In flight: nothing — PR #742 merged; issue #738 closed; release checkpoint pending
-Next action: none
+In flight: issue #739 (Policy v2) — implementer dispatched on feat/issue-739-policy-v2; PR pending
+Next action: #739 (open) — await implementer, then review and gate the PR
 Index: verify `node scripts/handoff-verify.mjs` (0 drift) before acting → §Invariants·§Pointers·§Resume protocol · handoff/state.md · handoff/invariants.md
 Cycle: dispatch-proof closed 2026-12-07T14:53:17Z
 
