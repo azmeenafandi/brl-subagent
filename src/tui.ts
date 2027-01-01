@@ -615,6 +615,7 @@ export async function showFileAccessReport(
 
 	const lines: string[] = [
 		`File Access Report (${fileCount} files)`,
+		`Source: ${report.source === "audit" ? "audit log (ground truth)" : "heuristic (git diff / summary)"}`,
 		"",
 	];
 
@@ -624,7 +625,20 @@ export async function showFileAccessReport(
 	for (const file of sortedFiles) {
 		const runIds = report.files[file];
 		lines.push(`  ${file}`);
-		lines.push(`    Runs: ${runIds.join(", ")}`);
+		const modesFor = (runId: string): string[] => {
+			const modes: string[] = [];
+			if (report.read[file]?.includes(runId)) modes.push("read");
+			if (report.write[file]?.includes(runId)) modes.push("write");
+			return modes;
+		};
+		if (runIds.every((runId) => modesFor(runId).length === 0)) {
+			lines.push(`    Runs: ${runIds.join(", ")}`);
+		} else {
+			for (const runId of runIds) {
+				const modes = modesFor(runId);
+				lines.push(`    Runs: ${runId}${modes.length > 0 ? ` [${modes.join(", ")}]` : ""}`);
+			}
+		}
 	}
 
 	return showLinesModal(ctx, "File Access Report", lines);
@@ -650,8 +664,12 @@ export async function showSecretsExposureReport(
 
 	const lines: string[] = [
 		`Secrets Exposure Report (${exposureCount} findings)`,
+		`Source: ${report.source === "audit" ? "audit log (ground truth)" : "heuristic (git diff / summary)"}`,
 		"",
 	];
+
+	const detail = (exposure: (typeof report.exposures)[number]): string =>
+		`      Run: ${exposure.runId}${exposure.runLabel ? ` (${exposure.runLabel})` : ""}${exposure.source === "audit" ? ` [audit${exposure.action ? `: ${exposure.action}` : ""}]` : ""}`;
 
 	// Group by severity
 	const highSeverity = report.exposures.filter((e) => e.severity === "high");
@@ -662,7 +680,7 @@ export async function showSecretsExposureReport(
 		lines.push("  HIGH SEVERITY:");
 		for (const exposure of highSeverity) {
 			lines.push(`    ${exposure.file}`);
-			lines.push(`      Run: ${exposure.runId}${exposure.runLabel ? ` (${exposure.runLabel})` : ""}`);
+			lines.push(detail(exposure));
 		}
 		lines.push("");
 	}
@@ -671,7 +689,7 @@ export async function showSecretsExposureReport(
 		lines.push("  MEDIUM SEVERITY:");
 		for (const exposure of mediumSeverity) {
 			lines.push(`    ${exposure.file}`);
-			lines.push(`      Run: ${exposure.runId}${exposure.runLabel ? ` (${exposure.runLabel})` : ""}`);
+			lines.push(detail(exposure));
 		}
 		lines.push("");
 	}
@@ -680,7 +698,7 @@ export async function showSecretsExposureReport(
 		lines.push("  LOW SEVERITY:");
 		for (const exposure of lowSeverity) {
 			lines.push(`    ${exposure.file}`);
-			lines.push(`      Run: ${exposure.runId}${exposure.runLabel ? ` (${exposure.runLabel})` : ""}`);
+			lines.push(detail(exposure));
 		}
 	}
 
@@ -715,6 +733,7 @@ export async function showFullComplianceSummary(
 		`  File Access:       ${summary.filesAccessed} files`,
 		`  Sensitive Files:   ${summary.sensitiveFilesTouched}`,
 		`  High Severity:     ${summary.highSeverityFindings}`,
+		`  Data Source:       ${summary.source === "audit" ? "audit log (ground truth)" : "heuristic (git diff / summary)"}`,
 	];
 
 	return showLinesModal(ctx, "Compliance Summary", lines);

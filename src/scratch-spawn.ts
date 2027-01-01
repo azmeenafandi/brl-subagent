@@ -50,14 +50,17 @@
 
 import { createLogger, type Logger } from "./logging";
 import {
+	auditLogPath,
 	contractManifestPath,
 	contractResultPath,
+	ensureAuditDir,
 	ensureContractParent,
 	ensureRunDir,
 	ensureSandboxManifestParent,
 	ensureWorkflowsDir,
 	ensureWorktreeParent,
 	markRunDone,
+	pruneAuditLogs,
 	pruneContracts,
 	pruneRuns,
 	resolveRoot,
@@ -108,6 +111,16 @@ export type ContractParent =
 	| { ok: true; root: string; contractsDir: string; manifestPath: string; resultPath: string }
 	| { ok: false; code: ScratchRootCode; message: string };
 
+/** `prepareAuditLogTarget`'s verdict: `<root>/audit` ensured at 0700, plus this run's log path. */
+export type AuditLogTarget =
+	| { ok: true; root: string; auditDir: string; path: string }
+	| { ok: false; code: ScratchRootCode; message: string };
+
+/** `resolveAuditLogPath`'s verdict: validated `<root>/audit/<runId>.jsonl` path, no creation. */
+export type ResolvedAuditLogPath =
+	| { ok: true; root: string; path: string }
+	| { ok: false; code: ScratchRootCode; message: string };
+
 /** `prepareWorkflowsDir`'s verdict: `<root>/workflows` ensured at 0700. */
 export type WorkflowsDir =
 	| { ok: true; root: string; workflowsDir: string }
@@ -136,6 +149,8 @@ export interface PrepareScratchOptions {
 	prune?: typeof pruneRuns;
 	/** Stale output-contract cleanup sweep, injected by tests only (production uses `pruneContracts`). */
 	pruneContracts?: typeof pruneContracts;
+	/** Stale audit-log cleanup sweep, injected by tests only (production uses `pruneAuditLogs`). */
+	pruneAuditLogs?: typeof pruneAuditLogs;
 }
 
 // ---------------------------------------------------------------------------
@@ -240,6 +255,10 @@ export function prepareRunScratch(runId: string, options: PrepareScratchOptions 
 	}
 
 	pruneSettled(run.root, run.runDir, log, options.prune ?? pruneRuns);
+	const audit = auditLogPath(run.root, runId);
+	bestEffortPrune(run.root, log, () =>
+		(options.pruneAuditLogs ?? pruneAuditLogs)(run.root, { exclude: audit.ok ? [audit.path] : [] }),
+	);
 	return { ok: true, root: run.root, runDir: run.runDir };
 }
 
@@ -343,6 +362,53 @@ export function prepareContractParent(
 		manifestPath: manifest.path,
 		resultPath: result.path,
 	};
+}
+
+/**
+ * Resolve the scratch root (honoring `__setScratchRoot`) and validate `<root>/audit/<runId>.jsonl`
+ * WITHOUT creating directories on disk. Read-side seam for compliance reports.
+ */
+export function resolveAuditLogPath(
+	runId: string,
+	options: PrepareScratchOptions = {},
+): ResolvedAuditLogPath {
+	const log = options.log ?? fallbackLog;
+	const resolved = resolveScratchRoot(options, log);
+	if (!resolved.ok) return resolved;
+	const target = auditLogPath(resolved.root, runId);
+	if (!target.ok) return { ok: false, code: target.code, message: target.message };
+	return { ok: true, root: resolved.root, path: target.path };
+}
+
+/**
+ * Resolve the scratch root (honoring `__setScratchRoot`), validate `runId`, create `<root>/audit`
+ * at `0700`, and prune stale audit logs — never the current run's file. Audit logs live outside
+ * `<root>/runs/<runId>` so sandboxed tools cannot tamper with or delete their own trail.
+ */
+export function prepareAuditLogTarget(
+	runId: string,
+	options: PrepareScratchOptions = {},
+): AuditLogTarget {
+	const log = options.log ?? fallbackLog;
+	const resolved = resolveScratchRoot(options, log);
+	if (!resolved.ok) return resolved;
+	const target = auditLogPath(resolved.root, runId);
+	if (!target.ok) {
+		log.warn(`scratch audit log: refusing the target (${target.code}) — ${target.message}`);
+		return { ok: false, code: target.code, message: target.message };
+	}
+	const parent = ensureAuditDir(
+		resolved.root,
+		options.root?.platform ? { platform: options.root.platform } : {},
+	);
+	if (!parent.ok) {
+		log.warn(`scratch audit dir: unavailable (${parent.code}) — ${parent.message}`);
+		return { ok: false, code: parent.code, message: parent.message };
+	}
+	bestEffortPrune(parent.root, log, () =>
+		(options.pruneAuditLogs ?? pruneAuditLogs)(parent.root, { exclude: [target.path] }),
+	);
+	return { ok: true, root: parent.root, auditDir: parent.auditDir, path: target.path };
 }
 
 /**

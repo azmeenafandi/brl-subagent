@@ -82,6 +82,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 |---|---|
 | `agent-tools.ts` | The three agent-lifecycle tools (get_subagent_result, steer_subagent, stop_subagent) as definitions, returned to the composition root to register. |
 | `atomic-write.ts` | A same-directory temp+rename writer for the agent record — a reader never sees a torn JSON file. |
+| `audit-log.ts` | Ground-truth per-run tool-call audit log — argument normalization, in-flight correlation, append-only 0o600 JSONL writer, and defensive reader. |
 | `background-guard.ts` | Resolve, contain and verify the conductor-named background guard (#620). |
 | `background-pipeline.ts` | The background pipeline — the fan-out handler, the shared spawn tail and the single-background spawn — built over one runtime context. |
 | `boot-recovery.ts` | Boot recovery — the interrupted-run scan, the boot head-state reconcile and the recovery notices, built over one runtime context. |
@@ -167,7 +168,7 @@ _Generated from each module's `// Purpose:` header by `npm run docs:arch` — ed
 | `worktree-report.ts` | Formats the read-only worktree state a failed or stopped run may have left behind (issue #474). |
 | `worktree-state.ts` | Durable per-run worktree state store (ADR 0026 pattern): write-ahead WorktreeRecord persistence, guarded boot reconciliation, shared terminal/abandon cleanup, and 30-day age sweep. |
 
-**86 modules** — every one is listed because a new module without a purpose fails CI.
+**87 modules** — every one is listed because a new module without a purpose fails CI.
 
 <!-- END GENERATED: module-map -->
 
@@ -190,6 +191,7 @@ no gate, hook, or artifact for it.
 | `.pi/subagents/` | run records — the source for history, the monitor, and retries (owner-only permissions) |
 | `.pi/subagents/sessions/<id>/` | per-run SDK session dirs — live during a run; pruned at terminal settle, except interrupted runs and (bounded) transport-failed attempt-1 runs retained for the auto-retry (#404) |
 | `.pi/output/agent-<id>.jsonl` | transcripts — every run, enabling the drill-in view and the steering audit trail |
+| `<scratch-root>/audit/<runId>.jsonl` | ground-truth tool-call audit logs — append-only owner-only `0o600` JSONL metadata (outside `BRL_SCRATCH`), 14-day retention, read by compliance reports (#738) |
 | `.pi/subagent-logs/` | leveled structured logs with rotation |
 | `<scratch-root>/workflows/<workflowId>.json` | durable v1 `WorkflowRecord` checkpoints — owner-only `0o600` atomic records for background `chain`/`graph` workflows (`workflow-store.ts`) |
 | session state (`state.ts`) | concurrency counters, config, preset/template caches — session-bound, version-validated on restore |

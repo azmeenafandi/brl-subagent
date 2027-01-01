@@ -102,6 +102,9 @@ export const CONTRACTS_DIR = "contracts";
 /** The directory below the root that holds durable 0o600 workflow checkpoint records. */
 export const WORKFLOWS_DIR = "workflows";
 
+/** The directory below the root that holds per-run 0o600 ground-truth tool-call audit logs. */
+export const AUDIT_DIR = "audit";
+
 /** The progress-bank filename inside a run directory. One name, so the producer and the reader agree. */
 export const BANK_FILENAME = "bank.md";
 
@@ -208,6 +211,14 @@ export type ContractResultPathResult = { ok: true; path: string } | ScratchRootE
 /** `ensureContractParent`: `<root>/contracts` created at `0700`. */
 export type EnsureContractParentResult =
 	| { ok: true; root: string; contractsDir: string; created: string[] }
+	| ScratchRootError;
+
+/** `auditLogPath`: the validated path for one run's append-only 0o600 audit log. */
+export type AuditLogPathResult = { ok: true; path: string } | ScratchRootError;
+
+/** `ensureAuditDir`: `<root>/audit` created at `0700`. */
+export type EnsureAuditDirResult =
+	| { ok: true; root: string; auditDir: string; created: string[] }
 	| ScratchRootError;
 
 /** `workflowRecordPath`: the validated path for one workflow's `0600` checkpoint record. */
@@ -984,6 +995,34 @@ export function ensureContractParent(
 }
 
 /**
+ * Compute `<root>/audit/<runId>.jsonl` after validating `runId` as one safe path segment.
+ * Does not touch the filesystem.
+ */
+export function auditLogPath(root: string, runId: string): AuditLogPathResult {
+	const badId = checkRunId(runId);
+	if (badId !== undefined) return badId;
+	return { ok: true, path: join(resolve(root), AUDIT_DIR, `${runId}.jsonl`) };
+}
+
+/**
+ * Create `<root>` and `<root>/audit` at `0700` (umask-independent), validating the chain
+ * before and after, so per-run `0600` audit logs live outside `<runScratchDir>` and
+ * sandboxed tools cannot tamper with them.
+ */
+export function ensureAuditDir(
+	root: string,
+	options: { platform?: NodeJS.Platform } = {},
+): EnsureAuditDirResult {
+	const ensured = ensureChainAndBelow(
+		root,
+		(base) => [join(base, AUDIT_DIR)],
+		options.platform ?? process.platform,
+	);
+	if (!ensured.ok) return ensured;
+	return { ok: true, root: ensured.root, auditDir: join(ensured.root, AUDIT_DIR), created: ensured.created };
+}
+
+/**
  * Compute `<root>/workflows/<workflowId>.json` after validating `workflowId` as one safe path segment.
  * Does not touch the filesystem.
  */
@@ -1088,6 +1127,16 @@ export function pruneRuns(root: string, options: PruneOptions = {}): PruneResult
 	return result;
 }
 
+/** `pruneAuditLogs`'s inputs: stale per-run audit logs older than `keepDays` are removed. */
+export interface PruneAuditLogsOptions {
+	now?: Date;
+	keepDays?: number;
+	/** Current run's audit log path(s) — never pruned. Accepts one path or a list. */
+	exclude?: string | readonly string[];
+	/** Test seam for the one best-effort operation: the default is a forced unlink. */
+	remove?: (path: string) => void;
+}
+
 /** `pruneContracts`'s inputs: stale manifest/result sidecars older than `keepDays` are removed. */
 export interface PruneContractsOptions {
 	now?: Date;
@@ -1102,6 +1151,59 @@ const CONTRACT_FILE_SUFFIXES = [".manifest.json", ".result.json"] as const;
 
 function isContractFileName(name: string): boolean {
 	return CONTRACT_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix));
+}
+
+/**
+ * Prune stale per-run ground-truth audit logs under `<root>/audit` older than `keepDays`.
+ * Only `.jsonl` files are swept; callers pass the current run's path in `exclude` so a
+ * live log is never removed. Best effort by construction: never throws.
+ */
+export function pruneAuditLogs(root: string, options: PruneAuditLogsOptions = {}): PruneResult {
+	const now = options.now ?? new Date();
+	const keepDays = options.keepDays ?? KEEP_DAYS;
+	const cutoff = now.getTime() - keepDays * DAY_MS;
+	const rawExclude = options.exclude;
+	const excluded = new Set(
+		(rawExclude === undefined ? [] : typeof rawExclude === "string" ? [rawExclude] : rawExclude).map((path) =>
+			resolve(path),
+		),
+	);
+	const remove = options.remove ?? ((path: string) => rmSync(path, { force: true }));
+	const auditDir = join(resolve(root), AUDIT_DIR);
+	const result: PruneResult = { removed: [], kept: [], failed: [] };
+	let entries;
+	try {
+		entries = readdirSync(auditDir, { withFileTypes: true });
+	} catch {
+		return result;
+	}
+	for (const entry of entries) {
+		if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+		const filePath = join(auditDir, entry.name);
+		if (excluded.has(resolve(filePath))) {
+			result.kept.push(filePath);
+			continue;
+		}
+		let stats: Stats;
+		try {
+			stats = lstatSync(filePath);
+		} catch (error) {
+			result.failed.push({ path: filePath, message: codeOf(error) || describe(error) });
+			continue;
+		}
+		if (!stats.isFile() || stats.isSymbolicLink()) continue;
+		if (stats.mtimeMs > cutoff) {
+			result.kept.push(filePath);
+			continue;
+		}
+		try {
+			remove(filePath);
+			result.removed.push(filePath);
+		} catch (error) {
+			result.failed.push({ path: filePath, message: codeOf(error) || describe(error) });
+		}
+	}
+	return result;
 }
 
 /**

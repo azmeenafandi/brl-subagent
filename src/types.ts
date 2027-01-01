@@ -332,8 +332,17 @@ export const MIN_SLA_WINDOW_SIZE = 10;
 export const MAX_SLA_WINDOW_SIZE = 500;
 
 // E5: Compliance report types
+/** Provenance of a compliance finding: ground-truth audit log or historical heuristics. */
+export type ComplianceSource = "audit" | "heuristic";
+
 export interface FileAccessReport {
 	files: Record<string, string[]>;
+	/** Issue #738: "audit" when any run resolved a ground-truth audit log, else "heuristic". */
+	source: ComplianceSource;
+	/** Issue #738: file → run IDs whose ground-truth audit entry read/searched that path. */
+	read: Record<string, string[]>;
+	/** Issue #738: file → run IDs whose ground-truth audit entry wrote/edited that path. */
+	write: Record<string, string[]>;
 }
 
 export interface SecretsExposureEntry {
@@ -341,10 +350,16 @@ export interface SecretsExposureEntry {
 	runId: string;
 	runLabel?: string;
 	severity: "high" | "medium" | "low";
+	/** Issue #738: provenance of this finding. */
+	source: ComplianceSource;
+	/** Issue #738: audit action that produced the finding, when known. */
+	action?: "read" | "write" | "search" | "exec" | "other";
 }
 
 export interface SecretsExposureReport {
 	exposures: SecretsExposureEntry[];
+	/** Issue #738: "audit" when any run resolved a ground-truth audit log, else "heuristic". */
+	source: ComplianceSource;
 }
 
 export interface ComplianceSummary {
@@ -357,6 +372,8 @@ export interface ComplianceSummary {
 	filesAccessed: number;
 	sensitiveFilesTouched: number;
 	highSeverityFindings: number;
+	/** Issue #738: provenance of the underlying file/secrets reports. */
+	source?: ComplianceSource;
 }
 
 export interface SubagentState {
