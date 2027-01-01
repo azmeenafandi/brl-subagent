@@ -2,7 +2,7 @@
 
 Release history for brl-subagent. Newest first. The full narrative for each release lives in the GitHub release notes.
 
-## Unreleased
+## [3.2.0] - 2027-01-01
 
 - **OTel GenAI foreground status and host-policy cold-start fixes (issue #745, PR #746):** successful foreground runs now export `subagent.run` (and its metrics) as OK/completed instead of ERROR with `errorCategory: "unknown"`, while genuine failure/refusal categories still export ERROR with their real attribute; host-tier Policy v2 `telemetry` is resolved before `conductor.dispatch` is started so the first dispatch under host-policy-only telemetry emits the root span with `subagent.run` parented to it. No change to exporter, span/metric names, privacy/DLP behavior, or the zero-runtime-dependency invariant.
 
@@ -25,10 +25,6 @@ Release history for brl-subagent. Newest first. The full narrative for each rele
 - **For contributors — base-aware release-PR merge gate, frozen friction fixtures, and released-changelog immutability (issue #727, PR #731):** `scripts/pr-evidence.mjs` now fetches `baseRefName` alongside `headRefOid,body` from `gh pr view` and resolves the diff base from `baseRefName` on `--check --pr` / `--apply --pr` when `--base` is omitted (explicit `--base` still wins; missing `baseRefName` fails closed), and `.pi/skills/worktree/merge-guard.sh` resolves `baseRefName`/`headRefName` so `release/* → main` PRs check `pr-evidence` against `main` while keeping `check_test_flow` measured against `dev` (`dev...HEAD`, never cumulatively against `main`), echoing base/flow-base and naming the actual target branch in `MERGE OK`. `scripts/__tests__/friction-disposition.test.ts` is decoupled from live `.development/FRICTION_DISPOSITIONS.md` / `.development/FRICTION_LOG.md` and `LIVE_SEED_STATES` via self-contained frozen fixtures under `scripts/__tests__/fixtures/friction-disposition/` while keeping archive immutability coverage intact. `scripts/lib/changelog.mjs` and `scripts/check-changelog.mjs` add a released-section immutability guard (`checkReleasedImmutability`, `--since-tag`, `--no-immutability`, injectable `gitProbe`) that verifies everything from the newest `v*.*.*` git tag's released heading onward is unchanged while allowing `## Unreleased` edits and new release headings above it. Dev/CI tooling and tests only; no runtime change.
 
 - **For contributors — out-of-repo managed-install smoke harness wired into CI and publish (issue #726, PR #730):** added `scripts/smoke-managed-install.mjs` (plus `scripts/__tests__/smoke-managed-install.test.ts`), which packs the repo into an isolated `/tmp` managed install (`npm install --omit=peer`), boots an offline loopback mock provider with isolated scratch `HOME`/`PI_CODING_AGENT_DIR`, and exercises real Pi extension loading and user-path `delegate_task` execution (`background: false` + `timeout` preservation and line-less task spawn without `brl-subagent.processChecks`), alongside a `--selftest` negative control proving an unmapped `typebox/schema` import fails to load instead of leaking checkout `node_modules`. Wired both `.github/scripts/smoke-artifact.mjs` and `scripts/smoke-managed-install.mjs` into `.github/workflows/ci.yml` and added `scripts/smoke-managed-install.mjs` alongside `smoke-artifact.mjs` in `.github/workflows/publish.yml`. Dev/CI tooling only; no runtime change.
-
-<!-- changelog-skip: #747 docs-only 3.2.0 Unreleased changelog coverage; no runtime change -->
-<!-- changelog-skip: #748 docs-only 3.2.0 release-prep changelog-skip marker; no runtime change -->
-<!-- changelog-skip: #749 dev-tooling-only sprint-metrics brief-usage-guard refusal dialect; no runtime change -->
 
 ## [3.1.1] - 2026-12-26
 
