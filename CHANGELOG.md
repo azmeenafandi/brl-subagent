@@ -26,6 +26,8 @@ Release history for brl-subagent. Newest first. The full narrative for each rele
 
 - **For contributors — out-of-repo managed-install smoke harness wired into CI and publish (issue #726, PR #730):** added `scripts/smoke-managed-install.mjs` (plus `scripts/__tests__/smoke-managed-install.test.ts`), which packs the repo into an isolated `/tmp` managed install (`npm install --omit=peer`), boots an offline loopback mock provider with isolated scratch `HOME`/`PI_CODING_AGENT_DIR`, and exercises real Pi extension loading and user-path `delegate_task` execution (`background: false` + `timeout` preservation and line-less task spawn without `brl-subagent.processChecks`), alongside a `--selftest` negative control proving an unmapped `typebox/schema` import fails to load instead of leaking checkout `node_modules`. Wired both `.github/scripts/smoke-artifact.mjs` and `scripts/smoke-managed-install.mjs` into `.github/workflows/ci.yml` and added `scripts/smoke-managed-install.mjs` alongside `smoke-artifact.mjs` in `.github/workflows/publish.yml`. Dev/CI tooling only; no runtime change.
 
+<!-- changelog-skip: #747 docs-only 3.2.0 Unreleased changelog coverage; no runtime change -->
+
 ## [3.1.1] - 2026-12-26
 
 - **Compatibility — v3.1.1 hotfix: removed unsupported `typebox/schema` import from the output-contract runtime.** The published v3.1.0 package failed to load under a managed `pi install npm:brl-subagent` because Pi maps only `typebox`, `typebox/compile`, and `typebox/value`; `src/output-contract.ts` now resolves local `$ref`/`$dynamicRef`/`$recursiveRef` targets in-tree using its projected schema walk (behavior unchanged; output-contract tests pass), and an architecture-rules test rejects any peerDependency subpath outside Pi's virtual-module map.
