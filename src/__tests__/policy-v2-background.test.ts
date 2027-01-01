@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
 	listeners: [] as Array<(event: Record<string, unknown>) => void>,
 	entries: [] as unknown[],
 	extensionHandlers: new Map<string, Array<(event: unknown) => unknown>>(),
+	extensionTools: new Map<string, Map<string, unknown>>(),
 	loaderOptions: undefined as { extensionFactories?: Array<{ name?: string; factory?: (pi: unknown) => Promise<void> }> } | undefined,
 	session: {
 		sessionId: "policy-bg-session",
@@ -35,26 +36,33 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
 			mocks.loaderOptions = options;
 		}
 		async reload() {
-			const fakePi = {
-				on: (event: string, handler: (payload: unknown) => unknown) => {
-					const list = mocks.extensionHandlers.get(event) ?? [];
-					list.push(handler);
-					mocks.extensionHandlers.set(event, list);
-					return () => {};
-				},
-				registerTool: () => {},
-			};
 			for (const ext of this.options.extensionFactories ?? []) {
-				if (ext?.name === "brl-subagent-policy-runtime" && typeof ext.factory === "function") {
-					await ext.factory(fakePi);
-				}
+				if (typeof ext?.factory !== "function") continue;
+				const tracked =
+					ext.name === "brl-subagent-policy-runtime" ||
+					ext.name === "brl-subagent-output-contract";
+				if (!tracked) continue;
+				const tools = new Map<string, unknown>();
+				const fakePi = {
+					on: (event: string, handler: (payload: unknown) => unknown) => {
+						const list = mocks.extensionHandlers.get(event) ?? [];
+						list.push(handler);
+						mocks.extensionHandlers.set(event, list);
+						return () => {};
+					},
+					registerTool: (tool: { name?: string }) => {
+						if (typeof tool?.name === "string") tools.set(tool.name, tool);
+					},
+				};
+				await ext.factory(fakePi as never);
+				mocks.extensionTools.set(ext.name ?? "unknown", tools);
 			}
 		}
 		getExtensions() {
 			const extensions = (this.options.extensionFactories ?? []).map((ext) => ({
 				path: `<inline:${ext?.name ?? "unknown"}>`,
 				handlers: new Map(mocks.extensionHandlers),
-				tools: new Map(),
+				tools: mocks.extensionTools.get(ext?.name ?? "unknown") ?? new Map(),
 			}));
 			return { extensions, errors: [] };
 		}
@@ -68,7 +76,7 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
 	};
 });
 
-import { spawnBackgroundSession } from "../session-manager";
+import { getAgent, spawnBackgroundSession } from "../session-manager";
 import { readAuditLogFile } from "../audit-log";
 import { resolveAuditLogPath } from "../scratch-spawn";
 import { CUSTOM_ENTRY_TYPES, type SubagentRun } from "../types";
@@ -133,6 +141,7 @@ beforeEach(() => {
 	mocks.listeners.length = 0;
 	mocks.entries = [];
 	mocks.extensionHandlers.clear();
+	mocks.extensionTools.clear();
 	mocks.loaderOptions = undefined;
 	Object.defineProperty(mocks.session, "messages", { configurable: true, writable: true, value: [] });
 	mocks.session.sessionManager = { getEntries: () => mocks.entries };
@@ -243,4 +252,78 @@ describe("Policy v2 background session wiring", () => {
 		expect(bash?.command).toBe("echo [REDACTED:tok]");
 		expect(JSON.stringify(entries)).not.toContain("TOK-123456");
 	});
+
+  it("scrubs structuredOutput and failure surfaces in redact mode (foreground parity)", async () => {
+    const dlp = {
+      mode: "redact" as const,
+      builtin: false,
+      customPatterns: [{ id: "tok", pattern: "TOK-[0-9]{6}" }],
+      allowlistPatterns: [],
+    };
+
+    // Success path: structuredOutput + finalOutput are scrubbed before persist.
+    {
+      const { pi, sessionEntries } = makePi();
+      const ctx = makeCtx(sessionEntries);
+      mocks.session.prompt.mockResolvedValue(undefined);
+      const assistant = {
+        role: "assistant",
+        provider: "test",
+        model: "model",
+        content: [{ type: "text", text: JSON.stringify({ value: "TOK-123456" }) }],
+        stopReason: "stop",
+        usage: {
+          input: 1,
+          output: 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      };
+      mocks.entries.push({ type: "message", message: assistant });
+      mocks.session.messages = [assistant];
+      const agent = await spawnBackgroundSession(pi as never, ctx, {
+        task: "structured output scrub",
+        outputSchema: {
+          type: "object",
+          properties: { value: { type: "string" } },
+          required: ["value"],
+        },
+        policyRuntime: { dlp },
+      });
+      await waitFor(() => mocks.listeners.length === 0);
+      expect(agent.status).toBe("completed");
+      expect(JSON.stringify(agent.result?.structuredOutput)).not.toContain("TOK-123456");
+      expect(JSON.stringify(agent.result?.structuredOutput)).toContain("[REDACTED:tok]");
+      expect(agent.finalOutput).not.toContain("TOK-123456");
+      const run = sessionEntries
+        .filter((entry) => entry.type === "custom" && entry.customType === CUSTOM_ENTRY_TYPES.run)
+        .map((entry) => entry.data as SubagentRun)
+        .at(-1)!;
+      expect(JSON.stringify(run)).not.toContain("TOK-123456");
+    }
+
+    // Failure path: errorMessage / agent.error / fullOutput are scrubbed.
+    {
+      const { pi, sessionEntries } = makePi();
+      const ctx = makeCtx(sessionEntries);
+      mocks.session.prompt.mockRejectedValue(new Error("provider leaked TOK-123456"));
+      const agent = await spawnBackgroundSession(pi as never, ctx, {
+        task: "error scrub",
+        policyRuntime: { dlp },
+      });
+      await waitFor(() => mocks.listeners.length === 0);
+      expect(agent.status).toBe("failed");
+      expect(agent.error).not.toContain("TOK-123456");
+      expect(agent.result?.errorMessage).not.toContain("TOK-123456");
+      expect(agent.finalOutput ?? "").not.toContain("TOK-123456");
+      expect(JSON.stringify(getAgent(agent.id))).not.toContain("TOK-123456");
+      const run = sessionEntries
+        .filter((entry) => entry.type === "custom" && entry.customType === CUSTOM_ENTRY_TYPES.run)
+        .map((entry) => entry.data as SubagentRun)
+        .at(-1)!;
+      expect(JSON.stringify(run)).not.toContain("TOK-123456");
+    }
+  });
 });

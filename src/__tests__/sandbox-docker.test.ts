@@ -324,6 +324,14 @@ describe("docker run argv builder: same-path mounts, isolation, credential maski
 		expect(masked).not.toContain(`--volume ${deniedFile}:`);
 	});
 
+	it("fails closed when denied-path expansion is truncated in Docker args", () => {
+		const policy = dockerPolicy("trunc");
+		const withDeny: SandboxPolicy = { ...policy, deniedReadPaths: [".env"] };
+		expect(() =>
+			buildDockerRunArgs(withDeny, ["/bin/true"], withDeny.cwd, {}, { expansionOptions: { maxEntries: 0 } }),
+		).toThrow(/truncated/);
+	});
+
 	it("records the conductor owner label before the image for boot-time orphan sweeps", () => {
 		const policy = dockerPolicy("owner-label");
 		const args = buildDockerRunArgs(policy, ["/bin/true"], policy.cwd, {}, {

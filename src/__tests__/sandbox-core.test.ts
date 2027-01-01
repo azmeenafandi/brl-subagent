@@ -51,6 +51,7 @@ import {
 	createOsSandboxBackend,
 	escapeSbplString,
 	probeOsSandbox,
+	repoGlobToAbsoluteRegex,
 } from "../sandbox-os";
 import { execFileSync } from "node:child_process";
 import { commitAll } from "../git";
@@ -413,6 +414,47 @@ describe("sandbox-os: preflight probes, bwrap argv, Seatbelt SBPL & env isolatio
 		expect(netSbpl).toContain("(allow network*)");
 	});
 
+	it("fails closed when denied-path expansion is truncated in bwrap args", () => {
+		const fx = makeFixtureEnv("os-trunc");
+		writeFileSync(join(fx.work, ".env"), "SECRET=1");
+		const res = resolveSandboxPolicy({
+			runId: "bwrap-trunc",
+			tier: "os",
+			cwd: fx.work,
+			runScratchDir: fx.scratch,
+			homeDir: fx.home,
+		});
+		expect(res.ok).toBe(true);
+		if (!res.ok) return;
+		const policy = { ...res.policy, deniedReadPaths: [".env"] };
+		expect(() =>
+			buildBwrapArgs(policy, ["/bin/true"], fx.work, {}, { statKind: () => "file" }, { maxEntries: 0 }),
+		).toThrow(/truncated/);
+	});
+
+	it("emits POSIX ERE Seatbelt regexes (no (?:), # literal, case-insensitive classes)", () => {
+		const fx = makeFixtureEnv("os-sbpl-regex");
+		const res = resolveSandboxPolicy({
+			runId: "sbpl-regex",
+			tier: "os",
+			cwd: fx.work,
+			runScratchDir: fx.scratch,
+			homeDir: fx.home,
+			deniedReadPaths: [".env", "config/secrets/**"],
+			deniedWritePaths: ["keys/*.pem"],
+		});
+		expect(res.ok).toBe(true);
+		if (!res.ok) return;
+		const sbpl = buildSeatbeltProfile(res.policy);
+		expect(sbpl).not.toContain("(?:");
+		expect(sbpl).toMatch(/\(deny file-read\* file-write\* \(regex #"/);
+		expect(sbpl).toMatch(/\(deny file-write\* \(regex #"/);
+		expect(sbpl).toContain("[eE][nN][vV]");
+		const regex = repoGlobToAbsoluteRegex(fx.work, "config/secrets/**");
+		expect(regex).not.toContain("(?:");
+		expect(new RegExp(regex, "i").test(join(fx.work, "config", "secrets", "db.txt"))).toBe(true);
+	});
+
 	it("skips symlinked and dangling credential entries in bwrap while masking realpath target", async () => {
 		const varTmp = existsSync("/var/tmp") ? "/var/tmp" : tmpdir();
 		const liveDir = realpathSync(mkdtempSync(join(varTmp, "brl-m2-u1-bwrap-")));
@@ -560,5 +602,34 @@ describe("git.ts host hardening: core.hooksPath=/dev/null prevents repo hooks at
 		} finally {
 			rmSync(repo, { recursive: true, force: true });
 		}
+	});
+});
+
+
+describe("worktreeShare symlink read allowance with denied globs", () => {
+	it("allows a symlink into an approved read-only root while denying matching lexical paths", () => {
+		const fx = makeFixtureEnv("fs-worktree-share");
+		const shared = join(fx.dir, "shared-modules");
+		mkdirSync(join(shared, "pkg"), { recursive: true });
+		writeFileSync(join(shared, "pkg", "index.js"), "module.exports = 1;");
+		writeFileSync(join(shared, ".env"), "SECRET=1");
+		symlinkSync(shared, join(fx.work, "node_modules"));
+		const res = resolveSandboxPolicy({
+			runId: "fs-share",
+			tier: "os",
+			cwd: fx.work,
+			runScratchDir: fx.scratch,
+			homeDir: fx.home,
+			explicitReadOnlyPaths: [shared],
+		});
+		expect(res.ok).toBe(true);
+		if (!res.ok) return;
+		const policy = { ...res.policy, deniedReadPaths: [".env"] };
+		expect(assertReadablePath(join(fx.work, "node_modules", "pkg", "index.js"), policy)).toBe(
+			join(realpathSync(shared), "pkg", "index.js"),
+		);
+		expect(() => assertReadablePath(join(fx.work, "node_modules", ".env"), policy)).toThrow(
+			/deniedReadPaths/,
+		);
 	});
 });

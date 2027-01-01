@@ -1,7 +1,7 @@
 // Purpose: Policy v2 runtime extension, scratch manifest layout, env-key stripping, foreground runner audit sidecar, and compliance report surfacing tests.
 
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -241,6 +241,59 @@ describe("policy runtime extension hooks (denied paths + DLP)", () => {
 			expect(first.toolName).toBe("read");
 			expect(first.paths).toEqual([".env"]);
 		}
+	});
+
+	it("reports accurate denial attribution for NUL paths and search-root glob matches", async () => {
+		const cwd = temp("brl-policy-attr-");
+		mkdirSync(join(cwd, "secrets"), { recursive: true });
+		writeFileSync(join(cwd, "secrets", "leak.md"), "secret");
+		const events: PolicyRuntimeEvent[] = [];
+		const manifest = makeManifest({
+			cwd,
+			deniedReadPaths: ["first-never-matches", "secrets/**"],
+		});
+		const { pi, invoke } = fakePi();
+		await registerPolicyRuntimeHooks(pi, manifest, { onPolicyEvent: (event) => events.push(event) });
+
+		const nulDeny = invoke("tool_call", {
+			type: "tool_call",
+			toolCallId: "c-nul",
+			toolName: "read",
+			input: { path: "bad\0name" },
+		}) as { block?: boolean; reason?: string };
+		expect(nulDeny.block).toBe(true);
+		expect(nulDeny.reason).toContain("NUL");
+		expect(nulDeny.reason).not.toContain("matches denied glob");
+
+		const searchDeny = invoke("tool_call", {
+			type: "tool_call",
+			toolCallId: "c-search",
+			toolName: "grep",
+			input: { pattern: "x", path: ".", glob: "*.md" },
+		}) as { block?: boolean; reason?: string };
+		expect(searchDeny.block).toBe(true);
+		expect(searchDeny.reason).toContain("secrets/**");
+		expect(searchDeny.reason).not.toContain("first-never-matches");
+		const denyEvent = events.find((event) => event.toolCallId === "c-search");
+		expect(denyEvent?.kind).toBe("tool_call_deny");
+	});
+
+	it("canonicalizes a symlinked cwd ancestor when writing the runtime manifest", () => {
+		const root = temp("brl-policy-manifest-");
+		__setScratchRoot(root);
+		const realCwd = temp("brl-policy-manifest-real-");
+		const linkParent = temp("brl-policy-manifest-link-");
+		const linkCwd = join(linkParent, "cwd");
+		symlinkSync(realCwd, linkCwd);
+		const written = writePolicyRuntimeManifest({
+			runId: "88888888-8888-4888-8888-888888888888",
+			cwd: linkCwd,
+			deniedReadPaths: [".env"],
+		});
+		expect(written.ok).toBe(true);
+		if (!written.ok) return;
+		expect(written.manifest.cwd).toBe(realpathSync(realCwd));
+		removePolicyRuntimeArtifacts(written.manifestPath, written.eventsPath);
 	});
 
 	it("enforces DLP audit, redact (with structuredContent dropped), and block modes on tool_result", async () => {
@@ -641,6 +694,15 @@ describe("foreground runner wiring", () => {
 						dlpAction: "redact",
 						dlpMatches: ["tok"],
 					}),
+					JSON.stringify({
+						kind: "dlp",
+						toolCallId: "call-bash",
+						toolName: "bash",
+						action: "exec",
+						command: "echo TOK-123456",
+						dlpAction: "redact",
+						dlpMatches: ["tok"],
+					}),
 				].join("\n") + "\n",
 				{ mode: 0o600 },
 			);
@@ -719,8 +781,12 @@ describe("foreground runner wiring", () => {
 				expect.objectContaining({ toolCallId: "sidecar-dlp", dlpAction: "redact", dlpMatches: ["tok"] }),
 			]),
 		);
-		const bashEntry = entries.find((entry) => entry.toolCallId === "call-bash");
+		const bashEntries = entries.filter((entry) => entry.toolCallId === "call-bash");
+		expect(bashEntries).toHaveLength(1);
+		const bashEntry = bashEntries[0];
 		expect(bashEntry?.command).toBe("echo [REDACTED:tok]");
+		expect(bashEntry?.dlpAction).toBe("redact");
+		expect(bashEntry?.dlpMatches).toEqual(["tok"]);
 		const message = (result.messages[result.messages.length - 1] as { content?: Array<{ text?: string }> }).content?.[0]?.text;
 		expect(message).toBe("final [REDACTED:tok]");
 	});

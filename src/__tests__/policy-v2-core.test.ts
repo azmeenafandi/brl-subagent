@@ -20,16 +20,21 @@ import {
 import {
 	checkDeniedRepoPath,
 	expandExistingRepoMatches,
+	expandExistingRepoMatchesStrict,
 	globMatches,
+	isCaseInsensitiveGlobPlatform,
+	resolveRepoPath,
 	searchRootTouchesDeniedReadPath,
 	validateGlobPattern,
 } from "../policy-glob";
 import {
 	dlpRedactorFor,
 	redactDlpText,
+	redactDlpValue,
 	redactToolContentBlocks,
 	resolveDlpPolicy,
 	scanDlpText,
+	scanDlpValue,
 	validateDlpConfig,
 	validateDlpPattern,
 	wrapLoggerWithDlp,
@@ -480,5 +485,174 @@ describe("DLP engine", () => {
 		expect(result.content[1]).toEqual({ type: "image", data: "abc" });
 		const redactor = dlpRedactorFor(dlp);
 		expect(redactor?.("a TOK-999999 b")).toBe("a [REDACTED:tok] b");
+	});
+});
+
+
+describe("Policy v2 review-round fixes", () => {
+	it("validates DLP regexes with a token parser: accepts (?:abc)+, rejects nested/overlapping/duplicate", () => {
+		expect(validateDlpPattern("(?:abc)+")).toBeUndefined();
+		expect(validateDlpPattern("(?:foo|bar)+")).toBeUndefined();
+		expect(validateDlpPattern("ok-[A-Z]{4}")).toBeUndefined();
+		expect(validateDlpPattern("(?:a+)+")).toContain("nested");
+		expect(validateDlpPattern("((a)+)+")).toContain("nested");
+		expect(validateDlpPattern("(a|aa)+$")).toContain("overlapping");
+		expect(validateDlpPattern("(a|a)")).toContain("duplicate");
+		expect(validateDlpPattern("(a|)+")).toContain("overlapping");
+		expect(validateDlpPattern("a**")).toContain("consecutive");
+		expect(validateDlpPattern("a+?")).toContain("consecutive");
+		// Invalid syntax is still rejected fail-closed.
+		expect(validateDlpPattern("(")).toContain("not a valid");
+	});
+
+	it("scrubs and scans arbitrarily deep and cyclic JSON values (no depth fail-open)", () => {
+		const dlp = resolveDlpPolicy({
+			mode: "redact",
+			builtin: false,
+			customPatterns: [{ id: "tok", pattern: "TOK-[0-9]{6}" }],
+			allowlistPatterns: [],
+		})!;
+		const root: Record<string, unknown> = {};
+		let cursor = root;
+		for (let i = 0; i < 12; i++) {
+			const next: Record<string, unknown> = { value: i === 11 ? "TOK-123456" : "safe" };
+			cursor.next = next;
+			cursor = next;
+		}
+		cursor.self = root;
+		const redacted = redactDlpValue(root, dlp) as Record<string, unknown>;
+		expect(JSON.stringify(redacted)).not.toContain("TOK-123456");
+		expect(JSON.stringify(redacted)).toContain("[REDACTED:tok]");
+		expect(JSON.stringify(redacted)).toContain("[Circular]");
+		expect(scanDlpValue(root, dlp)).toEqual(["tok"]);
+	});
+
+	it("treats empty deniedReadPaths/deniedWritePaths as absent (no promotion, refusal, or rule shadowing)", () => {
+		const loaded = validatePolicyDocument({
+			version: 2,
+			deniedReadPaths: [],
+			deniedWritePaths: [],
+		});
+		expect(loaded.ok).toBe(true);
+		if (loaded.ok) {
+			expect(loaded.doc.deniedReadPaths).toBeUndefined();
+			expect(loaded.doc.deniedWritePaths).toBeUndefined();
+		}
+		const mixed = mergePolicies(
+			undefined,
+			v2({ deniedReadPaths: [], deniedWritePaths: ["secret/**"] }),
+		);
+		expect(mixed.deniedReadPaths).toBeUndefined();
+		expect(mixed.deniedWritePaths).toEqual({ value: ["secret/**"], tier: "repo" });
+
+		const emptyPolicy = mergePolicies(undefined, v2({ deniedReadPaths: [], deniedWritePaths: [] }));
+		const promoted = evaluateDispatchPolicy(
+			evalInput({ policy: emptyPolicy, toolOptions: undefined, sandbox: "none", explicit: { sandbox: false } }),
+		);
+		expect(promoted.ok && promoted.effective.sandbox).toBe("none");
+		const explicitNone = evaluateDispatchPolicy(
+			evalInput({ policy: emptyPolicy, toolOptions: undefined, sandbox: "none", explicit: { sandbox: true } }),
+		);
+		expect(explicitNone.ok).toBe(true);
+
+		const writeOnly = evaluateDispatchPolicy(
+			evalInput({ policy: mixed, toolOptions: undefined, sandbox: "none", explicit: { sandbox: true } }),
+		);
+		expect(writeOnly.ok).toBe(false);
+		if (!writeOnly.ok) expect(writeOnly.rule).toBe("deniedWritePaths");
+	});
+
+	it("matches case-insensitively when requested (darwin/win32 default) including Seatbelt semantics", () => {
+		expect(isCaseInsensitiveGlobPlatform("darwin")).toBe(true);
+		expect(isCaseInsensitiveGlobPlatform("win32")).toBe(true);
+		expect(isCaseInsensitiveGlobPlatform("linux")).toBe(false);
+		expect(globMatches(".env", ".ENV", { caseInsensitive: true })).toBe(true);
+		expect(globMatches(".ENV.*", "sub/.env.local", { caseInsensitive: true })).toBe(true);
+		expect(globMatches(".env", ".ENV", { caseInsensitive: false })).toBe(false);
+		const root = temp("brl-glob-case-");
+		writeFileSync(join(root, ".ENV"), "SECRET=1");
+		expect(checkDeniedRepoPath(root, ".ENV", [".env"], { caseInsensitive: true }).denied).toBe(true);
+	});
+
+	it("allows worktreeShare-style symlinks while still matching lexical paths/basenames, and does not deny unrelated escapes", () => {
+		const root = temp("brl-glob-symlink-root-");
+		const shared = temp("brl-glob-symlink-shared-");
+		const outside = temp("brl-glob-symlink-outside-");
+		mkdirSync(join(shared, "pkg"), { recursive: true });
+		writeFileSync(join(shared, "pkg", "index.js"), "ok");
+		writeFileSync(join(shared, ".env"), "SECRET=1");
+		writeFileSync(join(outside, "hosts"), "hosts");
+		writeFileSync(join(outside, ".env"), "SECRET=2");
+		symlinkSync(shared, join(root, "node_modules"));
+		symlinkSync(join(outside, "hosts"), join(root, "hosts-link"));
+		symlinkSync(join(outside, ".env"), join(root, "target-link"));
+		expect(checkDeniedRepoPath(root, "node_modules/pkg/index.js", [".env"]).denied).toBe(false);
+		// Lexical repo-relative path still denies.
+		expect(checkDeniedRepoPath(root, "node_modules/.env", [".env"]).denied).toBe(true);
+		// Lexical symlink name matching a nested glob still denies.
+		expect(checkDeniedRepoPath(root, "node_modules", ["node_modules"]).denied).toBe(true);
+		// Outside target basename matching the denied glob still denies.
+		expect(checkDeniedRepoPath(root, "target-link", [".env"]).denied).toBe(true);
+		// Unrelated outside symlink is not pattern-independently denied.
+		expect(checkDeniedRepoPath(root, "hosts-link", [".env"]).denied).toBe(false);
+		// Empty/NUL path carries a reason, not a bogus rule attribution.
+		const bad = checkDeniedRepoPath(root, "bad\0name", [".env"]);
+		expect(bad.denied).toBe(true);
+		expect(bad.rule).toBeUndefined();
+		expect(bad.reason).toContain("NUL");
+	});
+
+	it("resolves a cwd with a symlinked ancestor consistently (canonical root comparison)", () => {
+		const real = temp("brl-glob-real-");
+		const linkParent = temp("brl-glob-link-");
+		const cwdReal = join(real, "proj");
+		mkdirSync(cwdReal, { recursive: true });
+		writeFileSync(join(cwdReal, ".env"), "SECRET=1");
+		writeFileSync(join(cwdReal, "file.txt"), "ok");
+		const cwdLink = join(linkParent, "proj");
+		symlinkSync(cwdReal, cwdLink);
+		const resolved = resolveRepoPath(cwdLink, "file.txt");
+		expect(resolved.symlinkEscape).toBe(false);
+		expect(resolved.canonicalRelative).toBe("file.txt");
+		expect(checkDeniedRepoPath(cwdLink, join(cwdReal, ".env"), [".env"]).denied).toBe(true);
+		expect(checkDeniedRepoPath(cwdLink, "file.txt", [".env"]).denied).toBe(false);
+	});
+
+	it("walks exhaustively past artificial entry/depth caps and prunes filtered large-repo searches", () => {
+		const root = temp("brl-glob-walk-");
+		mkdirSync(join(root, "many"));
+		for (let i = 0; i < 4100; i++) {
+			writeFileSync(join(root, "many", `f${i}.txt`), "x");
+		}
+		writeFileSync(join(root, "many", "readme.md"), "md");
+		// Non-matching filter on a >4000-entry repo stays allowed.
+		expect(searchRootTouchesDeniedReadPath(root, ".", [".env"], "*.md")).toBe(false);
+		writeFileSync(join(root, "many", "deep.md"), "md");
+		// A denied .env that the filter cannot surface stays allowed; a denied .md does not.
+		writeFileSync(join(root, "many", ".env"), "SECRET=1");
+		expect(searchRootTouchesDeniedReadPath(root, ".", [".env"], "*.md")).toBe(false);
+		writeFileSync(join(root, "many", "leak.md"), "secret");
+		expect(searchRootTouchesDeniedReadPath(root, ".", ["*.md"], "*.md")).toBe(true);
+
+		// Depth > 12 is no longer truncated/missed.
+		const deep = temp("brl-glob-deep-");
+		let dir = deep;
+		for (let i = 0; i < 15; i++) {
+			dir = join(dir, `d${i}`);
+			mkdirSync(dir);
+		}
+		writeFileSync(join(dir, ".env"), "SECRET=1");
+		const expanded = expandExistingRepoMatches(deep, [".env"]);
+		expect(expanded.truncated).toBe(false);
+		expect(expanded.matched).toEqual([join(dir, ".env")]);
+		expect(searchRootTouchesDeniedReadPath(deep, ".", [".env"])).toBe(true);
+
+		// Explicit truncation is reported consistently and the strict helper fails closed.
+		const limited = expandExistingRepoMatches(deep, [".env"], { maxEntries: 0 });
+		expect(limited.truncated).toBe(true);
+		expect(() => expandExistingRepoMatchesStrict(deep, [".env"], "test backend", { maxEntries: 0 })).toThrow(
+			/truncated/,
+		);
+		expect(searchRootTouchesDeniedReadPath(deep, ".", [".env"], undefined, { maxDepth: 0 })).toBe(true);
 	});
 });
