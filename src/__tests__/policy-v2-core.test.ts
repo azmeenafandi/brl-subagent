@@ -561,6 +561,25 @@ describe("Policy v2 review-round fixes", () => {
 		}
 	});
 
+	it("rejects Annex-B legacy octal and invalid control escapes fail-closed", () => {
+		const unsafe = [
+			"(\\x01|\\01)+$",
+			"(\\t|\\011)+$",
+			"([\\x01]|[\\01])+$",
+			"([\\x10]|[\\c0])+$",
+			"([\\x1f]|[\\c_])+$",
+		];
+		for (const pattern of unsafe) {
+			const defect = validateDlpPattern(pattern);
+			expect(defect, pattern).toBeDefined();
+			expect(defect, pattern).toMatch(/legacy octal|invalid control/);
+		}
+		// Benign escapes that are not Annex-B octal/control forms stay accepted.
+		for (const pattern of ["(?:abc)+", "(?:foo|bar)+", "secret=.*?$", "token=[A-Za-z0-9]+?;", "\\0"]) {
+			expect(validateDlpPattern(pattern), pattern).toBeUndefined();
+		}
+	});
+
 	it("scrubs and scans arbitrarily deep and cyclic JSON values (no depth fail-open)", () => {
 		const dlp = resolveDlpPolicy({
 			mode: "redact",

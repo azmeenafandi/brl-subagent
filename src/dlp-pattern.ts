@@ -278,17 +278,20 @@ function parseDlpEscape(pattern: string, state: DlpParseState, inClass: boolean)
 			return { kind: "literal", char: "k" };
 		case "c": {
 			const letter = pattern[state.i];
-			if (letter !== undefined && /[A-Za-z]/.test(letter)) {
-				state.i += 1;
-				return { kind: "literal", char: String.fromCharCode(letter.toUpperCase().charCodeAt(0) & 0x1f) };
+			if (!(letter !== undefined && /[A-Za-z]/.test(letter))) {
+				throw new DlpRegexSafetyError("must not use invalid control escapes");
 			}
-			return { kind: "literal", char: "c" };
+			state.i += 1;
+			return { kind: "literal", char: String.fromCharCode(letter.toUpperCase().charCodeAt(0) & 0x1f) };
 		}
 		case "u":
 			return parseHexEscape(pattern, state, 4, "u");
 		case "x":
 			return parseHexEscape(pattern, state, 2, "x");
 		case "0":
+			if (/[0-7]/.test(pattern[state.i] ?? "")) {
+				throw new DlpRegexSafetyError("must not use legacy octal escapes");
+			}
 			return { kind: "literal", char: "\0" };
 		case "n":
 			return { kind: "literal", char: "\n" };
