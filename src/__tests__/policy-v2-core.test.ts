@@ -668,6 +668,43 @@ describe("Policy v2 review-round fixes", () => {
 		expect(bad.reason).toContain("NUL");
 	});
 
+	it("denies multi-segment globs through directory symlinks via canonical suffix matching", () => {
+		const root = temp("brl-glob-multi-symlink-root-");
+		const shared = temp("brl-glob-multi-symlink-shared-");
+		mkdirSync(join(shared, "config", "secrets"), { recursive: true });
+		mkdirSync(join(shared, "CONFIG", "secrets"), { recursive: true });
+		mkdirSync(join(shared, "node_modules", "pkg"), { recursive: true });
+		writeFileSync(join(shared, "config", "secrets", "key.txt"), "SECRET=1");
+		writeFileSync(join(shared, "CONFIG", "secrets", "key.txt"), "SECRET=2");
+		writeFileSync(join(shared, "node_modules", "pkg", "index.js"), "ok");
+		writeFileSync(join(shared, "README.md"), "ok");
+		symlinkSync(shared, join(root, "share"));
+		symlinkSync(join(shared, "config", "secrets", "key.txt"), join(root, "key-link"));
+
+		const denied = checkDeniedRepoPath(root, "share/config/secrets/key.txt", ["config/secrets/**"]);
+		expect(denied.denied).toBe(true);
+		expect(denied.rule).toBe("config/secrets/**");
+		expect(checkDeniedRepoPath(root, "key-link", ["config/secrets/**"]).denied).toBe(true);
+		expect(
+			checkDeniedRepoPath(root, "share/CONFIG/secrets/key.txt", ["config/secrets/**"], {
+				caseInsensitive: true,
+			}).denied,
+		).toBe(true);
+		expect(
+			checkDeniedRepoPath(root, "share/CONFIG/secrets/key.txt", ["config/secrets/**"], {
+				caseInsensitive: false,
+			}).denied,
+		).toBe(false);
+
+		// Allowed shared-root targets stay permitted.
+		expect(checkDeniedRepoPath(root, "share/node_modules/pkg/index.js", ["config/secrets/**"]).denied).toBe(false);
+		expect(checkDeniedRepoPath(root, "share/README.md", ["config/secrets/**"]).denied).toBe(false);
+
+		// Search-root checks deny the lexical path through the symlink and the symlink entry itself.
+		expect(findDeniedPathUnderSearchRoot(root, "share/config/secrets/key.txt", ["config/secrets/**"]).denied).toBe(true);
+		expect(findDeniedPathUnderSearchRoot(root, ".", ["config/secrets/**"]).denied).toBe(true);
+	});
+
 	it("resolves a cwd with a symlinked ancestor consistently (canonical root comparison)", () => {
 		const real = temp("brl-glob-real-");
 		const linkParent = temp("brl-glob-link-");

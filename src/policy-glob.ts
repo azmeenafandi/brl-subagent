@@ -268,12 +268,38 @@ export interface DeniedPathMatch {
 	relative?: string;
 }
 
+interface DeniedSuffixMatch {
+	rule: string;
+	relative: string;
+}
+
+/**
+ * Match a denied glob against every suffix of an absolute (canonical) path, so
+ * a multi-segment deny such as `config/secrets/**` still applies when a
+ * directory or file symlink resolves outside the repository root. Shortest
+ * suffixes are tried first to preserve basename attribution for single-segment
+ * globs.
+ */
+function matchDeniedGlobSuffix(
+	patterns: readonly string[],
+	absolutePath: string,
+	options: GlobMatchOptions,
+): DeniedSuffixMatch | undefined {
+	const segments = absolutePath.replace(/\\/g, "/").split("/").filter((segment) => segment.length > 0);
+	for (let start = segments.length - 1; start >= 0; start--) {
+		const relative = segments.slice(start).join("/");
+		const rule = matchesAnyGlob(patterns, relative, options);
+		if (rule !== undefined) return { rule, relative };
+	}
+	return undefined;
+}
+
 /**
  * Evaluate whether `rawPath` is denied by repo-relative globs: matches both the
- * lexical and canonical repo-relative paths plus the canonical basename for
+ * lexical and canonical repo-relative paths plus canonical path suffixes for
  * symlink/outside targets. Symlinks resolving inside approved read-only roots
  * (`worktreeShare`, `sandboxReadOnlyPaths`) are therefore allowed unless their
- * lexical path or target basename matches a denied glob.
+ * lexical path or target suffix matches a denied glob.
  */
 export function checkDeniedRepoPath(
 	cwd: string,
@@ -299,19 +325,19 @@ export function checkDeniedRepoPath(
 		}
 	} else {
 		// Target is outside the repository root (or is a symlink escaping it):
-		// still match the target basename against denied globs so a symlink to a
-		// denied credential file cannot bypass the lexical check, while an
-		// unrelated outside symlink (e.g. worktreeShare) stays allowed.
-		const targetBase = basename(resolved.canonical);
-		const match = matchesAnyGlob(patterns, targetBase, options);
-		if (match !== undefined) {
+		// match canonical path suffixes against denied globs so a symlink to a
+		// denied credential file (or a directory symlink leading to one) cannot
+		// bypass the lexical check, while an unrelated outside symlink (e.g.
+		// worktreeShare/node_modules) stays allowed.
+		const suffixMatch = matchDeniedGlobSuffix(patterns, resolved.canonical, options);
+		if (suffixMatch !== undefined) {
 			return {
 				denied: true,
-				rule: match,
+				rule: suffixMatch.rule,
 				...(resolved.symlinkEscape
 					? { reason: "path resolves outside the repository root through a symbolic link" }
 					: {}),
-				relative: resolved.lexicalRelative ?? targetBase,
+				relative: resolved.lexicalRelative ?? suffixMatch.relative,
 			};
 		}
 	}
@@ -594,6 +620,12 @@ export function findDeniedPathUnderSearchRoot(
 					const canonicalMatch = matchesAnyGlob(patterns, canonicalRel, options);
 					if (canonicalMatch !== undefined && filterMatches(canonicalRel)) {
 						found = { denied: true, rule: canonicalMatch, relative: canonicalRel };
+						return "stop";
+					}
+				} else {
+					const suffixMatch = matchDeniedGlobSuffix(patterns, canonical, options);
+					if (suffixMatch !== undefined && filterMatches(suffixMatch.relative)) {
+						found = { denied: true, rule: suffixMatch.rule, relative: suffixMatch.relative };
 						return "stop";
 					}
 				}
